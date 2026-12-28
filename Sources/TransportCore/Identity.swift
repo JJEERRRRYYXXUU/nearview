@@ -1,0 +1,199 @@
+import CryptoKit
+import Foundation
+import Security
+import SharedProtocol
+
+/// The owner compares both fingerprints out of band. This is a pin, never a password.
+public struct Fingerprint: Equatable {
+    fileprivate let bytes: Data
+    public init(certificate: SecCertificate) {
+        bytes = Data(SHA256.hash(data: SecCertificateCopyData(certificate) as Data).prefix(16))
+    }
+    public init(_ text: String) throws {
+        let compact = text.filter { !$0.isWhitespace && $0 != "-" }
+        guard compact.utf8.count == 32, compact.count == 32, compact.allSatisfy({ $0.isASCII && $0.isHexDigit }) else {
+            throw Fault.format
+        }
+        var data = Data()
+        for i in stride(from: 0, to: 32, by: 2) {
+            guard let byte = UInt8(compact.dropFirst(i).prefix(2), radix: 16) else { throw Fault.format }
+            data.append(byte)
+        }
+        bytes = data
+    }
+    public var display: String {
+        bytes.enumerated().map { i, b in (i > 0 && i % 2 == 0 ? " " : "") + String(format: "%02X", b) }.joined()
+    }
+    func matches(_ cert: SecCertificate) -> Bool {
+        guard self == Self(certificate: cert) else { return false }
+        if #available(macOS 15, iOS 18, *) {
+            guard let begin = SecCertificateCopyNotValidBeforeDate(cert),
+                let end = SecCertificateCopyNotValidAfterDate(cert),
+                (begin as Date) <= Date(), (end as Date) > Date()
+            else { return false }
+        }
+        var evaluation: SecTrust?
+        guard SecTrustCreateWithCertificates(cert, SecPolicyCreateBasicX509(), &evaluation) == errSecSuccess,
+            let trust = evaluation,
+            SecTrustSetAnchorCertificates(trust, [cert] as CFArray) == errSecSuccess,
+            SecTrustSetAnchorCertificatesOnly(trust, true) == errSecSuccess,
+            SecTrustSetNetworkFetchAllowed(trust, false) == errSecSuccess
+        else { return false }
+        return SecTrustEvaluateWithError(trust, nil)
+    }
+}
+
+public struct DeviceIdentity {
+    let value: SecIdentity
+    public let pin: Fingerprint
+    private init(key: SecKey, der: Data) throws {
+        guard let cert = SecCertificateCreateWithData(nil, der as CFData),
+            let identity = SecIdentityCreate(nil, cert, key)
+        else { throw Fault.format }
+        value = identity
+        pin = Fingerprint(certificate: cert)
+        guard pin.matches(cert) else { throw Fault.unauthorized }
+    }
+    private static func makeKey() throws -> SecKey {
+        let attributes: [CFString: Any] = [
+            kSecAttrKeyType: kSecAttrKeyTypeECSECPrimeRandom, kSecAttrKeySizeInBits: 256,
+        ]
+        guard let key = SecKeyCreateRandomKey(attributes as CFDictionary, nil) else { throw Fault.hardware }
+        return key
+    }
+    static func loadOrCreate(_ vault: Enrollment) throws -> Self {
+        if let record = try vault.read("identity.v1") {
+            var r = Reader(record)
+            let n = Int(try r.read(UInt16.self))
+            guard n == 97 else { throw Fault.format }
+            let material = try r.take(n)
+            let attrs: [CFString: Any] = [
+                kSecAttrKeyType: kSecAttrKeyTypeECSECPrimeRandom, kSecAttrKeyClass: kSecAttrKeyClassPrivate,
+                kSecAttrKeySizeInBits: 256,
+            ]
+            guard let key = SecKeyCreateWithData(material as CFData, attrs as CFDictionary, nil) else {
+                throw Fault.state
+            }
+            return try Self(key: key, der: r.take(r.left))
+        }
+        let key = try makeKey()
+        let der = try Certificate.issue(key: key)
+        let identity = try Self(key: key, der: der)
+        guard let material = SecKeyCopyExternalRepresentation(key, nil) as Data?, material.count == 97 else {
+            throw Fault.state
+        }
+        var w = Bytes()
+        w.put(UInt16(material.count))
+        w.append(material)
+        w.append(der)
+        try vault.save(w.data, to: "identity.v1")
+        return identity
+    }
+}
+
+/// Application storage is selected by role. The lab supplies its own isolated implementation.
+public protocol EnrollmentStore {
+    func read(_ name: String) throws -> Data?
+    func save(_ data: Data, to name: String) throws
+    func delete(_ name: String) throws
+}
+
+private struct KeychainRecords: EnrollmentStore {
+    let service: String
+    private func query(_ name: String) -> [CFString: Any] {
+        [
+            kSecClass: kSecClassGenericPassword, kSecAttrService: service, kSecAttrAccount: name,
+            kSecAttrSynchronizable: false,
+        ]
+    }
+    func read(_ name: String) throws -> Data? {
+        var q = query(name)
+        q[kSecReturnData] = true
+        q[kSecMatchLimit] = kSecMatchLimitOne
+        var result: CFTypeRef?
+        let code = SecItemCopyMatching(q as CFDictionary, &result)
+        if code == errSecItemNotFound { return nil }
+        guard code == errSecSuccess, let data = result as? Data else { throw Fault.unauthorized }
+        return data
+    }
+    func save(_ data: Data, to name: String) throws {
+        var q = query(name)
+        q[kSecAttrAccessible] = kSecAttrAccessibleWhenUnlockedThisDeviceOnly
+        q[kSecValueData] = data
+        // Replacing a pin requires a separate local removal, even if another instance paired first.
+        guard SecItemAdd(q as CFDictionary, nil) == errSecSuccess else { throw Fault.unauthorized }
+    }
+    func delete(_ name: String) throws {
+        let code = SecItemDelete(query(name) as CFDictionary)
+        guard code == errSecSuccess || code == errSecItemNotFound else { throw Fault.unauthorized }
+    }
+}
+
+public struct Enrollment {
+    public enum Role: String { case host, mac, phone }
+    private let store: any EnrollmentStore
+    public init(_ role: Role) {
+        store = KeychainRecords(service: "local.nearview.v1." + role.rawValue)
+    }
+    public init(store: any EnrollmentStore) { self.store = store }
+    fileprivate func read(_ name: String) throws -> Data? { try store.read(name) }
+    fileprivate func save(_ data: Data, to name: String) throws { try store.save(data, to: name) }
+    private func delete(_ name: String) throws { try store.delete(name) }
+    public func identity() throws -> DeviceIdentity { try DeviceIdentity.loadOrCreate(self) }
+    public func savedPeer() throws -> Fingerprint? {
+        guard let data = try read("peer.v1") else { return nil }
+        guard let text = String(data: data, encoding: .utf8) else { throw Fault.format }
+        return try Fingerprint(text)
+    }
+    public func pair(_ pin: Fingerprint) throws { try save(Data(pin.display.utf8), to: "peer.v1") }
+    public func forget() throws { try delete("peer.v1") }
+    /// Exposed only after a local identity error and explicit confirmation.
+    /// Remove the old enrollment before replacing any key material.
+    public func resetLocalIdentity() throws {
+        try forget()
+        try delete("identity.v1")
+    }
+}
+
+/// Fixed X.509 v3 leaf template. Security.framework generates keys, signs,
+/// parses and validates certificates. There is no ASN.1 parser or TLS implementation here.
+private enum Certificate {
+    static func field(_ tag: UInt8, _ value: Data) -> Data {
+        let n = value.count
+        precondition(n < 65536)
+        let length: Data =
+            n < 128
+            ? Data([UInt8(n)]) : (n < 256 ? Data([0x81, UInt8(n)]) : Data([0x82, UInt8(n >> 8), UInt8(n & 255)]))
+        return Data([tag]) + length + value
+    }
+    static func seq(_ content: Data) -> Data { field(0x30, content) }
+    static func issue(key: SecKey) throws -> Data {
+        guard let pub = SecKeyCopyPublicKey(key), let point = SecKeyCopyExternalRepresentation(pub, nil) as Data?,
+            point.count == 65
+        else { throw Fault.hardware }
+        let serial = Data([1]) + words(nonce(), nonce())
+        let signature = seq(Data([0x06, 8, 0x2a, 0x86, 0x48, 0xce, 0x3d, 0x04, 0x03, 0x02]))
+        let name = seq(field(0x31, seq(Data([0x06, 3, 0x55, 4, 3]) + field(0x0c, Data("Nearview".utf8)))))
+        let date = DateFormatter()
+        date.locale = Locale(identifier: "en_US_POSIX")
+        date.timeZone = TimeZone(secondsFromGMT: 0)
+        date.dateFormat = "yyMMddHHmmss'Z'"
+        func utc(_ offset: TimeInterval) -> Data {
+            field(0x17, Data(date.string(from: Date(timeIntervalSinceNow: offset)).utf8))
+        }
+        let validity = seq(utc(-600) + utc(365 * 86400))
+        let curve = seq(Data([6, 7, 0x2a, 0x86, 0x48, 0xce, 0x3d, 2, 1, 6, 8, 0x2a, 0x86, 0x48, 0xce, 0x3d, 3, 1, 7]))
+        let spki = seq(curve + field(3, Data([0]) + point))
+        let constraints = seq(Data([6, 3, 0x55, 0x1d, 19, 1, 1, 255]) + field(4, seq(Data())))
+        let usage = seq(Data([6, 3, 0x55, 0x1d, 15, 1, 1, 255]) + field(4, field(3, Data([7, 0x80]))))
+        let eku = Data([6, 8, 0x2b, 6, 1, 5, 5, 7, 3])
+        let auth = seq(Data([6, 3, 0x55, 0x1d, 37]) + field(4, seq(eku + Data([1]) + eku + Data([2]))))
+        let extensions = field(0xa3, seq(constraints + usage + auth))
+        let header = field(0xa0, Data([2, 1, 2])) + field(2, serial) + signature
+        let tbs = seq(header + name + validity + name + spki + extensions)
+        guard let sig = SecKeyCreateSignature(key, .ecdsaSignatureMessageX962SHA256, tbs as CFData, nil) as Data? else {
+            throw Fault.state
+        }
+        return seq(tbs + signature + field(3, Data([0]) + sig))
+    }
+}

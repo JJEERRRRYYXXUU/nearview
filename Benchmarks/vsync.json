@@ -1,0 +1,602 @@
+{
+  "pooled": {
+    "off": {
+      "F10-F11": {
+        "max": 31.3083,
+        "mean": 4.847416,
+        "median": 3.4887,
+        "minimum": 1.8793,
+        "n": 4004,
+        "p01": 2.2895,
+        "p95": 10.4194,
+        "p99": 16.8179
+      },
+      "I1-F11": {
+        "max": 67.0302,
+        "mean": 21.974968,
+        "median": 21.5289,
+        "minimum": 9.2497,
+        "n": 4004,
+        "p01": 10.4849,
+        "p95": 34.6464,
+        "p99": 42.1581
+      }
+    },
+    "on": {
+      "F10-F11": {
+        "max": 32.1178,
+        "mean": 20.133248,
+        "median": 17.8357,
+        "minimum": 15.8495,
+        "n": 4004,
+        "p01": 16.2057,
+        "p95": 24.8333,
+        "p99": 25.5547
+      },
+      "I1-F11": {
+        "max": 75.7405,
+        "mean": 37.879987,
+        "median": 37.1995,
+        "minimum": 23.2107,
+        "n": 4004,
+        "p01": 24.9366,
+        "p95": 51.0158,
+        "p99": 56.0673
+      }
+    }
+  },
+  "runs": [
+    {
+      "complete": 1001,
+      "decodeMisses": 0,
+      "display": {
+        "max": 31.3083,
+        "mean": 5.91699,
+        "median": 4.7712,
+        "n": 1001,
+        "p95": 12.7181,
+        "p99": 21.71
+      },
+      "encode": {
+        "max": 31.3273,
+        "mean": 10.828543,
+        "median": 11.942,
+        "n": 1001,
+        "p95": 13.356,
+        "p99": 13.8661
+      },
+      "errors": {
+        "2": 2
+      },
+      "events": 1001,
+      "fps": 60.047,
+      "gaps": [],
+      "hidden": 0,
+      "interrupted": false,
+      "leadMS": 0.512625,
+      "misses": 0,
+      "preInputDiscards": 2,
+      "settings": {
+        "afterFirstFrame": true,
+        "decoderHardware": true,
+        "displaySync": false,
+        "drawableCount": 2,
+        "encoder": {
+          "completedForTimeout": 73,
+          "hardware": true,
+          "hardwareProperty": true,
+          "lowLatencyRequested": false,
+          "maxDelay": 0,
+          "prioritizeSpeed": false,
+          "realTime": true,
+          "reordering": false
+        },
+        "events": 1001,
+        "lowPower": false,
+        "metalLink": false,
+        "occlusions": 0,
+        "onChange": false,
+        "paced": false,
+        "screenCeiling": 120,
+        "sessionMetrics": true,
+        "spaceChanges": 0,
+        "thermalBegin": 0,
+        "thermalEnd": 0,
+        "withTransaction": false
+      },
+      "shown": 1986,
+      "submitted": 1988,
+      "tail": 0,
+      "times": {
+        "max": 67.0302,
+        "median": 27.8822,
+        "n": 1001,
+        "p95": 40.5871,
+        "p99": 47.0125
+      }
+    },
+    {
+      "complete": 1001,
+      "decodeMisses": 0,
+      "display": {
+        "max": 32.1178,
+        "mean": 21.699651,
+        "median": 23.0003,
+        "n": 1001,
+        "p95": 24.8573,
+        "p99": 25.5425
+      },
+      "encode": {
+        "max": 31.1556,
+        "mean": 11.349572,
+        "median": 12.1218,
+        "n": 1001,
+        "p95": 13.4169,
+        "p99": 13.7959
+      },
+      "errors": {
+        "2": 2
+      },
+      "events": 1001,
+      "fps": 59.956,
+      "gaps": [],
+      "hidden": 0,
+      "interrupted": false,
+      "leadMS": 0.938292,
+      "misses": 0,
+      "preInputDiscards": 2,
+      "settings": {
+        "afterFirstFrame": true,
+        "decoderHardware": true,
+        "displaySync": true,
+        "drawableCount": 2,
+        "encoder": {
+          "completedForTimeout": 104,
+          "hardware": true,
+          "hardwareProperty": true,
+          "lowLatencyRequested": false,
+          "maxDelay": 0,
+          "prioritizeSpeed": false,
+          "realTime": true,
+          "reordering": false
+        },
+        "events": 1001,
+        "lowPower": false,
+        "metalLink": false,
+        "occlusions": 0,
+        "onChange": false,
+        "paced": false,
+        "screenCeiling": 120,
+        "sessionMetrics": true,
+        "spaceChanges": 0,
+        "thermalBegin": 0,
+        "thermalEnd": 0,
+        "withTransaction": false
+      },
+      "shown": 2036,
+      "submitted": 2038,
+      "tail": 0,
+      "times": {
+        "max": 75.7405,
+        "median": 44.8889,
+        "n": 1001,
+        "p95": 55.5504,
+        "p99": 64.6668
+      }
+    },
+    {
+      "complete": 1001,
+      "decodeMisses": 0,
+      "display": {
+        "max": 25.8645,
+        "mean": 22.688903,
+        "median": 24.0594,
+        "n": 1001,
+        "p95": 24.5773,
+        "p99": 25.1352
+      },
+      "encode": {
+        "max": 14.6518,
+        "mean": 6.377606,
+        "median": 5.8541,
+        "n": 1001,
+        "p95": 11.9397,
+        "p99": 13.5487
+      },
+      "errors": {
+        "2": 2
+      },
+      "events": 1001,
+      "fps": 60.0,
+      "gaps": [],
+      "hidden": 0,
+      "interrupted": false,
+      "leadMS": 1.493584,
+      "misses": 0,
+      "preInputDiscards": 2,
+      "settings": {
+        "afterFirstFrame": true,
+        "decoderHardware": true,
+        "displaySync": true,
+        "drawableCount": 2,
+        "encoder": {
+          "completedForTimeout": 19,
+          "hardware": true,
+          "hardwareProperty": true,
+          "lowLatencyRequested": false,
+          "maxDelay": 0,
+          "prioritizeSpeed": false,
+          "realTime": true,
+          "reordering": false
+        },
+        "events": 1001,
+        "lowPower": false,
+        "metalLink": false,
+        "occlusions": 0,
+        "onChange": false,
+        "paced": false,
+        "screenCeiling": 120,
+        "sessionMetrics": true,
+        "spaceChanges": 0,
+        "thermalBegin": 0,
+        "thermalEnd": 0,
+        "withTransaction": false
+      },
+      "shown": 1662,
+      "submitted": 1664,
+      "tail": 0,
+      "times": {
+        "max": 61.8136,
+        "median": 39.031,
+        "n": 1001,
+        "p95": 47.8978,
+        "p99": 54.1588
+      }
+    },
+    {
+      "complete": 1001,
+      "decodeMisses": 0,
+      "display": {
+        "max": 24.7214,
+        "mean": 3.919904,
+        "median": 3.253,
+        "n": 1001,
+        "p95": 7.7359,
+        "p99": 11.4563
+      },
+      "encode": {
+        "max": 14.73,
+        "mean": 5.85503,
+        "median": 5.8026,
+        "n": 1001,
+        "p95": 5.9801,
+        "p99": 6.3621
+      },
+      "errors": {
+        "2": 2
+      },
+      "events": 1001,
+      "fps": 60.063,
+      "gaps": [],
+      "hidden": 0,
+      "interrupted": false,
+      "leadMS": 1.067125,
+      "misses": 0,
+      "preInputDiscards": 2,
+      "settings": {
+        "afterFirstFrame": true,
+        "decoderHardware": true,
+        "displaySync": false,
+        "drawableCount": 2,
+        "encoder": {
+          "completedForTimeout": 13,
+          "hardware": true,
+          "hardwareProperty": true,
+          "lowLatencyRequested": false,
+          "maxDelay": 0,
+          "prioritizeSpeed": false,
+          "realTime": true,
+          "reordering": false
+        },
+        "events": 1001,
+        "lowPower": false,
+        "metalLink": false,
+        "occlusions": 0,
+        "onChange": false,
+        "paced": false,
+        "screenCeiling": 120,
+        "sessionMetrics": true,
+        "spaceChanges": 0,
+        "thermalBegin": 0,
+        "thermalEnd": 0,
+        "withTransaction": false
+      },
+      "shown": 1608,
+      "submitted": 1610,
+      "tail": 0,
+      "times": {
+        "max": 40.2138,
+        "median": 19.6153,
+        "n": 1001,
+        "p95": 27.603,
+        "p99": 32.5839
+      }
+    },
+    {
+      "complete": 1001,
+      "decodeMisses": 0,
+      "display": {
+        "max": 25.7029,
+        "mean": 17.987302,
+        "median": 17.4322,
+        "n": 1001,
+        "p95": 24.8825,
+        "p99": 25.5443
+      },
+      "encode": {
+        "max": 14.7021,
+        "mean": 5.873331,
+        "median": 5.8032,
+        "n": 1001,
+        "p95": 5.9889,
+        "p99": 6.5002
+      },
+      "errors": {
+        "2": 2
+      },
+      "events": 1001,
+      "fps": 60.018,
+      "gaps": [],
+      "hidden": 0,
+      "interrupted": false,
+      "leadMS": 1.529208,
+      "misses": 0,
+      "preInputDiscards": 2,
+      "settings": {
+        "afterFirstFrame": true,
+        "decoderHardware": true,
+        "displaySync": true,
+        "drawableCount": 2,
+        "encoder": {
+          "completedForTimeout": 12,
+          "hardware": true,
+          "hardwareProperty": true,
+          "lowLatencyRequested": false,
+          "maxDelay": 0,
+          "prioritizeSpeed": false,
+          "realTime": true,
+          "reordering": false
+        },
+        "events": 1001,
+        "lowPower": false,
+        "metalLink": false,
+        "occlusions": 0,
+        "onChange": false,
+        "paced": false,
+        "screenCeiling": 120,
+        "sessionMetrics": true,
+        "spaceChanges": 0,
+        "thermalBegin": 0,
+        "thermalEnd": 0,
+        "withTransaction": false
+      },
+      "shown": 1677,
+      "submitted": 1679,
+      "tail": 0,
+      "times": {
+        "max": 56.4397,
+        "median": 34.2307,
+        "n": 1001,
+        "p95": 41.2178,
+        "p99": 47.4738
+      }
+    },
+    {
+      "complete": 1001,
+      "decodeMisses": 0,
+      "display": {
+        "max": 27.0716,
+        "mean": 4.184662,
+        "median": 3.356,
+        "n": 1001,
+        "p95": 8.4711,
+        "p99": 17.2919
+      },
+      "encode": {
+        "max": 14.729,
+        "mean": 5.891062,
+        "median": 5.801,
+        "n": 1001,
+        "p95": 5.9893,
+        "p99": 12.736
+      },
+      "errors": {
+        "2": 2
+      },
+      "events": 1001,
+      "fps": 60.068,
+      "gaps": [],
+      "hidden": 0,
+      "interrupted": false,
+      "leadMS": 0.69075,
+      "misses": 0,
+      "preInputDiscards": 2,
+      "settings": {
+        "afterFirstFrame": true,
+        "decoderHardware": true,
+        "displaySync": false,
+        "drawableCount": 2,
+        "encoder": {
+          "completedForTimeout": 12,
+          "hardware": true,
+          "hardwareProperty": true,
+          "lowLatencyRequested": false,
+          "maxDelay": 0,
+          "prioritizeSpeed": false,
+          "realTime": true,
+          "reordering": false
+        },
+        "events": 1001,
+        "lowPower": false,
+        "metalLink": false,
+        "occlusions": 0,
+        "onChange": false,
+        "paced": false,
+        "screenCeiling": 120,
+        "sessionMetrics": true,
+        "spaceChanges": 0,
+        "thermalBegin": 0,
+        "thermalEnd": 0,
+        "withTransaction": false
+      },
+      "shown": 1696,
+      "submitted": 1698,
+      "tail": 0,
+      "times": {
+        "max": 46.2042,
+        "median": 18.8845,
+        "n": 1001,
+        "p95": 28.2885,
+        "p99": 36.9532
+      }
+    },
+    {
+      "complete": 1001,
+      "decodeMisses": 0,
+      "display": {
+        "max": 25.6014,
+        "mean": 5.368107,
+        "median": 3.6352,
+        "n": 1001,
+        "p95": 10.6391,
+        "p99": 12.7563
+      },
+      "encode": {
+        "max": 14.6237,
+        "mean": 5.836891,
+        "median": 5.799,
+        "n": 1001,
+        "p95": 5.9869,
+        "p99": 6.3544
+      },
+      "errors": {
+        "2": 2
+      },
+      "events": 1001,
+      "fps": 60.067,
+      "gaps": [],
+      "hidden": 0,
+      "interrupted": false,
+      "leadMS": 0.614,
+      "misses": 0,
+      "preInputDiscards": 2,
+      "settings": {
+        "afterFirstFrame": true,
+        "decoderHardware": true,
+        "displaySync": false,
+        "drawableCount": 2,
+        "encoder": {
+          "completedForTimeout": 11,
+          "hardware": true,
+          "hardwareProperty": true,
+          "lowLatencyRequested": false,
+          "maxDelay": 0,
+          "prioritizeSpeed": false,
+          "realTime": true,
+          "reordering": false
+        },
+        "events": 1001,
+        "lowPower": false,
+        "metalLink": false,
+        "occlusions": 0,
+        "onChange": false,
+        "paced": false,
+        "screenCeiling": 120,
+        "sessionMetrics": true,
+        "spaceChanges": 0,
+        "thermalBegin": 0,
+        "thermalEnd": 0,
+        "withTransaction": false
+      },
+      "shown": 1686,
+      "submitted": 1688,
+      "tail": 0,
+      "times": {
+        "max": 42.2771,
+        "median": 20.5364,
+        "n": 1001,
+        "p95": 30.1152,
+        "p99": 34.0641
+      }
+    },
+    {
+      "complete": 1001,
+      "decodeMisses": 0,
+      "display": {
+        "max": 25.8876,
+        "mean": 18.157135,
+        "median": 17.5284,
+        "n": 1001,
+        "p95": 25.301,
+        "p99": 25.6175
+      },
+      "encode": {
+        "max": 14.708,
+        "mean": 5.849161,
+        "median": 5.8075,
+        "n": 1001,
+        "p95": 5.9993,
+        "p99": 6.3471
+      },
+      "errors": {
+        "2": 2
+      },
+      "events": 1001,
+      "fps": 60.018,
+      "gaps": [],
+      "hidden": 0,
+      "interrupted": false,
+      "leadMS": 0.447125,
+      "misses": 0,
+      "preInputDiscards": 2,
+      "settings": {
+        "afterFirstFrame": true,
+        "decoderHardware": true,
+        "displaySync": true,
+        "drawableCount": 2,
+        "encoder": {
+          "completedForTimeout": 11,
+          "hardware": true,
+          "hardwareProperty": true,
+          "lowLatencyRequested": false,
+          "maxDelay": 0,
+          "prioritizeSpeed": false,
+          "realTime": true,
+          "reordering": false
+        },
+        "events": 1001,
+        "lowPower": false,
+        "metalLink": false,
+        "occlusions": 0,
+        "onChange": false,
+        "paced": false,
+        "screenCeiling": 120,
+        "sessionMetrics": true,
+        "spaceChanges": 0,
+        "thermalBegin": 0,
+        "thermalEnd": 0,
+        "withTransaction": false
+      },
+      "shown": 1697,
+      "submitted": 1699,
+      "tail": 0,
+      "times": {
+        "max": 52.5193,
+        "median": 33.529,
+        "n": 1001,
+        "p95": 41.1392,
+        "p99": 47.9169
+      }
+    }
+  ]
+}

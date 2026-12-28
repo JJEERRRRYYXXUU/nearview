@@ -1,0 +1,114 @@
+import Foundation
+import SharedProtocol
+
+/// Viewed on a single foreground device. Can acknowledge the host, never author a grant.
+public final class RemoteController: @unchecked Sendable {
+    /// Fixed-point totals go on the wire. Retain the sub-unit remainder locally,
+    /// so many very small gestures reconcile to the same distance as a single one.
+    private struct MotionTotal {
+        private var x = 0.0, y = 0.0
+        mutating func add(dx: Double, dy: Double, scroll: Bool) -> RemoteAction? {
+            let limit = Double(Int64(1) << 42)
+            let nextX = x + dx * 64
+            let nextY = y + dy * 64
+            guard abs(nextX) <= limit, abs(nextY) <= limit else { return nil }
+            let before = (Int64(x.rounded()), Int64(y.rounded()))
+            let after = (Int64(nextX.rounded()), Int64(nextY.rounded()))
+            guard abs(after.0 - before.0) <= 1_048_576, abs(after.1 - before.1) <= 1_048_576 else { return nil }
+            x = nextX
+            y = nextY
+            guard before != after else { return nil }
+            return scroll ? .scroll(after.0, after.1) : .relative(after.0, after.1)
+        }
+    }
+    private struct State {
+        var generation: UInt64 = 0, token: UInt64 = 0, event: UInt64 = 0
+        var motion = MotionTotal(), wheel = MotionTotal()
+        var available = true
+    }
+    private let state = Locked(State())
+    private let transmit: (Packet) -> Bool
+    public let session: UInt64
+    private let trace: Trace
+    public init(session: UInt64, trace: Trace, send: @escaping (Packet) -> Bool) {
+        self.session = session
+        self.trace = trace
+        transmit = send
+    }
+    public var interactive: Bool { state.withLock { $0.available && $0.token != 0 } }
+    public func setGeometry(_ generation: UInt64) {
+        state.withLock { s in
+            s.generation = generation
+            s.token = 0
+        }
+    }
+    public func receive(_ p: Packet) throws {
+        guard p.session == session else { throw Fault.stale }
+        let reply = try state.withLock { s -> Packet? in
+            guard s.available, s.generation != 0 else { throw Fault.unauthorized }
+            var reader = Reader(p.body)
+            switch p.kind {
+            case .grant:
+                let token = try reader.read(UInt64.self)
+                let geo = try reader.read(UInt64.self)
+                guard s.token == 0, token > 0, geo == s.generation else { throw Fault.stale }
+                s.token = token
+                s.motion = MotionTotal()
+                s.wheel = MotionTotal()
+            case .challenge:
+                guard s.token != 0 else { return nil }
+                return try Packet(.heartbeat, session: session, id: p.id, body: p.body)
+            case .revoke:
+                if try reader.read(UInt64.self) == s.token { s.token = 0 }
+            default: throw Fault.unauthorized
+            }
+            return nil
+        }
+        if let reply, !transmit(reply) { throw Fault.closed }
+    }
+    @discardableResult public func submit(_ action: RemoteAction) -> Bool {
+        transmitAction { _ in action }
+    }
+    /// A desktop click is bound to one grant and geometry, even if a revoke
+    /// and re-grant arrive between the move and button transitions. A partial
+    /// send tells the caller to close the session and release the host ledger.
+    public func primaryClick(at target: ContentPoint) -> Bool {
+        let snapshot = state.snapshot
+        guard snapshot.available, snapshot.token != 0, target.generation == snapshot.generation else { return false }
+        for action: RemoteAction in [.absolute(target), .button(.primary, true), .button(.primary, false)] {
+            let sent = transmitAction { s in
+                guard s.token == snapshot.token && s.generation == target.generation else { return nil }
+                return action
+            }
+            guard sent else { return false }
+        }
+        return true
+    }
+    private func transmitAction(_ prepare: (inout State) -> RemoteAction?) -> Bool {
+        let now = Mono.ns
+        let message = state.withLock { s -> Packet? in
+            guard s.available, s.token != 0, s.event < UInt64.max, let action = prepare(&s) else { return nil }
+            s.event += 1
+            return try? action.message(session: session, grant: s.token, geometry: s.generation, event: s.event)
+        }
+        guard let message else { return false }
+        trace.mark(.i1, event: message.id, at: now)
+        trace.mark(.i2, event: message.id)
+        return transmit(message)
+    }
+    public func delta(x: Double, y: Double, scroll: Bool = false) {
+        guard x.isFinite, y.isFinite, abs(x) <= 16384, abs(y) <= 16384 else { return }
+        // Accumulation, generation, grant token and event ID must all come from the same snapshot.
+        _ = transmitAction { s in
+            if scroll { return s.wheel.add(dx: x, dy: y, scroll: true) }
+            return s.motion.add(dx: x, dy: y, scroll: false)
+        }
+    }
+    /// Clear all sender state immediately. Receiver.stop transmits a final release before shutdown.
+    public func invalidate() {
+        state.withLock {
+            $0.token = 0
+            $0.available = false
+        }
+    }
+}

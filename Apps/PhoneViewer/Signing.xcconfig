@@ -1,0 +1,5 @@
+// The optional override supplies device-only settings for this developer.
+// Keep the shared Simulator identifier stable across checkouts.
+PRODUCT_BUNDLE_IDENTIFIER = com.example.nearview.ios
+DEVELOPMENT_TEAM =
+#include? "Signing.local.xcconfig"

@@ -1,0 +1,41 @@
+name: Nearview CI
+
+on: [push, pull_request]
+
+permissions:
+  contents: read
+
+jobs:
+  swift:
+    name: Swift (${{ matrix.configuration }})
+    runs-on: macos-latest
+    timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      matrix:
+        configuration: [debug, release]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Show toolchain
+        run: |
+          xcodebuild -version
+          swift --version
+      - name: Run Swift tests
+        run: swift test -c ${{ matrix.configuration }}
+
+  analyzers:
+    name: Python analyzers and project checks
+    runs-on: macos-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Run analyzer tests
+        run: python3 -B -m unittest discover -s Scripts -p 'test_*.py'
+      - name: Check Xcode settings
+        run: python3 -B Scripts/check-project.py
+      - name: Verify benchmark tables
+        run: python3 -B Scripts/verify-report.py

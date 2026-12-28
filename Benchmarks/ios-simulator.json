@@ -1,0 +1,820 @@
+{
+  "beforePhoneMetalPreparation": {
+    "Xcode": "Xcode 27.3\nBuild version 27C47",
+    "codec": "H.264",
+    "decoded": 518,
+    "device": "iPhone-18-Pro",
+    "gpu": 468,
+    "runtime": "com.apple.CoreSimulator.SimRuntime.iOS-27-3",
+    "startup": {
+      "firstDecodeToSubmitUS": 811340,
+      "firstSubmittedID": 55,
+      "maxMainGapUS": 913043,
+      "visibleToSubmitUS": 2540
+    }
+  },
+  "runs": [
+    {
+      "Xcode": "Xcode 27.3\nBuild version 27C47",
+      "device": "iPhone-18-Pro",
+      "h264": {
+        "background": {
+          "covered": true,
+          "disconnected": true
+        },
+        "codec": "H.264",
+        "encoded": 549,
+        "left": {
+          "appearance": "light",
+          "decoded": 341,
+          "failures": 0,
+          "frame": [
+            175.66666666666666,
+            44,
+            522.6666666666666,
+            294
+          ],
+          "gpu": 340,
+          "hwDecode": "unknown",
+          "invalid": 0,
+          "marker": 363,
+          "pan": [
+            0,
+            0
+          ],
+          "patches": 6,
+          "presented": 0,
+          "submitted": 340,
+          "verified": 341,
+          "window": [
+            874,
+            402
+          ],
+          "zoom": 1
+        },
+        "panned": {
+          "appearance": "light",
+          "decoded": 201,
+          "failures": 0,
+          "frame": [
+            -150.66666666666669,
+            225,
+            804,
+            452
+          ],
+          "gpu": 200,
+          "hwDecode": "unknown",
+          "invalid": 0,
+          "marker": 0,
+          "pan": [
+            50.25,
+            0
+          ],
+          "patches": 3,
+          "presented": 0,
+          "submitted": 200,
+          "verified": 201,
+          "window": [
+            402,
+            874
+          ],
+          "zoom": 2
+        },
+        "portrait": {
+          "appearance": "light",
+          "decoded": 137,
+          "failures": 0,
+          "frame": [
+            0,
+            338,
+            402,
+            226
+          ],
+          "gpu": 136,
+          "hwDecode": "unknown",
+          "invalid": 0,
+          "marker": 167,
+          "pan": [
+            0,
+            0
+          ],
+          "patches": 6,
+          "presented": 0,
+          "submitted": 136,
+          "verified": 137,
+          "window": [
+            402,
+            874
+          ],
+          "zoom": 1
+        },
+        "restored": {
+          "appearance": "light",
+          "decoded": 505,
+          "failures": 0,
+          "frame": [
+            0,
+            338,
+            402,
+            226
+          ],
+          "gpu": 504,
+          "hwDecode": "unknown",
+          "invalid": 0,
+          "marker": 528,
+          "pan": [
+            0,
+            0
+          ],
+          "patches": 6,
+          "presented": 0,
+          "submitted": 504,
+          "verified": 505,
+          "window": [
+            402,
+            874
+          ],
+          "zoom": 1
+        },
+        "resume": {
+          "cleared": true,
+          "decoded": 549,
+          "failures": 0,
+          "gpu": 548,
+          "hwDecode": "unknown",
+          "invalid": 0,
+          "matchedScreens": 4,
+          "presented": 0,
+          "startup": {
+            "firstDecodeToSubmitUS": 6127,
+            "firstSubmittedID": 1,
+            "maxMainGapUS": 70243,
+            "maxSetupGapUS": 16576,
+            "setupWaitUS": 749245,
+            "visibleToSubmitUS": 21344
+          },
+          "submitted": 548,
+          "verified": 549
+        },
+        "right": {
+          "appearance": "light",
+          "decoded": 424,
+          "failures": 0,
+          "frame": [
+            175.66666666666666,
+            44,
+            522.6666666666666,
+            294
+          ],
+          "gpu": 423,
+          "hwDecode": "unknown",
+          "invalid": 0,
+          "marker": 448,
+          "pan": [
+            0,
+            0
+          ],
+          "patches": 6,
+          "presented": 0,
+          "submitted": 423,
+          "verified": 424,
+          "window": [
+            874,
+            402
+          ],
+          "zoom": 1
+        },
+        "zoomed": {
+          "appearance": "light",
+          "decoded": 256,
+          "failures": 0,
+          "frame": [
+            -326.6666666666667,
+            112,
+            1206,
+            678
+          ],
+          "gpu": 255,
+          "hwDecode": "unknown",
+          "invalid": 0,
+          "marker": 0,
+          "pan": [
+            75.375,
+            0
+          ],
+          "patches": 2,
+          "presented": 0,
+          "submitted": 255,
+          "verified": 256,
+          "window": [
+            402,
+            874
+          ],
+          "zoom": 3
+        }
+      },
+      "hevc": {
+        "background": {
+          "covered": true,
+          "disconnected": true
+        },
+        "codec": "HEVC",
+        "encoded": 506,
+        "left": {
+          "appearance": "dark",
+          "decoded": 311,
+          "failures": 0,
+          "frame": [
+            175.66666666666666,
+            44,
+            522.6666666666666,
+            294
+          ],
+          "gpu": 310,
+          "hwDecode": "unknown",
+          "invalid": 0,
+          "marker": 331,
+          "pan": [
+            0,
+            0
+          ],
+          "patches": 6,
+          "presented": 0,
+          "submitted": 310,
+          "verified": 311,
+          "window": [
+            874,
+            402
+          ],
+          "zoom": 1
+        },
+        "panned": {
+          "appearance": "dark",
+          "decoded": 183,
+          "failures": 0,
+          "frame": [
+            -150.66666666666669,
+            225,
+            804,
+            452
+          ],
+          "gpu": 182,
+          "hwDecode": "unknown",
+          "invalid": 0,
+          "marker": 0,
+          "pan": [
+            50.25,
+            0
+          ],
+          "patches": 3,
+          "presented": 0,
+          "submitted": 182,
+          "verified": 183,
+          "window": [
+            402,
+            874
+          ],
+          "zoom": 2
+        },
+        "portrait": {
+          "appearance": "dark",
+          "decoded": 135,
+          "failures": 0,
+          "frame": [
+            0,
+            338,
+            402,
+            226
+          ],
+          "gpu": 134,
+          "hwDecode": "unknown",
+          "invalid": 0,
+          "marker": 157,
+          "pan": [
+            0,
+            0
+          ],
+          "patches": 6,
+          "presented": 0,
+          "submitted": 134,
+          "verified": 135,
+          "window": [
+            402,
+            874
+          ],
+          "zoom": 1
+        },
+        "restored": {
+          "appearance": "dark",
+          "decoded": 466,
+          "failures": 0,
+          "frame": [
+            0,
+            338,
+            402,
+            226
+          ],
+          "gpu": 465,
+          "hwDecode": "unknown",
+          "invalid": 0,
+          "marker": 483,
+          "pan": [
+            0,
+            0
+          ],
+          "patches": 6,
+          "presented": 0,
+          "submitted": 465,
+          "verified": 466,
+          "window": [
+            402,
+            874
+          ],
+          "zoom": 1
+        },
+        "resume": {
+          "cleared": true,
+          "decoded": 506,
+          "failures": 0,
+          "gpu": 505,
+          "hwDecode": "unknown",
+          "invalid": 0,
+          "matchedScreens": 4,
+          "presented": 0,
+          "startup": {
+            "firstDecodeToSubmitUS": 3925,
+            "firstSubmittedID": 1,
+            "maxMainGapUS": 33228,
+            "maxSetupGapUS": 0,
+            "setupWaitUS": 4,
+            "visibleToSubmitUS": 40732
+          },
+          "submitted": 505,
+          "verified": 506
+        },
+        "right": {
+          "appearance": "dark",
+          "decoded": 390,
+          "failures": 0,
+          "frame": [
+            175.66666666666666,
+            44,
+            522.6666666666666,
+            294
+          ],
+          "gpu": 389,
+          "hwDecode": "unknown",
+          "invalid": 0,
+          "marker": 407,
+          "pan": [
+            0,
+            0
+          ],
+          "patches": 6,
+          "presented": 0,
+          "submitted": 389,
+          "verified": 390,
+          "window": [
+            874,
+            402
+          ],
+          "zoom": 1
+        },
+        "zoomed": {
+          "appearance": "dark",
+          "decoded": 229,
+          "failures": 0,
+          "frame": [
+            -326.6666666666667,
+            112,
+            1206,
+            678
+          ],
+          "gpu": 228,
+          "hwDecode": "unknown",
+          "invalid": 0,
+          "marker": 0,
+          "pan": [
+            75.375,
+            0
+          ],
+          "patches": 2,
+          "presented": 0,
+          "submitted": 228,
+          "verified": 229,
+          "window": [
+            402,
+            874
+          ],
+          "zoom": 3
+        }
+      },
+      "launch": [
+        "Debug",
+        "Release"
+      ],
+      "runtime": "com.apple.CoreSimulator.SimRuntime.iOS-27-3"
+    },
+    {
+      "Xcode": "Xcode 27.3\nBuild version 27C47",
+      "device": "iPhone-17e",
+      "h264": {
+        "background": {
+          "covered": true,
+          "disconnected": true
+        },
+        "codec": "H.264",
+        "encoded": 528,
+        "left": {
+          "appearance": "light",
+          "decoded": 323,
+          "failures": 0,
+          "frame": [
+            171.33333333333331,
+            44,
+            501.3333333333333,
+            282
+          ],
+          "gpu": 323,
+          "hwDecode": "unknown",
+          "invalid": 0,
+          "marker": 347,
+          "pan": [
+            0,
+            0
+          ],
+          "patches": 6,
+          "presented": 0,
+          "submitted": 323,
+          "verified": 323,
+          "window": [
+            844,
+            390
+          ],
+          "zoom": 1
+        },
+        "panned": {
+          "appearance": "light",
+          "decoded": 190,
+          "failures": 0,
+          "frame": [
+            -146.33333333333334,
+            208.83333333333331,
+            780,
+            439.3333333333333
+          ],
+          "gpu": 190,
+          "hwDecode": "unknown",
+          "invalid": 0,
+          "marker": 0,
+          "pan": [
+            48.75,
+            0
+          ],
+          "patches": 3,
+          "presented": 0,
+          "submitted": 190,
+          "verified": 190,
+          "window": [
+            390,
+            844
+          ],
+          "zoom": 2
+        },
+        "portrait": {
+          "appearance": "light",
+          "decoded": 135,
+          "failures": 0,
+          "frame": [
+            0,
+            318.66666666666663,
+            390,
+            219.66666666666663
+          ],
+          "gpu": 135,
+          "hwDecode": "unknown",
+          "invalid": 0,
+          "marker": 164,
+          "pan": [
+            0,
+            0
+          ],
+          "patches": 6,
+          "presented": 0,
+          "submitted": 135,
+          "verified": 135,
+          "window": [
+            390,
+            844
+          ],
+          "zoom": 1
+        },
+        "restored": {
+          "appearance": "light",
+          "decoded": 486,
+          "failures": 0,
+          "frame": [
+            0,
+            318.66666666666663,
+            390,
+            219.66666666666663
+          ],
+          "gpu": 486,
+          "hwDecode": "unknown",
+          "invalid": 0,
+          "marker": 509,
+          "pan": [
+            0,
+            0
+          ],
+          "patches": 6,
+          "presented": 0,
+          "submitted": 486,
+          "verified": 486,
+          "window": [
+            390,
+            844
+          ],
+          "zoom": 1
+        },
+        "resume": {
+          "cleared": true,
+          "decoded": 528,
+          "failures": 0,
+          "gpu": 528,
+          "hwDecode": "unknown",
+          "invalid": 0,
+          "matchedScreens": 4,
+          "presented": 0,
+          "startup": {
+            "firstDecodeToSubmitUS": 3234,
+            "firstSubmittedID": 1,
+            "maxMainGapUS": 60999,
+            "maxSetupGapUS": 15531,
+            "setupWaitUS": 711777,
+            "visibleToSubmitUS": 37088
+          },
+          "submitted": 528,
+          "verified": 528
+        },
+        "right": {
+          "appearance": "light",
+          "decoded": 406,
+          "failures": 0,
+          "frame": [
+            171.33333333333331,
+            44,
+            501.3333333333333,
+            282
+          ],
+          "gpu": 405,
+          "hwDecode": "unknown",
+          "invalid": 0,
+          "marker": 430,
+          "pan": [
+            0,
+            0
+          ],
+          "patches": 6,
+          "presented": 0,
+          "submitted": 406,
+          "verified": 406,
+          "window": [
+            844,
+            390
+          ],
+          "zoom": 1
+        },
+        "zoomed": {
+          "appearance": "light",
+          "decoded": 243,
+          "failures": 0,
+          "frame": [
+            -317,
+            98.99999999999994,
+            1170,
+            659
+          ],
+          "gpu": 243,
+          "hwDecode": "unknown",
+          "invalid": 0,
+          "marker": 0,
+          "pan": [
+            73.125,
+            0
+          ],
+          "patches": 2,
+          "presented": 0,
+          "submitted": 243,
+          "verified": 243,
+          "window": [
+            390,
+            844
+          ],
+          "zoom": 3
+        }
+      },
+      "hevc": {
+        "background": {
+          "covered": true,
+          "disconnected": true
+        },
+        "codec": "HEVC",
+        "encoded": 524,
+        "left": {
+          "appearance": "dark",
+          "decoded": 317,
+          "failures": 0,
+          "frame": [
+            171.33333333333331,
+            44,
+            501.3333333333333,
+            282
+          ],
+          "gpu": 316,
+          "hwDecode": "unknown",
+          "invalid": 0,
+          "marker": 338,
+          "pan": [
+            0,
+            0
+          ],
+          "patches": 6,
+          "presented": 0,
+          "submitted": 316,
+          "verified": 317,
+          "window": [
+            844,
+            390
+          ],
+          "zoom": 1
+        },
+        "panned": {
+          "appearance": "dark",
+          "decoded": 185,
+          "failures": 0,
+          "frame": [
+            -146.33333333333334,
+            208.83333333333331,
+            780,
+            439.3333333333333
+          ],
+          "gpu": 184,
+          "hwDecode": "unknown",
+          "invalid": 0,
+          "marker": 0,
+          "pan": [
+            48.75,
+            0
+          ],
+          "patches": 3,
+          "presented": 0,
+          "submitted": 184,
+          "verified": 185,
+          "window": [
+            390,
+            844
+          ],
+          "zoom": 2
+        },
+        "portrait": {
+          "appearance": "dark",
+          "decoded": 137,
+          "failures": 0,
+          "frame": [
+            0,
+            318.66666666666663,
+            390,
+            219.66666666666663
+          ],
+          "gpu": 136,
+          "hwDecode": "unknown",
+          "invalid": 0,
+          "marker": 155,
+          "pan": [
+            0,
+            0
+          ],
+          "patches": 6,
+          "presented": 0,
+          "submitted": 136,
+          "verified": 137,
+          "window": [
+            390,
+            844
+          ],
+          "zoom": 1
+        },
+        "restored": {
+          "appearance": "dark",
+          "decoded": 477,
+          "failures": 0,
+          "frame": [
+            0,
+            318.66666666666663,
+            390,
+            219.66666666666663
+          ],
+          "gpu": 476,
+          "hwDecode": "unknown",
+          "invalid": 0,
+          "marker": 498,
+          "pan": [
+            0,
+            0
+          ],
+          "patches": 6,
+          "presented": 0,
+          "submitted": 476,
+          "verified": 477,
+          "window": [
+            390,
+            844
+          ],
+          "zoom": 1
+        },
+        "resume": {
+          "cleared": true,
+          "decoded": 524,
+          "failures": 0,
+          "gpu": 523,
+          "hwDecode": "unknown",
+          "invalid": 0,
+          "matchedScreens": 4,
+          "presented": 0,
+          "startup": {
+            "firstDecodeToSubmitUS": 3762,
+            "firstSubmittedID": 1,
+            "maxMainGapUS": 30738,
+            "maxSetupGapUS": 0,
+            "setupWaitUS": 3,
+            "visibleToSubmitUS": 25613
+          },
+          "submitted": 523,
+          "verified": 524
+        },
+        "right": {
+          "appearance": "dark",
+          "decoded": 398,
+          "failures": 0,
+          "frame": [
+            171.33333333333331,
+            44,
+            501.3333333333333,
+            282
+          ],
+          "gpu": 397,
+          "hwDecode": "unknown",
+          "invalid": 0,
+          "marker": 416,
+          "pan": [
+            0,
+            0
+          ],
+          "patches": 6,
+          "presented": 0,
+          "submitted": 397,
+          "verified": 398,
+          "window": [
+            844,
+            390
+          ],
+          "zoom": 1
+        },
+        "zoomed": {
+          "appearance": "dark",
+          "decoded": 236,
+          "failures": 0,
+          "frame": [
+            -317,
+            98.99999999999994,
+            1170,
+            659
+          ],
+          "gpu": 235,
+          "hwDecode": "unknown",
+          "invalid": 0,
+          "marker": 0,
+          "pan": [
+            73.125,
+            0
+          ],
+          "patches": 2,
+          "presented": 0,
+          "submitted": 235,
+          "verified": 236,
+          "window": [
+            390,
+            844
+          ],
+          "zoom": 3
+        }
+      },
+      "launch": [
+        "Debug",
+        "Release"
+      ],
+      "runtime": "com.apple.CoreSimulator.SimRuntime.iOS-27-3"
+    }
+  ]
+}

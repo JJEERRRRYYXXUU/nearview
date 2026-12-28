@@ -1,0 +1,219 @@
+#if os(macOS)
+import ClientCore
+import Foundation
+import InputCore
+import MediaCore
+import Network
+import SharedProtocol
+import TransportCore
+
+public enum ReadinessChecks {
+    /// A source-boundary check, independent of either GUI or the login keychain.
+    /// Scripts/check-products.py also checks the actual linked executables.
+    public static func productionWiring() throws {
+        let root = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
+            .deletingLastPathComponent()
+        let forbidden = [
+            "MockInputInjector", "SyntheticFrameSource", "importVerification", "--fixture",
+            "TransientRecords", "PhonePreview", "ThemePreview", ".inMemory()", "127.0.0.1", "FaultInjector",
+            "SimulatorProbe", "nv-host", "nv-viewer", "phone-source",
+            "DeviceProbe", "WiFiSource", "nearview-check", "wifi-source",
+            ".ephemeral()", "ImpairedLink", "FixturePairing", "MissingIdentityCheck",
+        ]
+        func read(_ relative: String) throws -> String {
+            try String(contentsOf: root.appendingPathComponent(relative), encoding: .utf8).filter { !$0.isWhitespace }
+        }
+        for folder in [
+            "Apps/Host", "Apps/MacViewer", "Apps/PhoneViewer", "Sources/SharedProtocol",
+            "Sources/ClientCore", "Sources/MediaCore", "Sources/InputCore", "Sources/TransportCore",
+            "Sources/HostCore",
+        ] {
+            let files = try FileManager.default.contentsOfDirectory(atPath: root.appendingPathComponent(folder).path)
+                .filter { $0.hasSuffix(".swift") }
+            try require(!files.isEmpty, "no Swift sources for \(folder)")
+            for file in files {
+                let code = try read(folder + "/" + file)
+                for token in forbidden { try require(!code.contains(token), "lab code in \(folder)/\(file)") }
+            }
+        }
+        func expect(_ file: String, _ tokens: [String]) throws {
+            let code = try read(file)
+            for token in tokens { try require(code.contains(token), "expected \(token) in \(file)") }
+        }
+        for (folder, role) in [("Host", "host"), ("MacViewer", "mac"), ("PhoneViewer", "phone")] {
+            try expect("Apps/\(folder)/Application.swift", ["@main", "Pairing(.\(role))"])
+        }
+        try expect(
+            "Apps/Host/NearviewHost.swift",
+            [
+                "ScreenCaptureKitSource(", "Publisher(", "HostControl(",
+                "enableFromLocalAction()", "showIndicator()", "pub.start()", "old?.stop()", "Button(\"Stop\")",
+            ])
+        try expect("Sources/HostCore/Capture.swift", ["SCStream(", "startCapture()", "stopCapture()"])
+        try expect(
+            "Sources/HostCore/MacInput.swift",
+            [
+                "AXIsProcessTrusted()", "CGPreflightPostEventAccess()",
+                "event.post(tap:.cghidEventTap)", "SessionGuard.onConsole", "NSApp.currentEvent",
+            ])
+        try expect("Sources/HostCore/Publisher.swift", ["VideoEncoder(", "QUICHost(", "self.source.start("])
+        try expect("Sources/TransportCore/Identity.swift", ["KeychainRecords(", "SecItemAdd(", "SecItemCopyMatching("])
+        try expect(
+            "Sources/TransportCore/QUIC.swift",
+            [
+                "NWProtocolQUIC.Options(", "peer.matches(leaf)",
+                "sec_protocol_options_set_peer_authentication_required(tls,true)",
+            ])
+        for file in ["Apps/MacViewer/NearviewMac.swift", "Apps/PhoneViewer/NearviewPhone.swift"] {
+            try expect(file, ["Receiver(", "VideoSurface(", "RenderPath.allCases", "stream.start()"])
+        }
+        try expect(
+            "Sources/ClientCore/Receiver.swift",
+            [
+                "QUICLink.client(", "VideoDecoder(", "mailbox.submit(",
+                "#iftargetEnvironment(simulator)decoder=tryVideoDecoder(config,hardwareRequired:false)"
+                    + "#elsedecoder=tryVideoDecoder(config)#endif",
+            ])
+        try expect(
+            "Sources/MediaCore/Codec.swift",
+            [
+                "init(_config:VideoConfig,hardwareRequired:Bool=true)",
+                "ifhardwareRequired{options[kVTVideoDecoderSpecification_RequireHardwareAcceleratedVideoDecoder]=true}",
+            ])
+        try expect(
+            "Apps/PhoneViewer/NearviewPhone.swift",
+            [
+                "!route.loopback", "NWPathMonitor()", "path.usesInterfaceType(.wifi)",
+                "path.usesInterfaceType(.cellular)",
+                "tryprepare(stream)", "PrivacyEvents(model:model)", "window.addSubview(mask)", "disconnect()",
+                "tryawaitVideoCanvas.preparePhoneMetal()", "!model.rendererReady", "model.viewport.zoomIn()",
+            ])
+        try expect(
+            "Sources/ClientCore/Render.swift",
+            [
+                "AVSampleBufferDisplayLayer()", "CVMetalTextureCacheCreate(",
+                ".r8Unorm", ".rg8Unorm", "command.present(drawable)", "presented.presentedTime",
+            ])
+        try expect("Sources/ClientCore/Surface.swift", ["PresentationPump(", "metal.draw(", "control.enqueue("])
+        try expect("Sources/Verification/InputChecks.swift", ["classMockInputInjector"])
+        try expect("Apps/MacViewer/NearviewMac.swift", ["TelemetryHUD(", "ReportButton(", "DisplaySyncPreference("])
+        try expect("Apps/MacViewer/SessionHUD.swift", ["ReportMenuItem(", "CommandMenu(", "latency(.source)"])
+        try expect("Apps/Host/NearviewHost.swift", ["ReportButton(", "reports.finish("])
+        try expect("Apps/Host/Application.swift", ["ReportMenuItem("])
+        try expect(
+            "Sources/ClientCore/Surface.swift",
+            [
+                "view.setDisplaySync(", "pump?.setDisplaySync(", "phonePipeline=tryawaitTask.detached",
+                "MetalRenderer(prepared:prepared)",
+            ]
+        )
+        try expect("Sources/ClientCore/PresentationPump.swift", ["layer.displaySyncEnabled=value", "queue.async"])
+        try expect("Sources/ClientCore/ReportControls.swift", ["SessionReport.save(", "Task.detached("])
+        try expect("Sources/Verification/InteractiveLab.swift", ["MockInputInjector()", "Fidelity.verifiedEvent"])
+    }
+
+    public static func discovery() throws {
+        try require(Discovery.type == "_nearview._udp" && Discovery.domain == "local.", "service type")
+        let off = try Discovery.service(on: .loopbackOnly, port: QUICLink.port, enabled: false)
+        try require(off == nil, "unexpected Bonjour registration")
+        try mustReject("loopback announcement") {
+            _ = try Discovery.service(on: .loopbackOnly, port: QUICLink.port, enabled: true)
+        }
+        // Synthetic hosts in the three RFC 1918 blocks. Discovery only serializes these values.
+        let testHosts = [[10, 9, 0, 5], [192, 168, 2, 5], [172, 16, 20, 12]].map { octets in
+            octets.map(String.init).joined(separator: ".")
+        }
+        for address in testHosts {
+            let value = try Discovery.record(address: address)
+            try require(
+                value.dictionary == ["ip": address, "v": "1"] && Discovery.address(in: value) == address,
+                "Bonjour payload must contain only version and address")
+        }
+        for address in ["127.0.0.1", "8.8.8.8", "::1", testHosts[0] + ":49514", "s.example", testHosts[1] + " "] {
+            try mustReject("disallowed Bonjour suggestion") { _ = try Discovery.record(address: address) }
+            let forged = NWTXTRecord(["v": "1", "ip": address])
+            try require(Discovery.address(in: forged) == nil, "untrusted service address")
+        }
+        for fields in [["ip": testHosts[0], "v": "2"], ["ip": testHosts[0], "v": "1", "pin": "x"]] {
+            try require(Discovery.address(in: NWTXTRecord(fields)) == nil, "service version or extra identity field")
+        }
+    }
+
+    public static func phoneLifecycle() throws {
+        var state = MobilePolicy()
+        for event: MobilePolicy.Transition in [
+            .inactive, .background, .network(wifi: true, cellular: true, available: true),
+            .network(wifi: true, cellular: false, available: false),
+        ] {
+            state.apply(.foreground)
+            state.apply(.connected)
+            state.apply(.localGrant)
+            try require(state.interactive && !state.masked, "foreground grant")
+            try require(state.apply(event) == [.mask, .release, .disconnect], "mask before release and disconnect")
+            try require(state.apply(.background) == [.mask, .disconnect], "duplicate cutoff emitted a second release")
+            state.apply(.localGrant)
+            try require(
+                state.apply(.connected) == [.disconnect] && !state.interactive && state.masked,
+                "late connection after suspension")
+            state.apply(.foreground)
+            state.apply(.localGrant)
+            try require(!state.connected && !state.interactive, "activation resurrected the old lease")
+        }
+        for (screen, expected): (Int, Float) in [(0, 30), (60, 60), (90, 90), (120, 120), (144, 120)] {
+            try require(PresentationSettings.preferredRate(maximum: screen) == expected, "ProMotion bounds")
+        }
+    }
+
+    public static func phoneGeometry() throws {
+        let old = try Geometry(1, width: 1920, height: 1080)
+        let new = try Geometry(2, width: 1080, height: 1080)
+        for size in [
+            CGSize(width: 393, height: 670), CGSize(width: 852, height: 219),
+            CGSize(width: 320, height: 128), CGSize(width: 430, height: 779),
+        ] {
+            for turn in Turn.allCases {
+                let view = try Viewport(size: size, geometry: old, rotation: turn)
+                let center = CGPoint(x: size.width / 2, y: size.height / 2)
+                let anchor = try view.content(at: center)
+                try require(abs(anchor.x - 0.5) < 0.00001 && abs(anchor.y - 0.5) < 0.00001, "phone center drift")
+                try mustReject("touch in a letterbox") { _ = try view.content(at: .zero) }
+                let next = try Viewport(size: size, geometry: new)
+                try mustReject("rotated stale generation") { _ = try next.local(anchor) }
+                let moved = try view.adjusted(factor: 10, focus: center, translation: CGSize(width: -1e6, height: 1e6))
+                try require(moved.zoom == 6 && moved.frame.intersects(CGRect(origin: .zero, size: size)), "zoom clamp")
+                try mustReject("touch past phone bounds") {
+                    _ = try moved.content(at: CGPoint(x: -1, y: center.y))
+                }
+            }
+        }
+        for size in [CGSize.zero, CGSize(width: CGFloat.nan, height: 1), CGSize(width: 393, height: -1)] {
+            try mustReject("invalid transient size") { _ = try Viewport(size: size, geometry: old) }
+        }
+    }
+
+    public static func decoderLatency() throws {
+        let trace = try traceForTests()
+        let lab = try InteractiveLab(trace: trace)
+        try lab.exercise(events: 101)
+        var starts = [UInt64: UInt64]()
+        var durations = [UInt64: UInt64]()
+        for row in trace.samples {
+            guard let id = row.event, id <= 101 else { continue }
+            if row.stage == .i1 { starts[id] = row.ns }
+            if row.stage == .f9, let start = starts[id], row.ns >= start {
+                durations[id] = min(durations[id] ?? .max, row.ns - start)
+            }
+        }
+        let sorted = durations.values.sorted()
+        try require(sorted.count == 101 && trace.total(.f11) == 0, "headless latency population")
+        // A broad catch for queued frames under Debug or moderate contention.
+        // Only the actual visible-window benchmark can qualify the F11 target.
+        try require(sorted[50] <= 40_000_000 && sorted[95] <= 75_000_000, "I1 to decode regression")
+        let flags = try lab.finalEncoderReadback()
+        try require(
+            flags.hardwareProperty == true && flags.realTime == true && flags.reordering == false
+                && lab.client.hardware == true, "video hardware or temporal configuration")
+        print("101 matched inputs to F9, p50 \(Double(sorted[50])/1e6) ms, p95 \(Double(sorted[95])/1e6) ms")
+    }
+}
+#endif

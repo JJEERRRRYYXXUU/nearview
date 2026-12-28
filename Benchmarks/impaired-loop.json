@@ -1,0 +1,24 @@
+{
+  "decoded": 513,
+  "frames": 1200,
+  "lastID": 1200,
+  "minRate": 2,
+  "protected": false,
+  "rawSuperseded": 406,
+  "recoveries": 43,
+  "requests": 44,
+  "skipped": 159,
+  "stats": {
+    "burst": 6,
+    "dropped": 122,
+    "lost": 156,
+    "outage": 58,
+    "overflow": 0,
+    "peakBytes": 373375,
+    "peakUnits": 3,
+    "retried": 34,
+    "segments": 6159,
+    "units": 794
+  },
+  "worstRepairFrames": 70
+}

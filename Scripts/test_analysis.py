@@ -1,0 +1,166 @@
+#!/usr/bin/env python3
+import json
+import pathlib
+import tempfile
+import unittest
+
+from analyze import COUNTS, SHAPES, STAGES, analyze, parse_record, summary
+from camera import measure, transitions
+from results import collect, validate_trials
+
+
+class AnalysisTests(unittest.TestCase):
+    def read(self, rows, strict=False):
+        with tempfile.TemporaryDirectory() as td:
+            p = pathlib.Path(td) / "trace.jsonl"
+            p.write_text("".join(json.dumps(x) + "\n" for x in rows))
+            return analyze(p, require_media=strict)
+
+    def test_percentiles(self):
+        self.assertEqual(summary(list(range(1, 101))), dict(n=100, median=50, p95=95, p99=99, max=100))
+        self.assertIsNone(summary([]))
+
+    def test_duplicates_and_freeze(self):
+        rows = [
+            dict(stage="I1", ns=0, event=5),
+            dict(stage="I1", ns=1_000_000, event=6),
+            dict(stage="F9", frame=4, event=6, ns=2_000_000),
+            dict(stage="F11", frame=4, event=6, ns=5_000_000),
+            dict(stage="F11", frame=4, event=6, ns=6_000_000),
+            dict(stage="F11", frame=5, event=6, ns=205_000_000),
+        ]
+        a = self.read(rows)
+        self.assertEqual(a["freeze_gaps_ms"], [200])
+        self.assertEqual(a["unique_fps"], 5)
+        self.assertEqual(a["unmatched_present"], 1)
+        self.assertEqual(a["unmatched_decode"], 1)
+        self.assertEqual(a["input_to_presented_ms"]["median"], 4)
+
+    def test_trace_privacy(self):
+        for k in ["key", "text", "pixel", "name", "window", "address", "command", "phone", "ip"]:
+            with self.assertRaises(ValueError):
+                self.read([dict(stage="I3", ns=0, **{k: "private-test"})])
+        with self.assertRaises(ValueError):
+            self.read([dict(stage="failure", ns=0, count="not a number")])
+        with self.assertRaises(ValueError):
+            self.read([dict(stage="source", ns=0, frame=1)], True)
+
+    def test_scoped_telemetry(self):
+        self.assertEqual(set(SHAPES), STAGES)
+        for stage, (required, optional) in SHAPES.items():
+            sample = dict(stage=stage, ns=0, **dict.fromkeys(required | optional, 2))
+            if stage in COUNTS:
+                for boundary in COUNTS[stage]:
+                    sample["count"] = boundary
+                    self.assertEqual(sample, parse_record(json.dumps(sample)))
+                sample["count"] += 1
+                with self.assertRaises(ValueError):
+                    parse_record(json.dumps(sample))
+            else:
+                self.assertEqual(sample, parse_record(json.dumps(sample)))
+                with self.assertRaises(ValueError):
+                    parse_record(json.dumps(dict(sample, count=1)))
+        for malformed in [
+            '{"stage":"I1","ns":1,"event":"content","event":2}',
+            '{"stage":"F4","ns":0}',
+            '{"stage":"F9","ns":0,"frame":0}',
+        ]:
+            with self.assertRaises(ValueError):
+                parse_record(malformed)
+
+    def test_clock_reversal(self):
+        report = self.read([dict(stage="I1", event=1, ns=10), dict(stage="F9", frame=1, event=1, ns=1)])
+        self.assertEqual(report["unmatched_decode"], 1)
+        self.assertIsNone(report["input_to_decoded_ms"])
+
+    def test_camera_hysteresis(self):
+        self.assertEqual(
+            transitions([0, 0, 225, 121, 0, 225, 225, 129, 226, 1, 1], 55, 180), [(5, 1), (9, 0)]
+        )
+        led = [0, 0, 255, 255, 0, 0, 255, 255, 0, 0]
+        patch = [0] * 7 + [245] * 3
+        m = measure(led, patch, 240)
+        self.assertEqual(m["unmatched"], 1)
+        self.assertAlmostEqual(m["led_to_patch_ms"]["median"], 4.1667)
+        self.assertEqual(measure(led, patch, 240, max_ms=2)["unmatched"], 2)
+        for fps in [0, float("nan"), -1]:
+            with self.assertRaises(ValueError):
+                measure(led, patch, fps)
+
+    def test_trailing_gap(self):
+        result = self.read(
+            [dict(stage="F11", frame=1, ns=10_000_000), dict(stage="F9", frame=2, ns=175_000_000)]
+        )
+        self.assertEqual(result["tail_after_presentation_ms"], 165)
+        self.assertEqual(result["freeze_gaps_ms"], [])
+
+    def test_strict_units_and_domains(self):
+        for row in [
+            dict(stage="I1", event=0, ns=0),
+            dict(stage="I3", event=1, ns=12, count=48),
+            dict(stage="I4", event=1, ns=2**64),
+            dict(stage="F1", frame=-1, ns=0),
+            dict(stage="F2", frame=1, ns=True),
+            dict(stage=[], ns=0),
+        ]:
+            with self.assertRaises(ValueError):
+                self.read([row])
+        for bad in [0, -1, float("inf"), float("nan")]:
+            with self.assertRaises(ValueError):
+                analyze("unused", freeze_ms=bad)
+
+    def test_matching_same_clock(self):
+        times = [dict(stage=f"I{n}", event=9, ns=n * 1_000_000) for n in range(1, 5)]
+        times.extend([dict(stage="F5", ns=6_000_000, frame=99), dict(stage="F7", ns=9_000_000, frame=99)])
+        a = self.read(times)
+        self.assertEqual(a["ms"]["I2-I3"]["median"], 1)
+        self.assertEqual(a["ms"]["F5-F7"]["median"], 3)
+
+    def test_first_matching_frame(self):
+        events = [dict(stage=f"I{n}", event=5, ns=n * 1_000_000) for n in range(1, 5)]
+        stages = ["F1", "F2", "F3", "F4", "F5", "F7", "F8", "F9", "F10", "F11"]
+        frames = [dict(stage=stage, frame=42, ns=(n + 5) * 1_000_000) for n, stage in enumerate(stages)]
+        frames[-1]["event"] = 5
+        # A later frame for the same event is announced out of order.
+        extra = dict(stage="F11", frame=43, event=5, ns=26_000_000)
+        report = self.read(events + [extra] + frames)["response_path"]
+        self.assertEqual(report["complete"], 1)
+        self.assertEqual(report["intervals"]["I1-F11"]["mean"], 13)
+        self.assertEqual(report["intervals"]["I4-F1"]["mean"], 1)
+        self.assertEqual(self.read(events + frames[1:])["response_path"]["incomplete"], 1)
+        frames[3]["ns"] = 1
+        self.assertEqual(self.read(events + frames)["response_path"]["reversed_time"], 1)
+
+    def test_window_trial_qualification(self):
+        case = dict(
+            input_to_presented_ms={"n": 4},
+            unmatched_present=1,
+            counts={"I1": 5},
+            tail_after_presentation_ms=0,
+        )
+        validate_trials(dict(presentation=case, paced=case))
+        for problem in [
+            dict(error_categories={"7": 1}),
+            dict(error_categories={"8": 1}),
+            dict(counts={"I1": 5, "hidden": 1}),
+            dict(freeze_gaps_ms=[125]),
+            dict(tail_after_presentation_ms=100),
+            dict(tail_after_presentation_ms=None),
+            dict(unmatched_present=0),
+            dict(input_to_presented_ms=None),
+        ]:
+            with self.assertRaises(ValueError):
+                validate_trials(dict(presentation=case, paced=case | problem))
+        with self.assertRaises(ValueError):
+            validate_trials(dict(paced=case))
+
+    def test_incomplete_matrix(self):
+        with tempfile.TemporaryDirectory() as td:
+            p = pathlib.Path(td) / "trial.jsonl"
+            p.write_text("")
+            with self.assertRaisesRegex(ValueError, "incomplete"):
+                collect(p, p, None, "fixture")
+
+
+if __name__ == "__main__":
+    unittest.main()

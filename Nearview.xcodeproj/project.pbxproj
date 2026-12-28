@@ -1,0 +1,594 @@
+// !$*UTF8*$!
+{
+	archiveVersion = 1;
+	classes = {
+	};
+	objectVersion = 56;
+	objects = {
+		8C31E6E7223097E2E4847773 = {
+			isa = XCLocalSwiftPackageReference;
+			relativePath = ".";
+		};
+		5994881495F0428ED7A7FB60 = {
+			isa = PBXFileReference;
+			lastKnownFileType = "sourcecode.swift";
+			path = "Application.swift";
+			sourceTree = "<group>";
+		};
+		1C220A174F57CB40FEFF3A58 = {
+			isa = PBXBuildFile;
+			fileRef = 5994881495F0428ED7A7FB60;
+		};
+		E3234C7DE5CAA4D44E1A76DB = {
+			isa = PBXFileReference;
+			lastKnownFileType = "sourcecode.swift";
+			path = "NearviewHost.swift";
+			sourceTree = "<group>";
+		};
+		3C5BED5623E55061F5760043 = {
+			isa = PBXBuildFile;
+			fileRef = E3234C7DE5CAA4D44E1A76DB;
+		};
+		6D9D3750ED30CCBF3771A5DC = {
+			isa = PBXFileReference;
+			lastKnownFileType = "text.plist.xml";
+			path = "Info.plist";
+			sourceTree = "<group>";
+		};
+		4A823118B9BA8BAA2F47489C = {
+			isa = PBXGroup;
+			name = NearviewHost;
+			path = "Apps/Host";
+			sourceTree = "<group>";
+			children = (5994881495F0428ED7A7FB60, E3234C7DE5CAA4D44E1A76DB, 6D9D3750ED30CCBF3771A5DC, );
+		};
+		E57E2DA77518084DB4AF915A = {
+			isa = PBXFileReference;
+			explicitFileType = "wrapper.application";
+			includeInIndex = 0;
+			path = "NearviewHost.app";
+			sourceTree = "BUILT_PRODUCTS_DIR";
+		};
+		09AC9280E061802C44BE2F60 = {
+			isa = XCSwiftPackageProductDependency;
+			package = 8C31E6E7223097E2E4847773;
+			productName = SharedProtocol;
+		};
+		A089D389875CF52976FE8671 = {
+			isa = PBXBuildFile;
+			productRef = 09AC9280E061802C44BE2F60;
+		};
+		A73DF377EFADD9E8BBB80A9D = {
+			isa = XCSwiftPackageProductDependency;
+			package = 8C31E6E7223097E2E4847773;
+			productName = InputCore;
+		};
+		1C6FF33A854CC26BFE4E6FA8 = {
+			isa = PBXBuildFile;
+			productRef = A73DF377EFADD9E8BBB80A9D;
+		};
+		8237244C7E5CF275247B6EFE = {
+			isa = XCSwiftPackageProductDependency;
+			package = 8C31E6E7223097E2E4847773;
+			productName = MediaCore;
+		};
+		55A21A22C901A6AE9F8C4A26 = {
+			isa = PBXBuildFile;
+			productRef = 8237244C7E5CF275247B6EFE;
+		};
+		E16922DE323509012944CF5B = {
+			isa = XCSwiftPackageProductDependency;
+			package = 8C31E6E7223097E2E4847773;
+			productName = TransportCore;
+		};
+		A9E589F9FDEDE068CAC8014C = {
+			isa = PBXBuildFile;
+			productRef = E16922DE323509012944CF5B;
+		};
+		60978D41031D00D7C156E5B2 = {
+			isa = XCSwiftPackageProductDependency;
+			package = 8C31E6E7223097E2E4847773;
+			productName = ClientCore;
+		};
+		2EE1375150C969BD350F46FD = {
+			isa = PBXBuildFile;
+			productRef = 60978D41031D00D7C156E5B2;
+		};
+		D200BD3B307B16B1EEB306BE = {
+			isa = XCSwiftPackageProductDependency;
+			package = 8C31E6E7223097E2E4847773;
+			productName = HostCore;
+		};
+		538CC7C3D889CB9F962ADC48 = {
+			isa = PBXBuildFile;
+			productRef = D200BD3B307B16B1EEB306BE;
+		};
+		CF5417335C2F82E795BA29F1 = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (1C220A174F57CB40FEFF3A58, 3C5BED5623E55061F5760043, );
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		5B7C32DE0D44DF528C25143E = {
+			isa = PBXFrameworksBuildPhase;
+			buildActionMask = 2147483647;
+			files = (A089D389875CF52976FE8671, 1C6FF33A854CC26BFE4E6FA8, 55A21A22C901A6AE9F8C4A26, A9E589F9FDEDE068CAC8014C, 2EE1375150C969BD350F46FD, 538CC7C3D889CB9F962ADC48, );
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		3512D05AEE2B1916E726872C = {
+			isa = PBXResourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = ();
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		F123FC0F6EAAA29D96C3FCCB = {
+			isa = XCBuildConfiguration;
+			name = Debug;
+			buildSettings = {
+				PRODUCT_NAME = NearviewHost;
+				PRODUCT_MODULE_NAME = NearviewHostApplication;
+				PRODUCT_BUNDLE_IDENTIFIER = "local.nearview.host";
+				GENERATE_INFOPLIST_FILE = YES;
+				INFOPLIST_KEY_CFBundleDisplayName = "Nearview Host";
+				MARKETING_VERSION = "0.1";
+				CURRENT_PROJECT_VERSION = 1;
+				CODE_SIGN_STYLE = Automatic;
+				ENABLE_PREVIEWS = YES;
+				INFOPLIST_FILE = "Apps/Host/Info.plist";
+				SDKROOT = macosx;
+				SUPPORTED_PLATFORMS = macosx;
+				MACOSX_DEPLOYMENT_TARGET = "14.0";
+				ENABLE_APP_SANDBOX = NO;
+				ENABLE_HARDENED_RUNTIME = NO;
+				CODE_SIGN_IDENTITY = "-";
+			};
+		};
+		120D4C33BF4FD0451CFA4F96 = {
+			isa = XCBuildConfiguration;
+			name = Release;
+			buildSettings = {
+				PRODUCT_NAME = NearviewHost;
+				PRODUCT_MODULE_NAME = NearviewHostApplication;
+				PRODUCT_BUNDLE_IDENTIFIER = "local.nearview.host";
+				GENERATE_INFOPLIST_FILE = YES;
+				INFOPLIST_KEY_CFBundleDisplayName = "Nearview Host";
+				MARKETING_VERSION = "0.1";
+				CURRENT_PROJECT_VERSION = 1;
+				CODE_SIGN_STYLE = Automatic;
+				ENABLE_PREVIEWS = YES;
+				INFOPLIST_FILE = "Apps/Host/Info.plist";
+				SDKROOT = macosx;
+				SUPPORTED_PLATFORMS = macosx;
+				MACOSX_DEPLOYMENT_TARGET = "14.0";
+				ENABLE_APP_SANDBOX = NO;
+				ENABLE_HARDENED_RUNTIME = NO;
+				CODE_SIGN_IDENTITY = "-";
+			};
+		};
+		4693135809048DC28D9D55BA = {
+			isa = XCConfigurationList;
+			buildConfigurations = (F123FC0F6EAAA29D96C3FCCB, 120D4C33BF4FD0451CFA4F96, );
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Release;
+		};
+		C1D9EB092BE823A27169A87A = {
+			isa = PBXNativeTarget;
+			name = NearviewHost;
+			productName = NearviewHost;
+			productReference = E57E2DA77518084DB4AF915A;
+			productType = "com.apple.product-type.application";
+			buildPhases = (CF5417335C2F82E795BA29F1, 5B7C32DE0D44DF528C25143E, 3512D05AEE2B1916E726872C, );
+			buildRules = ();
+			dependencies = ();
+			buildConfigurationList = 4693135809048DC28D9D55BA;
+			packageProductDependencies = (09AC9280E061802C44BE2F60, A73DF377EFADD9E8BBB80A9D, 8237244C7E5CF275247B6EFE, E16922DE323509012944CF5B, 60978D41031D00D7C156E5B2, D200BD3B307B16B1EEB306BE, );
+		};
+		82F050D8FA4C4BB35EB967AF = {
+			isa = PBXFileReference;
+			lastKnownFileType = "sourcecode.swift";
+			path = "Application.swift";
+			sourceTree = "<group>";
+		};
+		332371D97CD014F20E7F3670 = {
+			isa = PBXBuildFile;
+			fileRef = 82F050D8FA4C4BB35EB967AF;
+		};
+		088962D1E69D6EE3659AF430 = {
+			isa = PBXFileReference;
+			lastKnownFileType = "sourcecode.swift";
+			path = "NearviewMac.swift";
+			sourceTree = "<group>";
+		};
+		51181A247CB724DA75E9D59E = {
+			isa = PBXBuildFile;
+			fileRef = 088962D1E69D6EE3659AF430;
+		};
+		F89194672F1EE6DF32A47225 = {
+			isa = PBXFileReference;
+			lastKnownFileType = "sourcecode.swift";
+			path = "SessionHUD.swift";
+			sourceTree = "<group>";
+		};
+		7C67732CFBD4BB68DA9A10D2 = {
+			isa = PBXBuildFile;
+			fileRef = F89194672F1EE6DF32A47225;
+		};
+		BB36BED26D499D9489DDF122 = {
+			isa = PBXGroup;
+			name = NearviewMac;
+			path = "Apps/MacViewer";
+			sourceTree = "<group>";
+			children = (82F050D8FA4C4BB35EB967AF, 088962D1E69D6EE3659AF430, F89194672F1EE6DF32A47225, );
+		};
+		AF6AA0DD4A0D45C77E7A59B2 = {
+			isa = PBXFileReference;
+			explicitFileType = "wrapper.application";
+			includeInIndex = 0;
+			path = "NearviewMac.app";
+			sourceTree = "BUILT_PRODUCTS_DIR";
+		};
+		8522088FED3DF10ED2190BE8 = {
+			isa = XCSwiftPackageProductDependency;
+			package = 8C31E6E7223097E2E4847773;
+			productName = SharedProtocol;
+		};
+		09D52D008B9098978F102345 = {
+			isa = PBXBuildFile;
+			productRef = 8522088FED3DF10ED2190BE8;
+		};
+		9D19D3C76CBCD4449A22593F = {
+			isa = XCSwiftPackageProductDependency;
+			package = 8C31E6E7223097E2E4847773;
+			productName = InputCore;
+		};
+		3938C6086E7196741310CFAD = {
+			isa = PBXBuildFile;
+			productRef = 9D19D3C76CBCD4449A22593F;
+		};
+		759636B9472B5FD4364297BB = {
+			isa = XCSwiftPackageProductDependency;
+			package = 8C31E6E7223097E2E4847773;
+			productName = MediaCore;
+		};
+		1095CCDD5EBE0A3513927F0E = {
+			isa = PBXBuildFile;
+			productRef = 759636B9472B5FD4364297BB;
+		};
+		EF98A298EFF3DD3E53932FCE = {
+			isa = XCSwiftPackageProductDependency;
+			package = 8C31E6E7223097E2E4847773;
+			productName = TransportCore;
+		};
+		5E20F8544DE10CF468D8B347 = {
+			isa = PBXBuildFile;
+			productRef = EF98A298EFF3DD3E53932FCE;
+		};
+		1089EEB2625E213F6142C325 = {
+			isa = XCSwiftPackageProductDependency;
+			package = 8C31E6E7223097E2E4847773;
+			productName = ClientCore;
+		};
+		6C82ADCCFF2F2B34955BE2F1 = {
+			isa = PBXBuildFile;
+			productRef = 1089EEB2625E213F6142C325;
+		};
+		B95C5DD5A2F7710647703EF2 = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (332371D97CD014F20E7F3670, 51181A247CB724DA75E9D59E, 7C67732CFBD4BB68DA9A10D2, );
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		323108D91F13549E135E77A4 = {
+			isa = PBXFrameworksBuildPhase;
+			buildActionMask = 2147483647;
+			files = (09D52D008B9098978F102345, 3938C6086E7196741310CFAD, 1095CCDD5EBE0A3513927F0E, 5E20F8544DE10CF468D8B347, 6C82ADCCFF2F2B34955BE2F1, );
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		AF96B6EC53B2040A822027A7 = {
+			isa = PBXResourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = ();
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		62556C8B9E706BE65413AB49 = {
+			isa = XCBuildConfiguration;
+			name = Debug;
+			buildSettings = {
+				PRODUCT_NAME = NearviewMac;
+				PRODUCT_MODULE_NAME = NearviewMacApplication;
+				PRODUCT_BUNDLE_IDENTIFIER = "local.nearview.viewer";
+				GENERATE_INFOPLIST_FILE = YES;
+				INFOPLIST_KEY_CFBundleDisplayName = "Nearview Viewer";
+				INFOPLIST_KEY_NSLocalNetworkUsageDescription = "Connect to one paired device on the same private network.";
+				MARKETING_VERSION = "0.1";
+				CURRENT_PROJECT_VERSION = 1;
+				CODE_SIGN_STYLE = Automatic;
+				ENABLE_PREVIEWS = YES;
+				SDKROOT = macosx;
+				SUPPORTED_PLATFORMS = macosx;
+				MACOSX_DEPLOYMENT_TARGET = "14.0";
+				ENABLE_APP_SANDBOX = NO;
+				ENABLE_HARDENED_RUNTIME = NO;
+				CODE_SIGN_IDENTITY = "-";
+			};
+		};
+		962AAA7F2888E51FC44CA945 = {
+			isa = XCBuildConfiguration;
+			name = Release;
+			buildSettings = {
+				PRODUCT_NAME = NearviewMac;
+				PRODUCT_MODULE_NAME = NearviewMacApplication;
+				PRODUCT_BUNDLE_IDENTIFIER = "local.nearview.viewer";
+				GENERATE_INFOPLIST_FILE = YES;
+				INFOPLIST_KEY_CFBundleDisplayName = "Nearview Viewer";
+				INFOPLIST_KEY_NSLocalNetworkUsageDescription = "Connect to one paired device on the same private network.";
+				MARKETING_VERSION = "0.1";
+				CURRENT_PROJECT_VERSION = 1;
+				CODE_SIGN_STYLE = Automatic;
+				ENABLE_PREVIEWS = YES;
+				SDKROOT = macosx;
+				SUPPORTED_PLATFORMS = macosx;
+				MACOSX_DEPLOYMENT_TARGET = "14.0";
+				ENABLE_APP_SANDBOX = NO;
+				ENABLE_HARDENED_RUNTIME = NO;
+				CODE_SIGN_IDENTITY = "-";
+			};
+		};
+		C7ADC5A45692CCD39713272D = {
+			isa = XCConfigurationList;
+			buildConfigurations = (62556C8B9E706BE65413AB49, 962AAA7F2888E51FC44CA945, );
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Release;
+		};
+		DA2F69FA3903476A6E88A617 = {
+			isa = PBXNativeTarget;
+			name = NearviewMac;
+			productName = NearviewMac;
+			productReference = AF6AA0DD4A0D45C77E7A59B2;
+			productType = "com.apple.product-type.application";
+			buildPhases = (B95C5DD5A2F7710647703EF2, 323108D91F13549E135E77A4, AF96B6EC53B2040A822027A7, );
+			buildRules = ();
+			dependencies = ();
+			buildConfigurationList = C7ADC5A45692CCD39713272D;
+			packageProductDependencies = (8522088FED3DF10ED2190BE8, 9D19D3C76CBCD4449A22593F, 759636B9472B5FD4364297BB, EF98A298EFF3DD3E53932FCE, 1089EEB2625E213F6142C325, );
+		};
+		BD07DCBA8A4C18BAB06BACA9 = {
+			isa = PBXFileReference;
+			lastKnownFileType = "sourcecode.swift";
+			path = "Application.swift";
+			sourceTree = "<group>";
+		};
+		003F42A8AFF17A08F05826A0 = {
+			isa = PBXBuildFile;
+			fileRef = BD07DCBA8A4C18BAB06BACA9;
+		};
+		E30638536AE37837F15D1978 = {
+			isa = PBXFileReference;
+			lastKnownFileType = "sourcecode.swift";
+			path = "NearviewPhone.swift";
+			sourceTree = "<group>";
+		};
+		D7FE702E56B70AEEDB95CB9B = {
+			isa = PBXBuildFile;
+			fileRef = E30638536AE37837F15D1978;
+		};
+		83EF62BA7751E84EAF0515C2 = {
+			isa = PBXFileReference;
+			lastKnownFileType = "sourcecode.swift";
+			path = "TouchControls.swift";
+			sourceTree = "<group>";
+		};
+		C03DF8D33ABCD8990E674C05 = {
+			isa = PBXBuildFile;
+			fileRef = 83EF62BA7751E84EAF0515C2;
+		};
+		29EF43DAAB5815CBE37C4B17 = {
+			isa = PBXFileReference;
+			lastKnownFileType = "text.plist.xml";
+			path = "Info.plist";
+			sourceTree = "<group>";
+		};
+		CC17062328CEC4DF7AEEAA00 = {
+			isa = PBXFileReference;
+			lastKnownFileType = "text.xcconfig";
+			path = "Signing.xcconfig";
+			sourceTree = "<group>";
+		};
+		65EF1DDE87E99092A64BB58F = {
+			isa = PBXGroup;
+			name = NearviewPhone;
+			path = "Apps/PhoneViewer";
+			sourceTree = "<group>";
+			children = (BD07DCBA8A4C18BAB06BACA9, E30638536AE37837F15D1978, 83EF62BA7751E84EAF0515C2, 29EF43DAAB5815CBE37C4B17, CC17062328CEC4DF7AEEAA00, );
+		};
+		554E927482C248A300C4ED69 = {
+			isa = PBXFileReference;
+			explicitFileType = "wrapper.application";
+			includeInIndex = 0;
+			path = "NearviewPhone.app";
+			sourceTree = "BUILT_PRODUCTS_DIR";
+		};
+		43E8894AB06367EAE0FB6D27 = {
+			isa = XCSwiftPackageProductDependency;
+			package = 8C31E6E7223097E2E4847773;
+			productName = SharedProtocol;
+		};
+		4D85FC7A5CA706BF83098AC2 = {
+			isa = PBXBuildFile;
+			productRef = 43E8894AB06367EAE0FB6D27;
+		};
+		873820E81523B56863331648 = {
+			isa = XCSwiftPackageProductDependency;
+			package = 8C31E6E7223097E2E4847773;
+			productName = InputCore;
+		};
+		0311DEB61D7044BEB53888A4 = {
+			isa = PBXBuildFile;
+			productRef = 873820E81523B56863331648;
+		};
+		42FC6B367E82BCFF265BC8F0 = {
+			isa = XCSwiftPackageProductDependency;
+			package = 8C31E6E7223097E2E4847773;
+			productName = MediaCore;
+		};
+		02BF86B5A27229380A45EF4E = {
+			isa = PBXBuildFile;
+			productRef = 42FC6B367E82BCFF265BC8F0;
+		};
+		B17E37C44D3CF5E5BAFEC720 = {
+			isa = XCSwiftPackageProductDependency;
+			package = 8C31E6E7223097E2E4847773;
+			productName = TransportCore;
+		};
+		234C224458599559CD0D5102 = {
+			isa = PBXBuildFile;
+			productRef = B17E37C44D3CF5E5BAFEC720;
+		};
+		4C4B641327832BCE9BB4BA30 = {
+			isa = XCSwiftPackageProductDependency;
+			package = 8C31E6E7223097E2E4847773;
+			productName = ClientCore;
+		};
+		70E5D2BB8656096358D1BDA7 = {
+			isa = PBXBuildFile;
+			productRef = 4C4B641327832BCE9BB4BA30;
+		};
+		1414D046F7E3D65E474AF5A5 = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (003F42A8AFF17A08F05826A0, D7FE702E56B70AEEDB95CB9B, C03DF8D33ABCD8990E674C05, );
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		0E79DCD857320B1FE605D84E = {
+			isa = PBXFrameworksBuildPhase;
+			buildActionMask = 2147483647;
+			files = (4D85FC7A5CA706BF83098AC2, 0311DEB61D7044BEB53888A4, 02BF86B5A27229380A45EF4E, 234C224458599559CD0D5102, 70E5D2BB8656096358D1BDA7, );
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		71D7F44AD6D848A43A2A792E = {
+			isa = PBXResourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = ();
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		A514979F43E9A82CFD77B537 = {
+			isa = XCBuildConfiguration;
+			name = Debug;
+			buildSettings = {
+				PRODUCT_NAME = NearviewPhone;
+				PRODUCT_MODULE_NAME = NearviewPhoneApplication;
+				GENERATE_INFOPLIST_FILE = YES;
+				INFOPLIST_KEY_CFBundleDisplayName = Nearview;
+				MARKETING_VERSION = "0.1";
+				CURRENT_PROJECT_VERSION = 1;
+				CODE_SIGN_STYLE = Automatic;
+				ENABLE_PREVIEWS = YES;
+				INFOPLIST_FILE = "Apps/PhoneViewer/Info.plist";
+				SDKROOT = iphoneos;
+				SUPPORTED_PLATFORMS = "iphoneos iphonesimulator";
+				IPHONEOS_DEPLOYMENT_TARGET = "17.4";
+				TARGETED_DEVICE_FAMILY = 1;
+				SUPPORTS_MACCATALYST = NO;
+				SUPPORTS_MAC_DESIGNED_FOR_IPHONE_IPAD = NO;
+			};
+			baseConfigurationReference = CC17062328CEC4DF7AEEAA00;
+		};
+		7AF3BC3EFAC2D68BC4D3BC74 = {
+			isa = XCBuildConfiguration;
+			name = Release;
+			buildSettings = {
+				PRODUCT_NAME = NearviewPhone;
+				PRODUCT_MODULE_NAME = NearviewPhoneApplication;
+				GENERATE_INFOPLIST_FILE = YES;
+				INFOPLIST_KEY_CFBundleDisplayName = Nearview;
+				MARKETING_VERSION = "0.1";
+				CURRENT_PROJECT_VERSION = 1;
+				CODE_SIGN_STYLE = Automatic;
+				ENABLE_PREVIEWS = YES;
+				INFOPLIST_FILE = "Apps/PhoneViewer/Info.plist";
+				SDKROOT = iphoneos;
+				SUPPORTED_PLATFORMS = "iphoneos iphonesimulator";
+				IPHONEOS_DEPLOYMENT_TARGET = "17.4";
+				TARGETED_DEVICE_FAMILY = 1;
+				SUPPORTS_MACCATALYST = NO;
+				SUPPORTS_MAC_DESIGNED_FOR_IPHONE_IPAD = NO;
+			};
+			baseConfigurationReference = CC17062328CEC4DF7AEEAA00;
+		};
+		36DA77C1689A702668D13F5D = {
+			isa = XCConfigurationList;
+			buildConfigurations = (A514979F43E9A82CFD77B537, 7AF3BC3EFAC2D68BC4D3BC74, );
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Release;
+		};
+		32BDAD63029B9FA34AF2BE89 = {
+			isa = PBXNativeTarget;
+			name = NearviewPhone;
+			productName = NearviewPhone;
+			productReference = 554E927482C248A300C4ED69;
+			productType = "com.apple.product-type.application";
+			buildPhases = (1414D046F7E3D65E474AF5A5, 0E79DCD857320B1FE605D84E, 71D7F44AD6D848A43A2A792E, );
+			buildRules = ();
+			dependencies = ();
+			buildConfigurationList = 36DA77C1689A702668D13F5D;
+			packageProductDependencies = (43E8894AB06367EAE0FB6D27, 873820E81523B56863331648, 42FC6B367E82BCFF265BC8F0, B17E37C44D3CF5E5BAFEC720, 4C4B641327832BCE9BB4BA30, );
+		};
+		0A3E27B8CA818264D75C8D81 = {
+			isa = PBXGroup;
+			name = Products;
+			children = (E57E2DA77518084DB4AF915A, AF6AA0DD4A0D45C77E7A59B2, 554E927482C248A300C4ED69, );
+			sourceTree = "<group>";
+		};
+		44CB005EE2E65D9CC817B0A0 = {
+			isa = PBXGroup;
+			children = (4A823118B9BA8BAA2F47489C, BB36BED26D499D9489DDF122, 65EF1DDE87E99092A64BB58F, 0A3E27B8CA818264D75C8D81, );
+			sourceTree = "<group>";
+		};
+		433548979C024CC63B5F3B8D = {
+			isa = XCBuildConfiguration;
+			name = Debug;
+			buildSettings = {
+				SWIFT_VERSION = "5.0";
+				CLANG_ENABLE_MODULES = YES;
+				SWIFT_OPTIMIZATION_LEVEL = "-Onone";
+				SWIFT_ACTIVE_COMPILATION_CONDITIONS = DEBUG;
+				DEBUG_INFORMATION_FORMAT = dwarf;
+			};
+		};
+		B800A40FDE6F0A0218D9BCD2 = {
+			isa = XCBuildConfiguration;
+			name = Release;
+			buildSettings = {
+				SWIFT_VERSION = "5.0";
+				CLANG_ENABLE_MODULES = YES;
+				SWIFT_OPTIMIZATION_LEVEL = "-O";
+				SWIFT_ACTIVE_COMPILATION_CONDITIONS = "";
+				DEBUG_INFORMATION_FORMAT = "dwarf-with-dsym";
+			};
+		};
+		67F98A53B3601D59AC990BA8 = {
+			isa = XCConfigurationList;
+			buildConfigurations = (433548979C024CC63B5F3B8D, B800A40FDE6F0A0218D9BCD2, );
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Release;
+		};
+		FF58C92F1C30DEA923AF0683 = {
+			isa = PBXProject;
+			buildConfigurationList = 67F98A53B3601D59AC990BA8;
+			compatibilityVersion = "Xcode 14.0";
+			developmentRegion = en;
+			knownRegions = (en, Base, );
+			mainGroup = 44CB005EE2E65D9CC817B0A0;
+			productRefGroup = 0A3E27B8CA818264D75C8D81;
+			projectDirPath = "";
+			projectRoot = "";
+			packageReferences = (8C31E6E7223097E2E4847773, );
+			targets = (C1D9EB092BE823A27169A87A, DA2F69FA3903476A6E88A617, 32BDAD63029B9FA34AF2BE89, );
+			attributes = {
+				BuildIndependentTargetsInParallel = YES;
+				LastSwiftUpdateCheck = 1600;
+			};
+		};
+	};
+	rootObject = FF58C92F1C30DEA923AF0683;
+}

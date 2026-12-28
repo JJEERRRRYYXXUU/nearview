@@ -1,0 +1,234 @@
+import Foundation
+import MediaCore
+import SharedProtocol
+import TransportCore
+
+public final class Receiver: @unchecked Sendable {
+    private struct State {
+        var closed = false, started = false, view: Geometry?, last = Mono.ns, probe: UInt64 = 0
+        var rtt: ClockSample?, hw: Bool?, spec: VideoSpec?
+    }
+    public let session = nonce(), mailbox = FrameMailbox()
+    public let trace: Trace
+    private let link: QUICLink, capabilities: Capabilities
+    private let frameEvent: ((RawFrame) throws -> UInt64?)?
+    private let state = Locked(State())
+    private let timer: DispatchSourceTimer
+    private var decoder: VideoDecoder?
+    private var continuity = Continuity()
+    public var onView: ((Geometry) -> Void)?
+    public var onControl: ((Packet) throws -> Void)?
+    public var onFrame: ((RawFrame) -> Void)?
+    public var onStop: ((Fault) -> Void)?
+    public var onClock: ((ClockSample, UInt64) -> Void)?
+    public var clock: ClockSample? { state.snapshot.rtt }
+    public var hardware: Bool? { state.snapshot.hw }
+    public var videoSpec: VideoSpec? { state.snapshot.spec }
+    public var active: Bool {
+        let s = state.snapshot
+        return s.view != nil && !s.closed
+    }
+    public init(
+        host: String, port: UInt16 = QUICLink.port, identity: DeviceIdentity, peer: Fingerprint, trace: Trace,
+        offersInput: Bool = false, frameEvent: ((RawFrame) throws -> UInt64?)? = nil
+    ) throws {
+        self.frameEvent = frameEvent
+        let base: Capabilities = offersInput ? .phone : .viewer
+        self.capabilities = trace.metrics == nil ? base : base.union(.metrics)
+        link = try QUICLink.client(host: host, port: port, identity: identity, peer: peer)
+        self.trace = trace
+        // Allocate only after all throwing setup so an error cannot release an inactive timer.
+        timer = DispatchSource.makeTimerSource(
+            queue: DispatchQueue(label: "nearview.probe", qos: .userInitiated))
+        timer.schedule(deadline: .now() + 0.25, repeating: .milliseconds(500))
+        timer.setEventHandler { [weak self] in self?.probe() }
+        timer.resume()
+    }
+    public func start() {
+        guard
+            state.withLock({ s in
+                if s.closed || s.started { return false }
+                s.started = true
+                s.last = Mono.ns
+                return true
+            })
+        else { return }
+        link.onReady = { [weak self] in
+            guard let self else { return }
+            self.send(.hello, id: 1, body: self.capabilities.wire)
+        }
+        link.onPacket = { [weak self] packet in try self?.receive(packet) }
+        link.onClose = { [weak self] why in self?.stop(why) }
+        link.start()
+    }
+    private func probe() {
+        let now = Mono.ns
+        let s = state.snapshot
+        guard s.started, !s.closed else { return }
+        if now > s.last && now - s.last > 6_000_000_000 {
+            stop(.timeout)
+            return
+        }
+        guard s.view != nil else { return }
+        state.withLock { $0.probe = now }
+        if let metrics = trace.metrics {
+            send(.metricsProbe, id: now, body: words(now) + metrics.localViewer.wire)
+        } else {
+            send(.probe, id: now, body: words(now))
+        }
+    }
+    private func receive(_ p: Packet) throws {
+        let now = Mono.ns
+        guard p.session == session, !state.snapshot.closed else { throw Fault.stale }
+        state.withLock { $0.last = now }
+        if p.kind == .view {
+            let view = try Geometry(wire: p.body)
+            try state.withLock { s in
+                guard s.view == nil, !s.closed else { throw Fault.state }
+                s.view = view
+            }
+            trace.metrics?.begin(at: now)
+            onView?(view)
+            return
+        }
+        guard let view = state.snapshot.view else { throw Fault.unauthorized }
+        switch p.kind {
+        case .geometry:
+            let next = try Geometry(wire: p.body)
+            guard next.generation != view.generation else { throw Fault.stale }
+            decoder = nil
+            mailbox.reset()
+            state.withLock {
+                $0.view = next
+                $0.spec = nil
+                $0.hw = nil
+            }
+            trace.metrics?.setDecoder(nil)
+            onView?(next)
+        case .config:
+            let config = try VideoConfig(wire: p.body)
+            guard Capabilities.viewer.supports(config.spec), config.spec.width == view.width,
+                config.spec.height == view.height
+            else { throw Fault.format }
+            // CoreSimulator may expose only a software VideoToolbox decoder.
+            // Prefer hardware there and report the actual readback.
+            #if targetEnvironment(simulator)
+            decoder = try VideoDecoder(config, hardwareRequired: false)
+            #else
+            decoder = try VideoDecoder(config)
+            #endif
+            state.withLock {
+                $0.hw = nil
+                $0.spec = config.spec
+            }
+            trace.metrics?.setDecoder(nil)
+            trace.metrics?.configure(config.spec)
+            continuity.invalidate()
+        case .picture, .timedPicture:
+            guard let decoder, (p.kind == .timedPicture) == capabilities.contains(.metrics) else { throw Fault.format }
+            trace.mark(.f7, p.id, at: now)
+            let (seq, unit, stamp) = try AccessUnit.unpackVideo(p, hevc: decoder.config.spec.preset.hevc)
+            if let stamp, let clock {
+                trace.metrics?.source(frame: p.id, hostNS: stamp, clock: clock, received: now)
+            }
+            let next = continuity.receive(sequence: seq, sync: unit.sync, now: now)
+            if next != .decode {
+                decoder.invalidateReferences()
+                trace.mark(.dropped, p.id)
+                trace.metrics?.drop(.viewer)
+                if next == .requestIDR { requestRefresh(now) }
+            } else {
+                trace.mark(.f8, p.id)
+                do {
+                    var output = try decoder.decode(unit)
+                    guard active else { return }
+                    let completed = Mono.ns
+                    if let frameEvent {
+                        output = try RawFrame(
+                            id: output.id, pixel: output.pixel, displayNS: completed,
+                            eventID: frameEvent(output))
+                    }
+                    trace.mark(.f9, p.id, event: output.eventID, at: completed)
+                    trace.mark(.decoded, p.id)
+                    if state.snapshot.hw == nil {
+                        let hardware = decoder.hardware
+                        state.withLock { $0.hw = hardware }
+                        trace.metrics?.setDecoder(hardware)
+                    }
+                    if mailbox.submit(output) { trace.metrics?.drop(.viewer) }
+                    onFrame?(output)
+                } catch {
+                    decoder.invalidateReferences()
+                    trace.mark(.failure, p.id, count: 4)
+                    trace.metrics?.drop(.viewer)
+                    if continuity.request(now: now) == .requestIDR { requestRefresh(now) }
+                }
+            }
+            let thermal = UInt8(clamping: ProcessInfo.processInfo.thermalState.rawValue)
+            send(.ack, id: p.id, body: Data([min(3, thermal)]))
+        case .echo, .metricsEcho:
+            guard (p.kind == .metricsEcho) == capabilities.contains(.metrics) else { throw Fault.unsupported }
+            var r = Reader(p.body)
+            let t1 = try r.read(UInt64.self)
+            let t2 = try r.read(UInt64.self)
+            let t3 = try r.read(UInt64.self)
+            let host = p.kind == .metricsEcho ? try HostCounters(reading: &r) : nil
+            guard p.id == t1, t1 == state.snapshot.probe else { return }
+            let sample = try ClockSample(t1, t2, t3, now)
+            guard
+                state.withLock({ s in
+                    guard s.probe == t1, !s.closed else { return false }
+                    s.rtt = sample
+                    s.probe = 0
+                    return true
+                })
+            else { return }
+            if let host { trace.metrics?.receive(host, at: t3, clock: sample, now: now) }
+            trace.mark(.probe, count: Int(sample.rttNS / 1000), at: now)
+            onClock?(sample, now)
+        case .close: stop()
+        case .grant, .revoke, .challenge:
+            guard let onControl else { throw Fault.unauthorized }
+            try onControl(p)
+        default: throw Fault.unauthorized
+        }
+    }
+    private func requestRefresh(_ now: UInt64) {
+        send(.refresh, id: now)
+        trace.mark(.refresh)
+    }
+    @discardableResult public func send(_ kind: Kind, id: UInt64, body: Data = Data()) -> Bool {
+        let s = state.snapshot
+        guard !s.closed, s.started, s.view != nil || kind == .hello, kind.fromClient else { return false }
+        do {
+            let packet = try Packet(kind, session: session, id: id, body: body)
+            guard link.send(packet) else {
+                stop(.transport)
+                return false
+            }
+            return true
+        } catch {
+            stop(.malformed)
+            return false
+        }
+    }
+    public func stop(_ why: Fault = .closed) {
+        let first = state.withLock { s in
+            if s.closed { return false }
+            s.closed = true
+            s.view = nil
+            return true
+        }
+        guard first else { return }
+        trace.metrics?.issue(.fault(why))
+        timer.cancel()
+        mailbox.close()
+        if capabilities.contains(.interaction), let final = try? Packet(.release, session: session, id: nonce()) {
+            link.releaseAndClose(final)
+        } else {
+            link.close(why)
+        }
+        onStop?(why)
+    }
+    deinit { stop() }
+}

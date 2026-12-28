@@ -1,0 +1,299 @@
+#if os(macOS)
+import AppKit
+import ApplicationServices
+import CoreGraphics
+import Foundation
+import InputCore
+import SharedProtocol
+
+/// Only constructed for an explicitly selected display. The authorized host uses public Accessibility APIs.
+final class MacInputInjector: InputInjector {
+    private let display: CGDirectDisplayID, bounds: CGRect
+    private var modifiers = Set<UInt16>(), buttons = Set<ButtonID>()
+    private var remainder = CGPoint.zero
+    private var pointer: DisplayPointer
+    private let source: CGEventSource
+    private let consent: () -> Bool
+    static let marker = Int64.random(in: 1...Int64.max)
+    init(display: CGDirectDisplayID, consent: @escaping () -> Bool) throws {
+        self.consent = consent
+        guard let source = CGEventSource(stateID: .privateState), CGDisplayIsActive(display) != 0 else {
+            throw Fault.hardware
+        }
+        self.source = source
+        self.display = display
+        bounds = CGDisplayBounds(display)
+        pointer = try DisplayPointer(bounds: bounds)
+    }
+    static var permitted: Bool { AXIsProcessTrusted() && CGPreflightPostEventAccess() }
+    private var flags: CGEventFlags {
+        var flags = CGEventFlags()
+        for key in modifiers {
+            switch key {
+            case 224, 228: flags.insert(.maskControl)
+            case 225, 229: flags.insert(.maskShift)
+            case 226, 230: flags.insert(.maskAlternate)
+            case 227, 231: flags.insert(.maskCommand)
+            default: break
+            }
+        }
+        return flags
+    }
+    private func post(_ event: CGEvent) -> Bool {
+        event.flags = flags
+        event.setIntegerValueField(.eventSourceUserData, value: Self.marker)
+        event.post(tap: .cghidEventTap)
+        return true
+    }
+    private func cursor(releasing: Bool = false) -> CGPoint? {
+        pointer.current(at: Mono.ns, releasing: releasing) { CGEvent(source: nil)?.location }
+    }
+    private func move(_ point: CGPoint) -> Bool {
+        let left = buttons.contains(.primary)
+        let right = buttons.contains(.secondary)
+        guard
+            let event = CGEvent(
+                mouseEventSource: source,
+                mouseType: left ? .leftMouseDragged : (right ? .rightMouseDragged : .mouseMoved),
+                mouseCursorPosition: pointer.confined(point), mouseButton: left || !right ? .left : .right)
+        else { return false }
+        guard post(event) else { return false }
+        pointer.submitted(point, at: Mono.ns)
+        return true
+    }
+    func apply(_ action: Injection) -> Bool { apply(action, until: UInt64.max) }
+    func apply(_ action: Injection, until deadline: UInt64) -> Bool {
+        let releasing = action.release != nil && !action.isPress
+        if !releasing
+            && (Mono.ns >= deadline || !consent() || !Self.permitted || CGDisplayBounds(display) != bounds
+                || !SessionGuard.onConsole)
+        {
+            return false
+        }
+        switch action {
+        case .key(let usb, let down):
+            guard let code = Self.keys[usb],
+                let event = CGEvent(keyboardEventSource: source, virtualKey: code, keyDown: down)
+            else { return false }
+            if usb >= 224 {
+                if down { modifiers.insert(usb) } else { modifiers.remove(usb) }
+                event.type = .flagsChanged
+            }
+            return post(event)
+        case .button(let button, let down):
+            let left = button == .primary
+            let type: CGEventType =
+                left ? (down ? .leftMouseDown : .leftMouseUp) : (down ? .rightMouseDown : .rightMouseUp)
+            guard let location = cursor(releasing: !down),
+                let event = CGEvent(
+                    mouseEventSource: source, mouseType: type,
+                    mouseCursorPosition: location, mouseButton: left ? .left : .right)
+            else { return false }
+            if down { buttons.insert(button) } else { buttons.remove(button) }
+            event.setIntegerValueField(.mouseEventClickState, value: 1)
+            guard post(event) else { return false }
+            pointer.submitted(location, at: Mono.ns)
+            return true
+        case .absolute(let p):
+            return move(pointer.position(p))
+        case .move(let dx, let dy):
+            guard let p = cursor() else { return false }
+            return move(CGPoint(x: p.x + dx, y: p.y + dy))
+        case .scroll(let dx, let dy):
+            remainder.x += dx
+            remainder.y += dy
+            let x = Int32(remainder.x)
+            let y = Int32(remainder.y)
+            remainder.x -= CGFloat(x)
+            remainder.y -= CGFloat(y)
+            if x == 0 && y == 0 { return true }
+            guard
+                let event = CGEvent(
+                    scrollWheelEvent2Source: source, units: .pixel, wheelCount: 2, wheel1: y, wheel2: x, wheel3: 0),
+                let p = cursor()
+            else { return false }
+            event.location = p
+            return post(event)
+        case .text(let text):
+            guard RemoteAction.validText(text) else { return false }
+            for units in RemoteAction.textChunks(text) {
+                guard Mono.ns < deadline, consent(), Self.permitted, SessionGuard.onConsole else { return false }
+                guard let down = CGEvent(keyboardEventSource: source, virtualKey: 0, keyDown: true),
+                    let up = CGEvent(keyboardEventSource: source, virtualKey: 0, keyDown: false)
+                else { return false }
+                down.keyboardSetUnicodeString(stringLength: units.count, unicodeString: units)
+                up.keyboardSetUnicodeString(stringLength: units.count, unicodeString: units)
+                _ = post(down)
+                _ = post(up)
+            }
+            return true
+        }
+    }
+    /// USB HID Keyboard/Keypad page to public macOS virtual key codes. Unsupported usages fail closed.
+    private static let keys: [UInt16: CGKeyCode] = {
+        var map = [UInt16: CGKeyCode]()
+        let letters: [CGKeyCode] = [
+            0, 11, 8, 2, 14, 3, 5, 4, 34, 38, 40, 37, 46, 45, 31, 35, 12, 15, 1, 17, 32, 9, 13, 7, 16, 6,
+        ]
+        let digits: [CGKeyCode] = [18, 19, 20, 21, 23, 22, 26, 28, 25, 29]
+        let punctuation: [CGKeyCode] = [36, 53, 51, 48, 49, 27, 24, 33, 30, 42, 10, 41, 39, 50, 43, 47, 44, 57]
+        let fn: [CGKeyCode] = [122, 120, 99, 118, 96, 97, 98, 100, 101, 109, 103, 111]
+        let navigation: [CGKeyCode] = [114, 115, 116, 117, 119, 121, 124, 123, 125, 126]
+        let mods: [CGKeyCode] = [59, 56, 58, 55, 62, 60, 61, 54]
+        for (start, codes) in [(4, letters), (30, digits), (40, punctuation), (58, fn), (73, navigation), (224, mods)] {
+            for (i, k) in codes.enumerated() { map[UInt16(start + i)] = k }
+        }
+        return map
+    }()
+}
+
+public final class SessionGuard: @unchecked Sendable {
+    private var observers = [(NotificationCenter, NSObjectProtocol)]()
+    private var lockObserver: NSObjectProtocol?
+    private let closed = Locked(false)
+    private let onChange: (Cutoff) -> Void
+    public static var onConsole: Bool {
+        guard let snapshot = CGSessionCopyCurrentDictionary() as? [String: Any] else { return false }
+        return snapshot[kCGSessionOnConsoleKey as String] as? Bool == true
+            && snapshot[kCGSessionLoginDoneKey as String] as? Bool == true
+    }
+    @MainActor public init(onChange: @escaping (Cutoff) -> Void) {
+        self.onChange = onChange
+        let ws = NSWorkspace.shared.notificationCenter
+        for (name, why) in [
+            (NSWorkspace.screensDidSleepNotification, Cutoff.sleep), (NSWorkspace.willSleepNotification, .sleep),
+            (NSWorkspace.sessionDidResignActiveNotification, .userSwitch),
+        ] {
+            observers.append(
+                (ws, ws.addObserver(forName: name, object: nil, queue: nil) { [weak self] _ in self?.trip(why) }))
+        }
+        let nc = NotificationCenter.default
+        observers.append(
+            (
+                nc,
+                nc.addObserver(forName: NSApplication.didChangeScreenParametersNotification, object: nil, queue: nil) {
+                    [weak self] _ in self?.trip(.geometry)
+                }
+            ))
+        lockObserver = DistributedNotificationCenter.default().addObserver(
+            forName: Notification.Name("com.apple.screenIsLocked"), object: nil, queue: nil
+        ) { [weak self] _ in self?.trip(.locked) }
+    }
+    private func trip(_ reason: Cutoff) {
+        let first = closed.withLock { v in
+            if v { return false }
+            v = true
+            return true
+        }
+        if first { onChange(reason) }
+    }
+    deinit {
+        for (c, token) in observers { c.removeObserver(token) }
+        if let lockObserver { DistributedNotificationCenter.default().removeObserver(lockObserver) }
+    }
+}
+
+/// There is deliberately no inbound request-for-control operation.
+public final class HostControl: @unchecked Sendable {
+    private struct State {
+        var authority: InputAuthority?
+        var consent = false, token: UInt64 = 0, stopped = false
+    }
+    private let state = Locked(State())
+    private weak var publisher: Publisher?
+    private let display: CGDirectDisplayID?, trace: Trace
+    private var guardToken: SessionGuard?
+    public var onPermission: ((Bool) -> Void)?
+    @MainActor public init(publisher: Publisher, display: CGDirectDisplayID?, trace: Trace) {
+        self.publisher = publisher
+        self.display = display
+        self.trace = trace
+        guardToken = SessionGuard { [weak self] reason in self?.shutdown(reason) }
+        publisher.onControl = { [weak self] p in self?.receive(p) }
+        publisher.onTick = { [weak self] time in self?.tick(time) }
+    }
+    @MainActor public func enableFromLocalAction() throws {
+        guard let event = NSApp.currentEvent, [.leftMouseUp, .leftMouseDown, .keyDown, .keyUp].contains(event.type),
+            let cg = event.cgEvent, cg.getIntegerValueField(.eventSourceUserData) != MacInputInjector.marker,
+            cg.getIntegerValueField(.eventSourceUnixProcessID) != Int64(getpid()),
+            let publisher, let display, publisher.acceptsInput, publisher.session != 0, SessionGuard.onConsole
+        else { throw Fault.unauthorized }
+        if !MacInputInjector.permitted {
+            _ = CGRequestPostEventAccess()
+            throw Fault.unauthorized
+        }
+        let adapter = try MacInputInjector(display: display) { [weak self] in
+            self?.state.withLock { $0.consent && !$0.stopped } ?? false
+        }
+        let authority = try InputAuthority(
+            session: publisher.session, geometry: publisher.geometry.generation, injector: adapter, trace: trace)
+        try state.withLock { s in
+            guard !s.stopped, !s.consent else { throw Fault.state }
+            let p = try authority.enableLocally(now: Mono.ns, permitted: MacInputInjector.permitted)
+            var reader = Reader(p.body)
+            s.token = try reader.read(UInt64.self)
+            try publisher.send(.grant, id: p.id, body: p.body)
+            s.authority = authority
+            s.consent = true
+        }
+        onPermission?(true)
+    }
+    private func tick(_ time: UInt64) {
+        guard SessionGuard.onConsole else {
+            shutdown(.userSwitch)
+            return
+        }
+        if !CGPreflightScreenCaptureAccess() {
+            shutdown(.permission)
+            return
+        }
+        let s = state.snapshot
+        guard !s.stopped, s.consent, let authority = s.authority else { return }
+        guard MacInputInjector.permitted else {
+            shutdown(.permission)
+            return
+        }
+        if let p = authority.tick(now: time, localConsent: s.consent, permitted: true) {
+            do { try publisher?.send(p.kind, id: p.id, body: p.body) } catch { shutdown(.disconnect) }
+        }
+        if authority.permission == .viewOnly { revoke(authority.lastCutoff ?? .expired) }
+    }
+    private func receive(_ packet: Packet) {
+        let s = state.snapshot
+        guard !s.stopped, s.consent, let authority = s.authority else { return }
+        if packet.kind == .release {
+            revoke(.background)
+            return
+        }
+        _ = authority.receive(packet, now: Mono.ns, permitted: MacInputInjector.permitted && SessionGuard.onConsole)
+        if authority.permission == .viewOnly { revoke(authority.lastCutoff ?? .expired) }
+    }
+    public func revoke(_ reason: Cutoff) {
+        let old = state.withLock { s -> State in
+            defer {
+                s.consent = false
+                s.token = 0
+                s.authority = nil
+            }
+            return s
+        }
+        old.authority?.revoke(reason, terminal: true)
+        if old.token != 0 {
+            try? publisher?.send(.revoke, id: nonce(), body: words(old.token))
+            onPermission?(false)
+        }
+    }
+    public func shutdown(_ reason: Cutoff) {
+        let first = state.withLock { s in
+            if s.stopped { return false }
+            s.stopped = true
+            return true
+        }
+        guard first else { return }
+        trace.metrics?.issue(.cutoff(reason))
+        revoke(reason)
+        publisher?.stop(reason == .disconnect || reason == .stop ? .closed : .unauthorized)
+    }
+    deinit { shutdown(.stop) }
+}
+#endif

@@ -1,0 +1,83 @@
+import ClientCore
+import SharedProtocol
+import SwiftUI
+
+struct ViewerCommands: Commands {
+    let model: MacModel
+    var body: some Commands {
+        CommandMenu("Session") { ViewerMenuItems(model: model) }
+    }
+}
+
+private struct ViewerMenuItems: View {
+    @ObservedObject var model: MacModel
+    var body: some View {
+        Toggle("VSync · \(model.syncLabel)", isOn: $model.syncToDisplay)
+            .keyboardShortcut("v", modifiers: [.command, .option])
+            .disabled(model.path != .metal)
+        Toggle("Show Telemetry HUD", isOn: $model.showHUD)
+            .keyboardShortcut("i", modifiers: [.command, .option])
+            .disabled(model.geometry == nil)
+        Divider()
+        ReportMenuItem(model.reports)
+    }
+}
+
+struct TelemetryHUD: View {
+    @ObservedObject var model: MacModel
+    let trace: Trace
+    private func value(_ number: Double?, unit: String) -> String {
+        guard let number else { return "—" }
+        return String(format: "%.1f", number) + " " + unit
+    }
+    private func readout(_ name: String, _ text: String) -> some View {
+        HStack(spacing: 4) {
+            Text(name).foregroundStyle(.white.opacity(0.8))
+            Text(text).fontWeight(.semibold)
+        }.accessibilityElement(children: .combine)
+    }
+    var body: some View {
+        TimelineView(.periodic(from: .now, by: 1)) { _ in
+            let report = trace.metrics?.snapshot(for: .viewer)
+            let hardware = report?.viewer?.hardware.map { $0 ? "HW decode" : "SW decode" } ?? "Decode —"
+            let mode = report?.viewer?.display ?? .unknown
+            let rtt = report?.viewer?.rttUS.map { Double($0) / 1000 }
+            let latency = report?.latency(.source)?.median
+            VStack(alignment: .leading, spacing: 4) {
+                Grid(alignment: .leading, horizontalSpacing: 16, verticalSpacing: 4) {
+                    GridRow {
+                        readout("Source", value(report?.sourceFPS, unit: "fps"))
+                        readout("Metal", value(report?.metalFPS, unit: "fps"))
+                    }
+                    GridRow {
+                        readout("RTT", value(rtt, unit: "ms"))
+                        readout("Latency p50", value(latency, unit: "ms"))
+                            .accessibilityLabel(
+                                "Estimated median software latency \(value(latency, unit: "milliseconds"))")
+                    }
+                }
+                Divider().overlay(.white.opacity(0.25)).padding(.vertical, 2)
+                Text("\(report?.spec?.codecLabel ?? "—") · \(hardware) · \(report?.spec?.streamSize ?? "—")")
+                HStack(spacing: 8) {
+                    Text("VSync \(mode.label)")
+                    Label(
+                        model.interactive ? "Interactive" : "View-Only",
+                        systemImage: model.interactive ? "cursorarrow.rays" : "lock.fill"
+                    )
+                    .foregroundStyle(model.interactive ? Color.orange : Color.white)
+                }
+            }
+            .fixedSize()
+            .font(.system(size: 12)).monospacedDigit().foregroundStyle(.white)
+            .padding(.horizontal, 12).padding(.vertical, 8)
+            .background(.black.opacity(0.88), in: RoundedRectangle(cornerRadius: 10))
+            .overlay { RoundedRectangle(cornerRadius: 10).strokeBorder(.white.opacity(0.24)) }
+            .contentShape(Rectangle())
+            // Consume local clicks above the approved click surface.
+            .onTapGesture {}
+            .help(
+                "Unique source and Metal rates. Median software latency estimates source to presentation over up to 300 frames since the last VSync change."
+            )
+        }
+    }
+}

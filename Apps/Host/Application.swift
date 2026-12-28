@@ -1,0 +1,44 @@
+import AppKit
+import ClientCore
+import HostCore
+import InputCore
+import MediaCore
+import ScreenCaptureKit
+import SharedProtocol
+import SwiftUI
+import TransportCore
+
+@main struct NearviewHostApp: App {
+    /// Read-only check under the actual app's privacy identity. Exit before
+    /// loading any enrollment, enumerating windows or starting a listener.
+    init() {
+        if CommandLine.arguments.dropFirst().elementsEqual(["--permission-audit"]) {
+            let status = [
+                "screen": CGPreflightScreenCaptureAccess(), "accessibility": AXIsProcessTrusted(),
+                "post": CGPreflightPostEventAccess(),
+            ]
+            guard let data = try? JSONEncoder().encode(status) else { exit(1) }
+            FileHandle.standardOutput.write(data)
+            exit(0)
+        }
+    }
+    @StateObject private var owner = HostModel()
+    @StateObject private var pairing = Pairing(.host)
+    var body: some Scene {
+        Window("Nearview Host", id: "host") {
+            HostView(model: owner, pairing: pairing)
+                .onAppear { owner.refreshInterfaces() }
+                .onDisappear { owner.stop() }
+                .onReceive(NotificationCenter.default.publisher(for: NSApplication.willHideNotification)) { _ in
+                    owner.stop()
+                }
+                .onReceive(NotificationCenter.default.publisher(for: NSApplication.willTerminateNotification)) { _ in
+                    owner.stop()
+                }
+        }.defaultSize(width: 600, height: 660)
+            .commands {
+                CommandGroup(replacing: .newItem) {}
+                CommandMenu("Session") { ReportMenuItem(owner.reports) }
+            }
+    }
+}
