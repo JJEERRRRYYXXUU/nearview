@@ -62,6 +62,7 @@ public struct SessionSnapshot: Sendable {
     public let spec: VideoSpec?, host: HostCounters?, viewer: ViewerCounters?
     public let sourceFPS: Double?, metalFPS: Double?
     public let issues: [SessionIssue]
+    public let features: FeatureStatistics
     fileprivate let samples: [IntervalMetric: Series]
     public func latency(_ metric: IntervalMetric) -> Percentiles? {
         guard let series = samples[metric] else { return nil }
@@ -85,6 +86,7 @@ private struct Series: Sendable {
 /// O(1) work per event. No pixel buffers, wire bodies, actions, user text or
 /// identifiers from pairing are retained. Frame slots expire by replacement.
 public final class SessionMetrics: @unchecked Sendable {
+    public let features = FeatureMeter()
     private struct Frame {
         var id: UInt64 = 0, previous: Stage?, time: UInt64 = 0
         var source: UInt64?, received: UInt64?, decoded: UInt64?
@@ -259,6 +261,6 @@ public final class SessionMetrics: @unchecked Sendable {
             host: role == .host ? s.host : s.peerHost, viewer: role == .viewer ? s.viewer : s.peerViewer,
             sourceFPS: fresh ? s.sourceFPS : nil,
             metalFPS: s.viewer.display.metal && elapsed >= 1_000_000_000 ? Double(shown) : nil,
-            issues: s.issues, samples: s.samples)
+            issues: s.issues, features: features.snapshot(for: role, at: now), samples: s.samples)
     }
 }

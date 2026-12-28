@@ -8,11 +8,12 @@ import Verification
         Usage: nearview-lab <command> [value] [options]
 
           media [frames] [preset] [--full] [--fast] [--allow-software]
+          companion [frames] [--silent] [--hevc]   synthetic audio, video, text and idle
           network [frames]             authenticated loopback and refusal tests
           target [--check]             manual click target, --check closes after a local self-test
           pipeline | render | viewport | input | privacy | revoke | quality
           wifi-source                  isolated synthetic LAN source for Scripts/device.py
-          phone-source [--hevc]        disposable loopback source for Scripts/simulator.py
+          phone-source [--hevc] [--companion]   disposable loopback source for Scripts/simulator.py
           interact [events]            mock input to decoded synthetic markers
           present [odd event count]    synthetic Mac window and drawable timing
               [--paced | --metal-link] [--double | --triple] [--sync | --nosync] [--low-latency] [--zero-delay] [--speed] [--on-change] [--refresh] [--after-first-frame] [--session-metrics] [--toggle-sync]
@@ -35,7 +36,8 @@ import Verification
             let options = Set(args.dropFirst().filter { $0.hasPrefix("--") })
             let argsOnly = args.dropFirst().filter { !$0.hasPrefix("--") }
             let accepted: [String: Set<String>] = [
-                "target": ["--check"], "phone-source": ["--hevc"], "bench": ["--smoke", "--resume"],
+                "target": ["--check"], "phone-source": ["--hevc", "--companion"], "bench": ["--smoke", "--resume"],
+                "companion": ["--hevc", "--silent"],
                 "media": ["--full", "--fast", "--allow-software"],
                 "present": [
                     "--paced", "--cover", "--pressure", "--double", "--triple", "--sync", "--nosync", "--low-latency",
@@ -44,7 +46,9 @@ import Verification
                 ], "impaired": ["--protected"],
             ]
             guard options.isSubset(of: accepted[command] ?? []) else { throw CheckError(help) }
-            let numeric = ["soak", "impaired", "faults", "present", "bench", "interact", "network", "media"].contains(
+            let numeric = [
+                "companion", "soak", "impaired", "faults", "present", "bench", "interact", "network", "media",
+            ].contains(
                 command)
             guard argsOnly.count <= (command == "media" ? 2 : (numeric ? 1 : 0)) else { throw CheckError(help) }
             func number(_ fallback: Int) throws -> Int {
@@ -54,6 +58,10 @@ import Verification
             }
             try FileManager.default.createDirectory(atPath: ".build", withIntermediateDirectories: true)
             switch command {
+            case "companion":
+                try CompanionChecks.run(
+                    frames: number(180), audio: !options.contains("--silent"),
+                    hevc: options.contains("--hevc"), save: true)
             case "target": try BenchmarkWindow.standalone(check: options.contains("--check"))
             case "soak": try Endurance.run(seconds: number(600))
             case "privacy": try PrivacyChecks.run()
@@ -78,7 +86,8 @@ import Verification
             case "viewport": try ViewportChecks.run()
             case "pipeline": try PipelineChecks.run()
             case "wifi-source": try WiFiSource.run()
-            case "phone-source": try PhoneSource.run(hevc: options.contains("--hevc"))
+            case "phone-source":
+                try PhoneSource.run(hevc: options.contains("--hevc"), companion: options.contains("--companion"))
             case "render": try RenderChecks.run()
             case "network":
                 try NetworkChecks.enrollment()

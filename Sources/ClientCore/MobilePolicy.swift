@@ -42,3 +42,32 @@ public struct MobilePolicy {
         }
     }
 }
+
+/// In addition to the transport's address and interface checks, remember the
+/// foreground network for one attempt. A later callback cannot revive it.
+public struct MobilePathState {
+    public enum Observation: Equatable, Sendable {
+        case path(wifi: Bool, cellular: Bool, other: Bool, expensive: Bool, available: Bool)
+        case wifiAvailable(Bool)
+    }
+    private let tunnel: Bool
+    private var path: Observation?
+    private var wifiAvailable: Bool?
+    private var ended = false
+
+    public init(tunnel: Bool) { self.tunnel = tunnel }
+
+    public mutating func needsReconnect(after update: Observation) -> Bool {
+        guard !ended else { return true }
+        switch update {
+        case .path(let wifi, let cellular, let other, _, let available):
+            let direct = wifi && !cellular && !other
+            ended = !available || (!tunnel && !direct) || (path != nil && path != update)
+            path = update
+        case .wifiAvailable(let up):
+            ended = tunnel && wifiAvailable != nil && up != wifiAvailable
+            wifiAvailable = up
+        }
+        return ended
+    }
+}

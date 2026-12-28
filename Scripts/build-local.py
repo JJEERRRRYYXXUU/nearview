@@ -102,6 +102,8 @@ def build(name):
             P("Sources/Verification/TransientEnrollment.swift"),
             fixture / "Shared/FixturePairing.swift",
         ]
+        if name == "NearviewMac":
+            files.append(P("Sources/Verification/ToneSource.swift"))
         if not phone:
             files.append(fixture / "Shared/DesktopPreview.swift")
         files += sorted((fixture / ("Phone" if phone else folder)).glob("*.swift"))

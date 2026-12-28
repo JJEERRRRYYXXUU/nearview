@@ -1,4 +1,54 @@
-# Nearview v0.1 software benchmarks
+# Nearview software benchmarks
+
+## v0.2 audio, text and idle video
+
+Apple M4 Pro · macOS 27.3 · Swift 6.4.4 · Release. [All 16 trials](Benchmarks/companion.json) used generated 1080p60 content, a 15 Mb/s target, Text Priority, hardware encode and decode, and two ephemeral peers on one Mac. Each codec ran four adjacent audio-off/on pairs, reversing order on alternate pairs. Each run waited for 180 decoded frames before settling. Video is fresh motion from source to decoder output (F1–F9), excluding the first ten frame IDs, refinement and wake.
+
+**Median of each trial’s p50 / p95** in milliseconds. The change column uses the median of the within-pair differences (on minus off). Small differences in this short sample are consistent with run-to-run variation. These trials do not establish a speedup or predict cellular performance.
+
+| Codec | Silent video (ms) | With audio (ms) | Paired change (ms) | Opus decode (ms) | Simulated output (ms) |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| H.264 | 6.664 / 7.642 | 6.637 / 7.704 | -0.001 / +0.069 | 0.240 / 0.312 | 20.566 / 22.334 |
+| HEVC | 7.497 / 8.088 | 7.478 / 8.050 | -0.007 / -0.015 | 0.244 / 0.319 | 20.236 / 21.953 |
+
+Across the audio runs, 3,618 matched stereo blocks took **0.241 / 0.315 ms** from a ready 10 ms block through AudioToolbox, a separate mTLS QUIC connection and decode. A simulated 10 ms consumer measured **20.352 / 21.965 ms** to the first ring read with signal (3,603 reads, 0 recorded drops). These intervals exclude acquiring the block, real ScreenCaptureKit delivery and speaker output. The clocks are shared only in this lab.
+
+### Static interval and wake
+
+| Codec | Active kb/s | Idle kb/s | Dirty callback to active (µs) | First changed frame to decode (ms) | Edge error, before → refined |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| H.264 | 4,596 | 0 | 3.46 | 8.07 | 0.535 → 0.385 |
+| HEVC | 4,044 | 0 | 3.88 | 9.02 | 0.390 → 0.342 |
+
+All 16 trials sent one refinement after the 300 ms dwell. During at least 65 subsequent unchanged ticks per trial, the encoder produced **zero additional frames** and coded video fell **100%**. Active bytes include the refinement. Rates exclude QUIC overhead, probes, control and audio, which can continue through idle. Measuring battery savings requires a physical device.
+
+Table entries are medians across both audio settings. The slowest transition from the first changed callback (F2) to active was 4.62 µs. The adjacent column includes source generation through F9. Edge error is mean absolute luma error at synthetic edges against the identical reference before and after refinement. Lower is better.
+
+Each run also exercised bilateral clipboard consent, one in-memory transfer, echo prevention and revocation. The [runner](Scripts/companion.py) checks the redacted traces. To repeat from the project root, run
+
+```sh
+swift build -c release --product nearview-lab
+python3 -B Scripts/companion.py "$(swift build -c release --show-bin-path)/nearview-lab"
+```
+
+Fresh aggregates stay in `.build/companion.json`.
+
+### iOS 27.3 Simulator checks
+
+Both [native runs](Benchmarks/ios-simulator-v02.json) launched Debug and Release. A separate fixture used the phone interface with generated video and muted stereo tones over loopback. H.264 ran in light appearance and HEVC in dark.
+
+| Simulator | Codec | Verified frames | GPU completions | Opus sent / decoded | Tone markers | Drops | Idle kb/s |
+| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| iPhone 18 Pro | H.264 | 511 | 511 | 1,448 / 1,448 | 1,448 | 0 | 0 |
+| iPhone 18 Pro | HEVC | 497 | 496 | 1,373 / 1,373 | 1,373 | 0 | 0 |
+| iPhone 17e | H.264 | 525 | 525 | 1,572 / 1,572 | 1,572 | 0 | 0 |
+| iPhone 17e | HEVC | 494 | 493 | 1,480 / 1,480 | 1,480 | 0 | 0 |
+
+Time from first decode to first Metal submission was 1.91–8.90 ms. During startup the longest gap between 8 ms main-actor checks was 257.03 ms (iPhone 17e, H.264). This check spans connection setup through first GPU completion and includes OS scheduling. It cannot measure steady-state frame pacing.
+
+Every stream verified one refinement, zero repeated idle frames, QR decoding and private address review, portrait and landscape developer controls, macro persistence, View Only, background cover and disconnect with zero held keys. GPU counts measure completed command buffers. Simulator cannot establish physical presentation times, hardware decode, network roaming or speaker latency. See [additional runs under load](DESIGN.md#additional-iphone-17e-checks-under-load) and [device checks](HUMAN_CHECKPOINTS.md#v02-device-pass).
+
+## v0.1 measurements
 
 **Apple M4 Pro · macOS 27.3 · Swift 6.3.3 · macOS 26.5 SDK · optimized arm64** · The original matrix uses one Mac, one process and mutually authenticated QUIC over 127.0.0.1. See the [physical iPhone Wi-Fi measurements](#physical-iphone-18-pro-max-over-real-wi-fi) below for the two-device results. Both use generated content and simulated input.
 
@@ -50,7 +100,7 @@ The next table includes every scrolling response in each set, even on an occlusi
 | Repeat | 1 | 0 | 24.04 | 38.48 | 45.09 | 5.89 | 12.52 | 5.11 | 16.55 |
 | Final | 1 | 1 | 20.90 | 32.32 | 43.65 | 5.82 | 6.02 | 4.25 | 12.54 |
 
-The comparison uses 1920 × 1080 continuous synthetic scrolling at 60 Hz, 420v, H.264 RealTime at a 15 Mb/s ceiling, a mock input injector, authenticated loopback QUIC and a 480 × 270 pt Mac Metal surface. The lab waits for the exact previous decoded marker and then waits 3–15 ms before the next input in both versions. It follows each I1 to the first matching [drawable presentation time](https://developer.apple.com/documentation/metal/mtldrawable/presentedtime). A command submission, GPU completion or unrelated later frame cannot collect credit. These results omit live desktop capture, Wi-Fi, a phone and optical response.
+The comparison uses 1920 × 1080 continuous synthetic scrolling at 60 Hz, 420v, H.264 RealTime at a 15 Mb/s ceiling, a mock input injector, authenticated loopback QUIC and a 480 × 270 pt Mac Metal surface. The lab waits for the exact previous decoded marker and then waits 3–15 ms before the next input in both versions. It follows each I1 to the first matching drawable presentation time. A command submission, GPU completion or unrelated later frame cannot collect credit. These results omit live desktop capture, Wi-Fi, a phone and optical response.
 
 | Workload | Matched | Median ms | p95 | p99 | Unique fps | Missed | Gaps ≥100 ms | Tail ms | Cold discards | Hidden |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
@@ -111,7 +161,7 @@ Each row follows the same complete response paths in its column, using one host 
 | I1 → F10 | Input to submission | 16.182 | 23.170 | 23.972 | 16.116 | 24.872 | 30.802 | 6.7673 | 7.3512 |
 | I1 → F11 | **Input to reported display** | 39.267 | 46.821 | 47.980 | 21.137 | 34.866 | 43.953 | 9.1728 | 10.1859 |
 
-¹ F5 → F6 measures the sender’s content-processed callback. F6 can occur after reception, so the F6 → F7 difference is signed. F5 → F7 already covers both. Only this whole interval is included in the path sum. ² [GPU end time](https://developer.apple.com/documentation/metal/mtlcommandbuffer/gpuendtime) splits F10 → F11. It was unavailable in the historical traces. The path means reconcile exactly before rounding. Percentiles cannot be added.
+¹ F5 → F6 measures the sender’s content-processed callback. F6 can occur after reception, so the F6 → F7 difference is signed. F5 → F7 already covers both. Only this whole interval is included in the path sum. ² GPU end time splits F10 → F11. It was unavailable in the historical traces. The path means reconcile exactly before rounding. Percentiles cannot be added.
 
 ### What still costs time
 
@@ -130,7 +180,7 @@ The separate change-driven test coalesces changes on one timer with a 60 Hz ceil
 
 ### Renderer and encoder controls
 
-The selected Mac path draws immediately on a serial queue using two drawables, with [transaction presentation](https://developer.apple.com/documentation/quartzcore/cametallayer/presentswithtransaction) disabled. **VSync** is off initially. Turn it on if you see [tearing](https://developer.apple.com/documentation/quartzcore/cametallayer/displaysyncenabled). The iPhone keeps platform synchronization and three drawables. Its separate physical results include an active ProMotion refresh request. The comparison controls use the same decoded frames, shader and Metal timestamps. Short probes are sensitive to display phase and machine load.
+The selected Mac path draws immediately on a serial queue using two drawables, with transaction presentation disabled. **VSync** is off initially. Turn it on if you see tearing. The iPhone keeps platform synchronization and three drawables. Its separate physical results include an active ProMotion refresh request. The comparison controls use the same decoded frames, shader and Metal timestamps. Short probes are sensitive to display phase and machine load.
 
 | Window probe | Events | I1 → F11 p50 | p95 | F9 → F10 p50 | F10 → F11 p50 | Status |
 | --- | --- | --- | --- | --- | --- | --- |
@@ -145,7 +195,7 @@ The selected Mac path draws immediately on a serial queue using two drawables, w
 | Adjacent no-hint control | 301 | 28.35 | 40.17 | 0.272 | 6.49 | HW confirmed |
 | Encoder speed priority | 1001 | 27.01 | 40.09 | 0.149 | 9.55 | HW confirmed |
 
-All 7 uninterrupted scrolling trials confirmed two drawables, sync off and no transaction wait. The longest of their p95 drawable acquisition times was 0.056 ms. The optional maximum-rate diagnostic averaged 121.0 callbacks/s. The measured control and [CAMetalDisplayLink at one frame of requested latency](https://developer.apple.com/documentation/quartzcore/cametaldisplaylink/preferredframelatency) gave no reason to make a display tick a prerequisite for presenting a decoded frame.
+All 7 uninterrupted scrolling trials confirmed two drawables, sync off and no transaction wait. The longest of their p95 drawable acquisition times was 0.056 ms. The optional maximum-rate diagnostic averaged 121.0 callbacks/s. The measured control and CAMetalDisplayLink at one frame of requested latency gave no reason to make a display tick a prerequisite for presenting a decoded frame.
 
 The selected sessions reported **UsingHardwareAcceleratedVideoEncoder = true**, hardware decode, **RealTime = true**, **AllowFrameReordering = false** and **MaxFrameDelayCount = 0**. The readback is from the same live session after the serial worker drains. The hardware requirement is set at session creation. The 12 ms callback fallback called CompleteFrames 11, 12, 23, 20, 12, 11, 11 times in the eligible scrolling trials in table order. Each encoder accepts a single in-flight sample. It can deliver before the next submission, so a pending look-ahead frame is unnecessary.
 
@@ -158,9 +208,9 @@ The selected sessions reported **UsingHardwareAcceleratedVideoEncoder = true**, 
 | speed | No | 0 | — | 0 | 6.367 | 12.108 | 13.548 | HW confirmed |
 | all | Yes | -12900 | -12900 | — | 6.539 | 7.545 | 7.949 | HW unconfirmed |
 
-Status 0 means accepted, −12900 means the setter was unsupported, and — means unrequested or unavailable. A readback of zero is distinct from a successful write. The ordinary encoder already reported zero [maximum frame delay](https://developer.apple.com/documentation/videotoolbox/kvtcompressionpropertykey_maxframedelaycount). Sessions created with [low-latency rate control](https://developer.apple.com/documentation/videotoolbox/kvtvideoencoderspecification_enablelowlatencyratecontrol) did not return the direct hardware flag here. Those probes remain diagnostic. Speed priority gave no repeatable overall win. The default stays H.264 RealTime without optional hints.
+Status 0 means accepted, −12900 means the setter was unsupported, and — means unrequested or unavailable. A readback of zero is distinct from a successful write. The ordinary encoder already reported zero maximum frame delay. Sessions created with low-latency rate control did not return the direct hardware flag here. Those probes remain diagnostic. Speed priority gave no repeatable overall win. The default stays H.264 RealTime without optional hints.
 
-**Transport.** The measured input and video median transit intervals were 0.123 and 0.151 ms. Both include framing and dispatch. The [UDP-based QUIC stream](https://www.rfc-editor.org/rfc/rfc9000.html) has no TCP Nagle switch. It can still experience [pacing](https://www.rfc-editor.org/rfc/rfc9002.html#name-pacing) and ordered delivery stalls. The app schedules the first waiting packet immediately, reads from one byte up to 64 KiB per callback and uses 8 MiB initial stream and connection windows. Its largest encoded unit was 549,502 bytes and peak unacknowledged depth was 3. Loopback supplied no evidence of a systematic multi-millisecond batching delay. The reliable transport and input ordering stay intact.
+**Transport.** The measured input and video median transit intervals were 0.123 and 0.151 ms. Both include framing and dispatch. The UDP-based QUIC stream has no TCP Nagle switch. It can still experience pacing and ordered delivery stalls. The app schedules the first waiting packet immediately, reads from one byte up to 64 KiB per callback and uses 8 MiB initial stream and connection windows. Its largest encoded unit was 549,502 bytes and peak unacknowledged depth was 3. Loopback supplied no evidence of a systematic multi-millisecond batching delay. The reliable transport and input ordering stay intact.
 
 ### Does forcing encoder completion help?
 
@@ -176,7 +226,7 @@ An isolated copy of the lab compared seven settings, then reversed their order. 
 | Timer precision request | 5.68 | 6.18 | 10.29 | 13.10 | 23.26 | 30.24 |
 | 120 hint, drain and timer request | 5.68 | 6.12 | 8.51 | 13.00 | 24.25 | 29.85 |
 
-The [maximum real-time frame rate](https://developer.apple.com/documentation/videotoolbox/kvtcompressionpropertykey_maximumrealtimeframerate) hint set either 60 or 120. Both retained 60 as the expected rate and actual source cadence. The [zero look-ahead suggestion](https://developer.apple.com/documentation/videotoolbox/kvtcompressionpropertykey_suggestedlookaheadframecount) was accepted but had higher median encode latency in both passes. The [timer precision request](https://developer.apple.com/documentation/foundation/processinfo/activityoptions/latencycritical) used a process activity that allowed normal idle sleep. No system setting changed.
+The maximum real-time frame rate hint set either 60 or 120. Both retained 60 as the expected rate and actual source cadence. The zero look-ahead suggestion was accepted but had higher median encode latency in both passes. The timer precision request used a process activity that allowed normal idle sleep. No system setting changed.
 
 Four additional 501-event window runs compared the usual 12 ms fallback with calling CompleteFrames immediately after every submission. In order, they yielded the following milliseconds.
 
@@ -191,7 +241,7 @@ The last standard run beat both drain runs. The first standard run trailed both.
 
 ### H.264 coding and reference frames
 
-A second isolated copy of the lab varied [H.264 entropy coding](https://developer.apple.com/documentation/videotoolbox/kvtcompressionpropertykey_h264entropymode) and [the reference count](https://developer.apple.com/documentation/videotoolbox/kvtcompressionpropertykey_referencebuffercount) before encoder preparation. Each row followed 251 inputs through hardware encode, authenticated loopback, hardware-required decode and marker recovery. The second pass reversed the first. A status of 0 means accepted. A dash means the setting was left alone. This encoder returned −12900 on every request for one reference frame. It identified CABAC as the default and returned CAVLC when requested.
+A second isolated copy of the lab varied H.264 entropy coding and the reference count before encoder preparation. Each row followed 251 inputs through hardware encode, authenticated loopback, hardware-required decode and marker recovery. The second pass reversed the first. A status of 0 means accepted. A dash means the setting was left alone. This encoder returned −12900 on every request for one reference frame. It identified CABAC as the default and returned CAVLC when requested.
 
 | Pass | Request | Entropy status | Reference status | Readback | Encode median | p95 | I1 → F9 median | p95 |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |
@@ -256,7 +306,7 @@ The [new quality and delivery CSV](Benchmarks/quality-audit.csv) and [new timing
 
 The original paced trial kept decoding through frame 1827 at 30549.67 ms, but its last submission was frame 1682 at 28131.93 ms. Its last valid F11 was frame 1681. The next drawable returned a zero presentation time 900.66 ms after submission. This left 2410.10 ms of decoded output without presentation and 80 unmatched markers. The stall is localized downstream of decode. That recording lacked visibility and drawable-wait instrumentation, so the initiating cause cannot be reconstructed uniquely.
 
-Both later interrupted traces recorded AppKit occlusion, including a comparable 898 ms invalid drawable callback. One lost 265 markers, the other 70. A covered surface can legitimately stop displaying. The old renderer also took a frame out of the mailbox **before** a blocking [nextDrawable()](https://developer.apple.com/documentation/quartzcore/cametallayer/nextdrawable()) call on the main thread. The controlled hold below reproduced that separate failure and measured exactly how stale its first submission was. There is no evidence of a texture-cache lifetime failure.
+Both later interrupted traces recorded AppKit occlusion, including a comparable 898 ms invalid drawable callback. One lost 265 markers, the other 70. A covered surface can legitimately stop displaying. The old renderer also took a frame out of the mailbox **before** a blocking nextDrawable() call on the main thread. The controlled hold below reproduced that separate failure and measured exactly how stale its first submission was. There is no evidence of a texture-cache lifetime failure.
 
 | Renderer | Intervention | Held ms | Decoded | Submitted | Main gap ms | Frames behind | Resume F10 ms | Resume F11 ms |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |

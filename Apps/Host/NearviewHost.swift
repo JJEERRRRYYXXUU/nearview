@@ -14,6 +14,7 @@ enum SourceMode: String, CaseIterable {
 }
 @MainActor final class HostModel: ObservableObject {
     let reports: SessionReports
+    let tools = SessionTools { HostControl.localApproval }
     init(reports: SessionReports? = nil) { self.reports = reports ?? SessionReports(.host) }
     @Published var mode = SourceMode.window
     @Published var content: SCShareableContent?
@@ -30,6 +31,8 @@ enum SourceMode: String, CaseIterable {
     @Published var bgra = false
     @Published var full = false
     @Published var record = false
+    @Published var audioEnabled = true
+    @Published var profile = QualityProfile.balanced
     @Published var error = ""
     @Published var status = "Sharing is off"
     @Published var details = ""
@@ -68,7 +71,7 @@ enum SourceMode: String, CaseIterable {
         }
     }
     func start(_ pairing: Pairing) {
-        guard !active, let identity = pairing.identity, let peer = pairing.saved, let target
+        guard !active, !pairing.busy, let identity = pairing.identity, let peer = pairing.saved, let target
         else { return }
         error = ""
         details = ""
@@ -83,7 +86,7 @@ enum SourceMode: String, CaseIterable {
                 selection: target, spec: spec, depth: depth, bgra: bgra, trace: trace)
             let pub = try Publisher(
                 source: source, spec: spec, lan: lan, identity: identity, peer: peer, trace: trace,
-                advertise: advertise && !lan.loopback)
+                advertise: advertise && !lan.loopback && !lan.overlay, audioEnabled: audioEnabled, profile: profile)
             publisher = pub
             active = true
             status = "Starting"
@@ -106,6 +109,7 @@ enum SourceMode: String, CaseIterable {
             pub.onViewing = { [weak self, weak pub] _ in
                 DispatchQueue.main.async {
                     guard let self, let pub, self.publisher === pub else { return }
+                    self.tools.attach(pub.clipboard)
                     self.viewing = true
                     self.status = "View only"
                     self.canControl = pub.acceptsInput && self.mode == .display && !self.lan.loopback
@@ -117,7 +121,7 @@ enum SourceMode: String, CaseIterable {
                     guard let self, let pub, self.publisher === pub else { return }
                     self.stop()
                     if reason != .closed {
-                        self.error = "Sharing ended. Check the source, pairing and local network, then start again."
+                        self.error = "Sharing ended. Check the source, pairing and private network, then start again."
                     }
                 }
             }
@@ -141,6 +145,21 @@ enum SourceMode: String, CaseIterable {
         let hw = publisher.hardware.map { $0 ? "Hardware" : "Software" } ?? "Encoder unconfirmed"
         details =
             "\(hw) · \(publisher.spec.width) × \(publisher.spec.height) · \(publisher.currentRate) Mb/s · \(trace.total(.encoded)) encoded · \(publisher.dropped) skipped"
+        if viewing {
+            let f = trace.features.snapshot(for: .host)
+            if f.audioUnavailable {
+                details += "\nSystem audio unavailable"
+            } else if publisher.negotiated.contains(.audioOpusV1) {
+                details += "\nOpus · \(f.captured) in · \(f.encoded) enc · \(f.audioDropReading)"
+                details += "\nLast viewer report · \(f.decoded) dec · \(f.depthMS) ms buffer"
+            } else {
+                details += "\nSystem audio off"
+            }
+            if let active = f.activeKbps {
+                details +=
+                    "\n\(f.idle ? "Idle" : "Active") · \(f.refinements) refined · Active / idle \(active) / \(f.idleKbps.map(String.init) ?? "—") kb/s"
+            }
+        }
         trace.mark(.thermal, count: ProcessInfo.processInfo.thermalState.rawValue)
         if trace.failed { error = "The timing trace is incomplete. Check free space before your next run." }
         if panel?.isVisible != true || panel?.screen == nil { stop() }
@@ -162,6 +181,7 @@ enum SourceMode: String, CaseIterable {
         let old = publisher
         publisher = nil
         control?.shutdown(cutoff)
+        tools.detach()
         control = nil
         interactive = false
         canControl = false
@@ -246,6 +266,10 @@ private struct HostSession: View {
             }
             Divider()
         }
+        if model.viewing {
+            ClipboardOptions(model.tools)
+            Divider()
+        }
         DevicePairing(pairing, active: true) {
             model.stop(.deviceRemoved)
             pairing.revoke()
@@ -279,6 +303,45 @@ struct HostView: View {
                 HostSession(model: model, pairing: pairing)
             } else {
                 VStack(alignment: .leading, spacing: 12) {
+                    HStack {
+                        Picker(
+                            "Listen on",
+                            selection: Binding(
+                                get: { model.lan.address },
+                                set: { address in
+                                    model.lan = model.routes.first { $0.address == address } ?? .loopbackOnly
+                                })
+                        ) {
+                            ForEach(model.routes, id: \.address) { route in
+                                Text(route.label + " · " + route.address).tag(
+                                    route.address)
+                            }
+                        }
+                        Button(action: model.refreshInterfaces) {
+                            Image(systemName: "arrow.clockwise")
+                        }.accessibilityLabel("Refresh addresses").help("Refresh addresses")
+                    }
+                    if model.lan.loopback {
+                        Text("To pair by QR code, select a LAN or overlay address.")
+                            .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                    }
+                    if !model.lan.loopback && !model.lan.overlay {
+                        Toggle("Let iPhone viewers find this address", isOn: $model.advertise)
+                        if model.advertise {
+                            Text(
+                                "Bonjour shares this address on the local network until you stop. Pairing is still required."
+                            )
+                            .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                        }
+                    }
+                }.disabled(model.active || pairing.busy)
+                Divider()
+                DevicePairing(pairing, active: model.active, route: model.lan) {
+                    model.stop(.deviceRemoved)
+                    pairing.revoke()
+                }
+                Divider()
+                VStack(alignment: .leading, spacing: 12) {
                     Text("Source").font(.headline)
                     Picker("Source", selection: $model.mode) {
                         ForEach(SourceMode.allCases, id: \.self) { Text($0.rawValue).tag($0) }
@@ -311,34 +374,18 @@ struct HostView: View {
                         model.mode == .window
                             ? "Windows are always view only." : "The viewer can see everything on this display."
                     ).foregroundStyle(.secondary)
-                    Picker(
-                        "Listen on",
-                        selection: Binding(
-                            get: { model.lan.address },
-                            set: { address in model.lan = model.routes.first { $0.address == address } ?? .loopbackOnly
-                            })
-                    ) {
-                        ForEach(model.routes, id: \.address) { route in
-                            Text((route.loopback ? "This Mac only" : "Local network") + " · " + route.address).tag(
-                                route.address)
-                        }
+                    Picker("Quality", selection: $model.profile) {
+                        Text("Balanced").tag(QualityProfile.balanced)
+                        Text("Text Priority").tag(QualityProfile.textPriority)
+                    }.pickerStyle(.segmented)
+                    if model.profile == .textPriority {
+                        Text("Sharpen small text when scrolling stops. Requires a v0.2 viewer.")
+                            .font(.callout).foregroundStyle(.secondary)
                     }
-                    Button("Refresh addresses", action: model.refreshInterfaces)
-                    if !model.lan.loopback {
-                        Toggle("Let iPhone viewers find this address", isOn: $model.advertise)
-                        if model.advertise {
-                            Text(
-                                "Bonjour shares this address on the local network until you stop. Pairing is still required."
-                            )
-                            .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
-                        }
-                    }
-                }.disabled(model.active)
-                Divider()
-                DevicePairing(pairing, active: model.active) {
-                    model.stop(.deviceRemoved)
-                    pairing.revoke()
-                }
+                    Toggle("Share system audio", isOn: $model.audioEnabled)
+                    Text("System audio can include other windows. The microphone stays off.")
+                        .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                }.disabled(model.active || pairing.busy)
                 Divider()
                 DisclosureGroup("Video and measurements", isExpanded: $tuning) {
                     VStack(alignment: .leading, spacing: 12) {
@@ -367,7 +414,8 @@ struct HostView: View {
                 Button("Stop") { model.stop() }.keyboardShortcut(.cancelAction).buttonStyle(StopStyle())
             } else {
                 Button("Start sharing") { model.start(pairing) }.buttonStyle(.borderedProminent)
-                    .disabled(!model.selectedSource || pairing.saved == nil || model.loading).keyboardShortcut(
+                    .disabled(!model.selectedSource || pairing.saved == nil || pairing.busy || model.loading)
+                    .keyboardShortcut(
                         .defaultAction)
             }
         }.toolbar {

@@ -56,6 +56,17 @@ struct TelemetryHUD: View {
                                 "Estimated median software latency \(value(latency, unit: "milliseconds"))")
                     }
                 }
+                if let f = report?.features {
+                    if f.hasAudio {
+                        Text(f.audioHostReading)
+                        Text(f.audioViewerReading)
+                        Text(f.audioDropReading)
+                    }
+                    if let rate = f.activeKbps {
+                        Text("\(f.idle ? "Idle" : "Active") · Refined \(f.refinements) · Idle entries \(f.idleEntries)")
+                        Text("Active / idle \(rate) / \(f.idleKbps.map(String.init) ?? "—") kb/s")
+                    }
+                }
                 Divider().overlay(.white.opacity(0.25)).padding(.vertical, 2)
                 Text("\(report?.spec?.codecLabel ?? "—") · \(hardware) · \(report?.spec?.streamSize ?? "—")")
                 HStack(spacing: 8) {

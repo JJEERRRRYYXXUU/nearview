@@ -29,13 +29,35 @@ struct PhoneScene: View {
         .modifier(PrivacyEvents(model: model))
         .task(id: model.path) { await model.prepareRenderer() }
         .onChange(of: phase, initial: true) { _, new in
-            if new == .active { model.foreground() } else { model.suspend() }
+            if new == .active {
+                model.foreground()
+            } else {
+                pairing.cancelInvitation()
+                model.suspend()
+            }
         }
     }
 }
 
 @MainActor final class PhoneModel: ObservableObject {
-    @Published var address = ""
+    @Published var address = "" {
+        didSet {
+            if oldValue != address {
+                port = QUICLink.port
+                retry = false
+            }
+        }
+    }
+    @Published private(set) var resolving = false
+    @Published private(set) var retry = false
+    private var lookup: Task<Void, Never>?
+    private var port = QUICLink.port
+    func setEndpoint(_ name: String, _ port: UInt16) {
+        address = name
+        self.port = port
+        message = ""
+        endSearch()
+    }
     @Published var receiver: Receiver?
     @Published var geometry: Geometry?
     @Published var veiled = true
@@ -48,9 +70,12 @@ struct PhoneScene: View {
     @Published var record = false
     @Published var interactive = false
     let input = PhoneInput()
+    let tools = SessionTools()
     @Published var viewport = ViewportState()
     private var controller: RemoteController?
-    private var monitor: NWPathMonitor?, timer: Timer?
+    private var pathState = MobilePathState(tunnel: false)
+    private var monitors = [NWPathMonitor]()
+    private var timer: Timer?
     private var batteryWasEnabled = false
     private var shield = [UIView]()
     private var policy = MobilePolicy()
@@ -119,46 +144,87 @@ struct PhoneScene: View {
         if !keepResults { suggestions.removeAll() }
     }
     func connect(_ pairing: Pairing) {
-        guard receiver == nil, !veiled, let local = pairing.identity, let remote = pairing.saved else { return }
+        guard receiver == nil, !resolving, !veiled, rendererReady, pairing.saved != nil else { return }
         endSearch()
-        guard let route = LAN.route(to: address), !route.loopback else {
-            message = "Enter the host’s private IPv4 address and join the same Wi-Fi network."
+        guard LAN.validCandidate(address) else {
+            message = "Enter a private IP or MagicDNS name. This phone cannot use loopback."
             return
         }
-        guard rendererReady else { return }
+        retry = true
+        guard LAN.isPrivateName(address) else {
+            open(pairing, host: address)
+            return
+        }
+        resolving = true
+        message = ""
+        let name = address
+        lookup = Task { [weak self] in
+            let resolved = try? await LAN.resolve([name])
+            guard let self, !self.veiled, !Task.isCancelled else { return }
+            self.resolving = false
+            guard let resolved, self.address == name else {
+                self.message = "No private route. Check Wi-Fi or your VPN and try again."
+                return
+            }
+            self.open(pairing, host: resolved)
+        }
+    }
+    private func open(_ pairing: Pairing, host: String) {
+        guard receiver == nil, !veiled, rendererReady, let local = pairing.identity, let remote = pairing.saved else {
+            return
+        }
+        guard let route = LAN.route(to: host), !route.loopback else {
+            message = "No private route. Check Wi-Fi or your VPN and try again."
+            return
+        }
         do {
             message = ""
             let stream = try Receiver(
-                host: address, identity: local, peer: remote, trace: Trace.session(record: record, role: "phone"),
+                host: host, port: port, identity: local, peer: remote,
+                trace: Trace.session(record: record, role: "phone"),
                 offersInput: true)
             try prepare(stream)
-            let watcher = NWPathMonitor()
-            watcher.pathUpdateHandler = { [weak self, weak stream] path in
-                let wifi = path.usesInterfaceType(.wifi) && !path.usesInterfaceType(.other)
-                let cellular = path.usesInterfaceType(.cellular)
-                let up = path.status == .satisfied
-                DispatchQueue.main.async {
-                    guard let self, let stream, self.receiver === stream else { return }
-                    let actions = self.policy.apply(.network(wifi: wifi, cellular: cellular, available: up))
-                    if actions.contains(.disconnect) {
-                        self.suspend()
-                        self.message = "Wi-Fi connection lost. Reconnect when you’re on the host’s local network."
-                        if UIApplication.shared.applicationState == .active { self.foreground() }
-                    }
-                }
-            }
-            monitor = watcher
-            watcher.start(queue: DispatchQueue(label: "nearview.mobile-path"))
+            watchPaths(for: stream, tunnel: route.tunnel)
             stream.start()
         } catch {
             disconnect()
-            message = "Couldn’t open a secure connection. Check your Wi-Fi and host address."
+            message = "Couldn’t open a secure connection. Check your Wi-Fi or VPN and host address."
         }
+    }
+    private func watchPaths(for stream: Receiver, tunnel: Bool) {
+        pathState = MobilePathState(tunnel: tunnel)
+        let watcher = NWPathMonitor()
+        watcher.pathUpdateHandler = { [weak self, weak stream] path in
+            let change = MobilePathState.Observation.path(
+                wifi: path.usesInterfaceType(.wifi), cellular: path.usesInterfaceType(.cellular),
+                other: path.usesInterfaceType(.other), expensive: path.isExpensive, available: path.status == .satisfied
+            )
+            DispatchQueue.main.async { self?.checkPath(change, stream: stream) }
+        }
+        monitors = [watcher]
+        if tunnel {
+            // The default interface can remain utun across a carrier change.
+            let wifi = NWPathMonitor(requiredInterfaceType: .wifi)
+            wifi.pathUpdateHandler = { [weak self, weak stream] path in
+                let connected = path.status == .satisfied
+                DispatchQueue.main.async { self?.checkPath(.wifiAvailable(connected), stream: stream) }
+            }
+            monitors.append(wifi)
+        }
+        let queue = DispatchQueue(label: "nearview.mobile-path")
+        for monitor in monitors { monitor.start(queue: queue) }
+    }
+    private func checkPath(_ change: MobilePathState.Observation, stream: Receiver?) {
+        guard let stream, receiver === stream, pathState.needsReconnect(after: change) else { return }
+        suspend()
+        message = "Network changed. Check the VPN and restart host sharing before reconnecting."
+        if UIApplication.shared.applicationState == .active { foreground() }
     }
     /// Bind the viewer before starting transport. The app validates the host and
     /// installs its Wi-Fi monitor in connect(_:) for every production session.
     func prepare(_ stream: Receiver) throws {
         guard receiver == nil, !veiled, rendererReady else { throw Fault.state }
+        stream.audio?.set(muted: tools.muted, volume: tools.volume)
         receiver = stream
         let remote = RemoteController(session: stream.session, trace: stream.trace) { [weak stream] p in
             stream?.send(p.kind, id: p.id, body: p.body) ?? false
@@ -186,6 +252,7 @@ struct PhoneScene: View {
                 self.interactive = false
                 self.input.use(nil)
                 self.viewport = ViewportState()
+                self.tools.attach(stream)
                 self.geometry = geometry
                 self.info = "View only"
             }
@@ -199,7 +266,7 @@ struct PhoneScene: View {
                     self.message = "Allow Local Network for Nearview in Settings, then connect again."
                 case .closed: self.message = "The host ended the session."
                 case .hardware: self.message = "Video decoding is unavailable. Try H.264 RealTime on the host."
-                default: self.message = "Check the pairing codes, Wi-Fi and host sharing status."
+                default: self.message = "Check the private network and restart sharing on the host."
                 }
             }
         }
@@ -211,6 +278,7 @@ struct PhoneScene: View {
     }
     private func stats() {
         guard let receiver else { return }
+        tools.refreshAudioStatus()
         let hw = receiver.hardware.map { $0 ? "HW" : "SW" } ?? (receiver.trace.total(.decoded) > 0 ? "HW unknown" : "…")
         let rtt = receiver.clock.map { String(format: "%.1f ms RTT", $0.rttNS / 1e6) } ?? "…"
         let thermal = ProcessInfo.processInfo.thermalState
@@ -222,17 +290,22 @@ struct PhoneScene: View {
             ? "Timing trace incomplete" : "\(hw) · \(rtt)\(power)" + (thermal.rawValue >= 2 ? " · Hot" : "")
     }
     func disconnect() {
+        lookup?.cancel()
+        lookup = nil
+        resolving = false
         endSearch()
         let current = receiver
+        tools.detach()
         controller?.invalidate()
         controller = nil
         input.use(nil)
+        input.setOptionsVisible(false)
         interactive = false
         policy.apply(.disconnected)
         timer?.invalidate()
         timer = nil
-        monitor?.cancel()
-        monitor = nil
+        for monitor in monitors { monitor.cancel() }
+        monitors.removeAll()
         if current != nil { UIDevice.current.isBatteryMonitoringEnabled = batteryWasEnabled }
         receiver = nil
         geometry = nil
@@ -298,6 +371,7 @@ struct ConnectPhone: View {
     @ObservedObject var model: PhoneModel
     @ObservedObject var pairing: Pairing
     @FocusState private var editing: Bool
+    @ScaledMetric(relativeTo: .body) private var addressSize: CGFloat = 17
     @ViewBuilder private var rendererActions: some View {
         Button("Retry Metal") { Task { await model.prepareRenderer() } }.frame(minHeight: 44)
         Button("Use AVFoundation") { model.path = .sampleBuffer }.frame(minHeight: 44)
@@ -306,10 +380,17 @@ struct ConnectPhone: View {
         NavigationStack {
             Form {
                 Section {
-                    TextField("Host IPv4 address", text: $model.address)
-                        .keyboardType(.numbersAndPunctuation).textContentType(nil).autocorrectionDisabled()
-                        .focused($editing).fontDesign(.monospaced).disabled(model.receiver != nil)
-                    if model.receiver == nil {
+                    TextField("Private IP or MagicDNS name", text: $model.address, axis: .vertical)
+                        .lineLimit(1...5).submitLabel(.done)
+                        // The vertical editor can inherit the form's much larger font
+                        // and visually hyphenate a hostname during comparison.
+                        .font(.system(size: min(addressSize, 27), design: .monospaced))
+                        .accessibilityLabel("Private IP or MagicDNS name")
+                        .accessibilityShowsLargeContentViewer()
+                        .keyboardType(.asciiCapable).textInputAutocapitalization(.never).textContentType(nil)
+                        .autocorrectionDisabled()
+                        .focused($editing).disabled(model.receiver != nil || model.resolving)
+                    if model.receiver == nil && !model.resolving {
                         if model.searching {
                             HStack {
                                 ProgressView()
@@ -336,14 +417,16 @@ struct ConnectPhone: View {
                         }
                     }
                 } header: {
-                    Text("Host on Wi-Fi")
+                    Text("LAN or overlay")
                 } footer: {
                     Text(
-                        "Enter the Mac’s address or find it if the host enabled discovery. Verify the address before connecting."
+                        "Enter a private address, scan a code or find a nearby Mac on Wi-Fi."
                     )
                 }
                 Section {
-                    DevicePairing(pairing, active: model.receiver != nil) {
+                    DevicePairing(
+                        pairing, active: model.receiver != nil || model.resolving, setEndpoint: model.setEndpoint
+                    ) {
                         model.disconnect()
                         pairing.revoke()
                     }
@@ -354,7 +437,7 @@ struct ConnectPhone: View {
                         ForEach(RenderPath.allCases) { Text($0.rawValue).tag($0) }
                     }
                     Toggle("Save timing trace locally", isOn: $model.record)
-                }.disabled(model.receiver != nil)
+                }.disabled(model.receiver != nil || model.resolving)
 
             }
             .navigationTitle("Nearview")
@@ -387,12 +470,13 @@ struct ConnectPhone: View {
                         Label("Pair with the Mac to connect", systemImage: "lock")
                             .font(.subheadline).foregroundStyle(.secondary)
                             .frame(maxWidth: .infinity, minHeight: 44)
-                    } else if model.receiver == nil {
+                    } else if model.receiver == nil && !model.resolving {
                         Button {
                             editing = false
                             model.connect(pairing)
                         } label: {
-                            Label("Connect to Mac", systemImage: "lock.fill").frame(maxWidth: .infinity, minHeight: 28)
+                            Label(model.retry ? "Reconnect" : "Connect to Mac", systemImage: "lock.fill").frame(
+                                maxWidth: .infinity, minHeight: 28)
                         }.buttonStyle(.borderedProminent).controlSize(.large).disabled(
                             pairing.saved == nil || model.address.isEmpty || !model.rendererReady)
                     } else {
@@ -403,7 +487,8 @@ struct ConnectPhone: View {
                             Button("Cancel", action: model.disconnect).controlSize(.large)
                         }
                     }
-                }.padding(.horizontal, 20).padding(.vertical, 12).background(.bar)
+                }.dynamicTypeSize(...DynamicTypeSize.xxxLarge)
+                    .padding(.horizontal, 20).padding(.vertical, 12).background(.bar)
             }
         }
     }
@@ -434,12 +519,21 @@ struct RemoteScreen: View {
     var body: some View {
         VStack(spacing: 0) {
             HStack {
-                Label(
-                    model.interactive ? "Control" : "View only", systemImage: model.interactive ? "cursorarrow" : "eye"
-                ).font(.headline)
-                    .foregroundStyle(model.interactive ? Color.orange : Color.primary)
-                Spacer()
-                Button("Disconnect", action: model.disconnect).frame(minHeight: 44).keyboardShortcut(.cancelAction)
+                Label {
+                    Text(model.interactive ? "Control" : "View only").lineLimit(1)
+                } icon: {
+                    Image(systemName: model.interactive ? "cursorarrow" : "eye")
+                        .foregroundStyle(model.interactive ? Color.nearviewControl : Color.primary)
+                }.font(.headline).minimumScaleFactor(0.8).dynamicTypeSize(...DynamicTypeSize.xxxLarge)
+                    .accessibilityShowsLargeContentViewer()
+                Spacer(minLength: 4)
+                SessionOptions(model.tools, onPresentation: input.setOptionsVisible, disconnect: model.disconnect)
+                Button(action: model.disconnect) {
+                    Text("Disconnect").lineLimit(1).fixedSize(horizontal: true, vertical: false)
+                        .frame(minHeight: 44).contentShape(Rectangle())
+                }
+                .dynamicTypeSize(...DynamicTypeSize.xxxLarge).accessibilityShowsLargeContentViewer()
+                .layoutPriority(1).keyboardShortcut(.cancelAction)
             }.padding(.horizontal, 16).background(.bar)
             GeometryReader { proxy in
                 if let base = try? model.viewport.resolve(size: proxy.size, geometry: geometry) {
@@ -460,13 +554,29 @@ struct RemoteScreen: View {
                         .onChange(of: proxy.size) { _, _ in model.viewport.recenter() }
                 }
             }.background(Color.black)
-            if model.interactive { InputTools(input: input) }
+            if model.interactive {
+                if input.showDev {
+                    DevBar(input: input, library: input.library, disconnect: model.disconnect)
+                } else {
+                    InputTools(input: input).dynamicTypeSize(...DynamicTypeSize.xxxLarge)
+                }
+            }
             HStack {
-                Text(model.info).font(.footnote).monospacedDigit().lineLimit(1).minimumScaleFactor(0.8)
+                if model.interactive {
+                    Button(action: input.toggleDev) {
+                        Label("Dev", systemImage: input.showDev ? "chevron.down" : "chevron.up")
+                            .font(.subheadline.weight(.semibold)).frame(minWidth: 58, minHeight: 44).contentShape(.rect)
+                    }.accessibilityLabel("Dev bar").accessibilityShowsLargeContentViewer()
+                        .accessibilityValue(input.showDev ? "Expanded" : "Collapsed")
+                }
+                Text(input.hint.isEmpty ? model.info : input.hint).font(.footnote).monospacedDigit()
+                    .lineLimit(1).minimumScaleFactor(0.8)
                 Spacer()
-                Button("Fit") {
+                Button {
                     model.viewport = ViewportState()
-                }.frame(minWidth: 44, minHeight: 44)
+                } label: {
+                    Text("Fit").frame(minWidth: 44, minHeight: 44).contentShape(Rectangle())
+                }.accessibilityShowsLargeContentViewer()
                 Button {
                     model.viewport.zoomIn()
                 } label: {
@@ -475,7 +585,9 @@ struct RemoteScreen: View {
                 .accessibilityLabel("Zoom in")
                 .accessibilityValue(Text(model.viewport.zoom, format: .percent.precision(.fractionLength(0))))
                 .disabled(model.viewport.zoom >= 6)
-            }.padding(.horizontal, 16).background(.bar)
+                .accessibilityShowsLargeContentViewer()
+            }.dynamicTypeSize(...DynamicTypeSize.xxxLarge).padding(.horizontal, 16).background(.bar)
         }
+        .tint(.nearviewAction)
     }
 }

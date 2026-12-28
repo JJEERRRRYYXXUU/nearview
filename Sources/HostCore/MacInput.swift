@@ -212,11 +212,17 @@ public final class HostControl: @unchecked Sendable {
         publisher.onControl = { [weak self] p in self?.receive(p) }
         publisher.onTick = { [weak self] time in self?.tick(time) }
     }
-    @MainActor public func enableFromLocalAction() throws {
+    /// Host approvals must not originate from the viewer's own synthesized
+    /// clicks or keystrokes, even after a control lease has been granted.
+    @MainActor public static var localApproval: Bool {
         guard let event = NSApp.currentEvent, [.leftMouseUp, .leftMouseDown, .keyDown, .keyUp].contains(event.type),
             let cg = event.cgEvent, cg.getIntegerValueField(.eventSourceUserData) != MacInputInjector.marker,
-            cg.getIntegerValueField(.eventSourceUnixProcessID) != Int64(getpid()),
-            let publisher, let display, publisher.acceptsInput, publisher.session != 0, SessionGuard.onConsole
+            cg.getIntegerValueField(.eventSourceUnixProcessID) != Int64(getpid())
+        else { return false }
+        return SessionGuard.onConsole
+    }
+    @MainActor public func enableFromLocalAction() throws {
+        guard Self.localApproval, let publisher, let display, publisher.acceptsInput, publisher.session != 0
         else { throw Fault.unauthorized }
         if !MacInputInjector.permitted {
             _ = CGRequestPostEventAccess()
@@ -265,7 +271,11 @@ public final class HostControl: @unchecked Sendable {
             revoke(.background)
             return
         }
-        _ = authority.receive(packet, now: Mono.ns, permitted: MacInputInjector.permitted && SessionGuard.onConsole)
+        if authority.receive(packet, now: Mono.ns, permitted: MacInputInjector.permitted && SessionGuard.onConsole),
+            packet.kind == .input || packet.kind == .motion
+        {
+            publisher?.noteInput()
+        }
         if authority.permission == .viewOnly { revoke(authority.lastCutoff ?? .expired) }
     }
     public func revoke(_ reason: Cutoff) {

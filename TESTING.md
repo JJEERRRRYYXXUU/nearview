@@ -14,6 +14,28 @@ Run the [standard suite](README.md#verification) before the optional checks belo
 
 Find the report in `.build/reports/nearview-session-<UTC timestamp>.md` with `open .build/reports` after stopping. An app moved outside `.build/apps/` offers a save panel. Permission readings belong to the exporting app. Peer counts can trail by one exchange. Use the stopped host report for final cleanup counts. Review the [report fields](SECURITY.md#data-and-diagnostics) before sharing.
 
+## v0.2 companion checks
+
+The Swift suite negotiates each wire revision, round-trips QR data, verifies a one-use enrollment proof and exercises approval, refusal, expiry and route switches. It tests native planar and packed PCM assembly, multi-block capture bursts, stereo Opus, a bounded jitter buffer, independent 120 ms media stalls, silence beyond the QUIC idle timeout and AVAudioEngine offline rendering. The quiet-screen test requests one recovery IDR without a new capture. Clipboard cases use two uniquely named, disposable AppKit boards or in-memory channels. No test needs the general pasteboard.
+
+To test the actual v0.1.0 release in both directions, run `python3 -B Scripts/check-compatibility.py` in a checkout with that local tag. The driver verifies the tag, extracts its libraries under `.build/` and compiles one fixture against each version. Four hardware loopbacks each require 60 decoded frames with v1 counters, no control grant and no selected v2 extensions. This test does not fetch or switch branches.
+
+For repeatable one-clock measurements using generated pixels and tones, run
+
+```sh
+swift build -c release --product nearview-lab
+lab="$(swift build -c release --show-bin-path)/nearview-lab"
+python3 -B Scripts/companion.py "$lab"
+python3 -B Scripts/audit.py .build/companion-host.jsonl .build/companion-viewer.jsonl
+python3 -B Scripts/analyze.py .build/companion-host.jsonl
+```
+
+The runner checks the two redacted traces after every trial and leaves the final pair and numeric aggregates under `.build/`. It requires one settled update, at least 65 unchanged callbacks, zero additional video units and immediate state wake. A synthetic clipboard canary is checked in memory. The final pair can be silent. For a single audio run use `"$lab" companion 180`, optionally with `--hevc`. See the [paired results](BENCHMARKS.md#v02-audio-text-and-idle-video) for denominators and timing bounds.
+
+The analyzer reports host idle intervals in milliseconds relative to that trace’s origin, coded bytes and average bits per second for each state. It subtracts only documented idle intervals from gaps on the same clock. A separate viewer trace can show gaps during a motionless screen. Compare with the host’s state before interpreting those gaps as freezes.
+
+The active HUD and Session Report distinguish audio blocks captured, encoded and decoded, recent buffer depth, observed drops, refinement count, idle entries and average video rates. Trace records for text use four coarse size buckets. Reports include a transfer count. No audio samples, text, macros or hashes should appear. Mute clears the viewer buffer. End the session before testing a different host audio setting.
+
 ## Synthetic lab checks
 
 Build the native lab and run a mock interactive session without enabling desktop capture or Accessibility. VideoToolbox, IOSurface, Metal and loopback networking must be available.
@@ -90,6 +112,18 @@ python3 Scripts/catalyst-preview.py
 .build/catalyst-fixtures/NearviewPhone.app/Contents/MacOS/NearviewPhone --fixture
 ~~~
 
+### Unsigned physical-target build
+
+The following builds for the iPhone SDK without deploying, signing or selecting a personal team. Run the Mac and Catalyst commands above first. The product check verifies camera and audio symbols, hardware decoder linkage and fixture exclusions. Hardware readback still requires a real device.
+
+```sh
+xcodebuild -project Nearview.xcodeproj -scheme NearviewPhone -sdk iphoneos \
+  -configuration Release -destination 'generic/platform=iOS' \
+  -derivedDataPath "$PWD/.build/unsigned" CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO \
+  -disableAutomaticPackageResolution build
+python3 -B Scripts/check-products.py --iphoneos
+```
+
 ## Simulator
 
 Run from the project root on Apple Silicon with Xcode and the iOS 27.3 Simulator runtime installed.
@@ -97,9 +131,16 @@ Run from the project root on Apple Silicon with Xcode and the iOS 27.3 Simulator
 ```sh
 xcrun python3 -B Scripts/simulator.py
 xcrun python3 -B Scripts/simulator.py --model 'iPhone 17e'
+xcrun python3 -B Scripts/simulator.py --model 'iPhone 17e' --large-type
+xcrun python3 -B Scripts/simulator.py --model 'iPhone 17e' --accessibility-type
+xcrun python3 -B Scripts/simulator_controls.py
 ```
 
-Each run creates a fresh Simulator, tests both unsigned production configurations, runs the isolated stream checks, then removes the temporary device. The runner prints the results directory under `.build/ios-pass/`. Screenshots stay local. The [saved results](Benchmarks/ios-simulator.json) contain numeric measurements, layout coordinates and status only. Use `--build-only` to skip launching or `--device <Simulator-UDID>` for an existing disposable Simulator. The latter leaves the Release build there and skips production screenshots.
+Each default streaming run creates a fresh iPhone, tests both unsigned production configurations and the isolated stream, then removes the temporary device. H.264 runs in light appearance and HEVC in dark. The fixture rejects production loopback, verifies a Core Image QR round-trip and checks address entry, decoded tone energy, metadata, visible frame markers, zoom and rotation. A command from the isolated driver enables a mock input ledger only after View Only checks. It then checks the Dev bar, snippet persistence and order, one refinement, idle suppression, input wake and an opaque shield with Cmd held. While local settings and macro editing are active, the input model receives simulated keyboard, pointer and shortcut events. None may reach the send path. The system camera, real tunnel and host desktop are outside the fixture.
+
+The separate Release XCUITest taps the actual settings and Dev bar controls using a test-only input authority. It verifies volume, mute and one-sided text consent, 44 pt key targets, sticky Ctrl+C, Enter, a new snippet, landscape arrows and Disconnect with Cmd held. It types the snippet across portrait and landscape, moves the caret with a local Command–Right Arrow and checks the field’s accessible label after rotation. Both the active field and Disconnect must stay tappable above the software keyboard when present. Both larger-type runs apply Increase Contrast only to a disposable device. Use `--large-type` for the largest standard Dynamic Type size and `--accessibility-type` for the maximum accessibility size.
+
+The runner prints the results directory under `.build/ios-pass/`. Screenshots stay local. The [v0.2 results](Benchmarks/ios-simulator-v02.json) and [original v0.1 results](Benchmarks/ios-simulator.json) retain measurements, layout coordinates and status only. Use `--build-only` to skip launching or `--device <Simulator-UDID>` for an existing disposable Simulator. The latter leaves the Release build there and skips production screenshots.
 
 ## Attended Wi-Fi benchmark
 
@@ -124,4 +165,4 @@ Each run prints a directory name under `.build/reports/`. Analyze one with `pyth
 
 ## Local source handoff
 
-Run `python3 Scripts/handoff.py` in the reviewed Git checkout when the index matches the working tree and there are no untracked project files. It checks the source inventory, extracts a fresh copy, verifies the benchmark report, reruns Python tests, rebuilds the lab and both Mac apps and checks their signatures before replacing `.build/handoff/Nearview-v0.1-source.zip`. Verify with `(cd .build/handoff && shasum -a 256 -c Nearview-v0.1-source.zip.sha256)`. The ZIP omits toolchains, private traces, reports, signing records, build products and Git history.
+Run `python3 Scripts/handoff.py` in the reviewed Git checkout when the index matches the working tree and there are no untracked project files. It checks the source inventory, extracts a fresh copy, verifies the benchmark report, reruns Python tests, rebuilds the lab and both Mac apps and checks their signatures before replacing `.build/handoff/Nearview-v0.2-source.zip`. Verify with `(cd .build/handoff && shasum -a 256 -c Nearview-v0.2-source.zip.sha256)`. The ZIP omits toolchains, private traces, reports, signing records, build products and Git history.

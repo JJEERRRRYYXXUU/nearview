@@ -139,6 +139,23 @@ public final class VideoEncoder {
     deinit { VTCompressionSessionInvalidate(session) }
     public func setBitrate(_ mbps: Int) throws {
         guard (1...30).contains(mbps) else { throw Fault.bounds }
+        try applyRate(mbps)
+    }
+    /// Spend extra bits on the residual of the stationary picture. Throwing
+    /// away the reference with a forced IDR can blur already sharp text.
+    /// The network burst cap, GOP and active-motion rate stay in force.
+    public func refine(_ frame: RawFrame, activeRate: Int) throws -> AccessUnit {
+        guard (1...30).contains(activeRate) else { throw Fault.bounds }
+        try applyRate(min(60, activeRate * 4))
+        let unit: AccessUnit
+        do { unit = try encode(frame) } catch {
+            try? applyRate(activeRate)
+            throw error
+        }
+        try applyRate(activeRate)
+        return unit
+    }
+    private func applyRate(_ mbps: Int) throws {
         try check(
             VTSessionSetProperty(
                 session, key: kVTCompressionPropertyKey_AverageBitRate, value: NSNumber(value: mbps * 1_000_000)))
@@ -189,6 +206,10 @@ public final class VideoDecoder {
     public private(set) var needsSync = true
     public var hardware: Bool? { flag(session, kVTDecompressionPropertyKey_UsingHardwareAcceleratedVideoDecoder) }
     public init(_ config: VideoConfig, hardwareRequired: Bool = true) throws {
+        // Keep the device invariant here as well as at the receiver call site.
+        #if os(iOS) && !targetEnvironment(simulator)
+        guard hardwareRequired else { throw Fault.hardware }
+        #endif
         self.config = config
         format = try config.makeFormat()
         let attrs: [CFString: Any] = [

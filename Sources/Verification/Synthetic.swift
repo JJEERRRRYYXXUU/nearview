@@ -17,7 +17,10 @@ public final class SyntheticFrameSource: FrameSource {
     private let timer = Locked<DispatchSourceTimer?>(nil)
     private let queue = DispatchQueue(label: "nearview.synthetic", qos: .userInteractive)
     private let event = Locked<UInt64>(0)
-    private let sequence = Locked<UInt64>(0)
+    public let cursor = FrameCursor()
+    private let frozen = Locked(false)
+    /// Keep the 60 Hz callback workload and report no dirty rectangles.
+    public func freeze(_ enabled: Bool) { frozen.withLock { $0 = enabled } }
     public static let patches: [(UInt8, UInt8, UInt8)] = [
         (16, 128, 128), (235, 128, 128), (63, 102, 240), (173, 42, 26), (32, 240, 118), (126, 128, 128),
     ]
@@ -204,9 +207,10 @@ public final class SyntheticFrameSource: FrameSource {
                     return
                 }
             }
-            let id = sequence.withLock {
-                $0 &+= 1
-                return $0
+            guard let id = cursor.next(changed: !frozen.snapshot) else {
+                trace?.mark(.source)
+                trace?.mark(.idle)
+                return
             }
             do {
                 let frame = try self.frame(id: id)

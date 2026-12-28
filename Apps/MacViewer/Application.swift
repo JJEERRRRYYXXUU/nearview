@@ -17,7 +17,10 @@ import TransportCore
                 .onReceive(NotificationCenter.default.publisher(for: NSWindow.didMiniaturizeNotification)) { _ in
                     viewer.leaveForeground()
                 }
-                .onDisappear { viewer.disconnect() }
+                .onDisappear {
+                    pairing.cancelInvitation()
+                    viewer.disconnect()
+                }
                 .onReceive(NotificationCenter.default.publisher(for: NSApplication.willTerminateNotification)) { _ in
                     viewer.disconnect()
                 }

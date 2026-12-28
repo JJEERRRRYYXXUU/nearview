@@ -6,11 +6,27 @@ import SwiftUI
 import TransportCore
 
 @MainActor final class MacModel: ObservableObject {
-    @Published var host = ""
+    @Published var host = "" {
+        didSet {
+            if oldValue != host {
+                pairedPort = QUICLink.port
+                retry = false
+            }
+        }
+    }
+    @Published private(set) var resolving = false
+    @Published private(set) var retry = false
+    private var lookup: Task<Void, Never>?
+    private var pairedPort = QUICLink.port
+    func setEndpoint(_ name: String, _ port: UInt16) {
+        host = name
+        pairedPort = port
+        error = ""
+    }
     @Published var sendClicks = false
     @Published private(set) var interactive = false
     private var actions: RemoteController?
-    var canOfferClicks: Bool { LAN.route(to: host)?.loopback == false }
+    var canOfferClicks: Bool { LAN.validCandidate(host) }
     private var access: String { interactive ? "Clicks enabled" : "View only" }
     func leaveForeground() {
         if actions != nil { disconnect() }
@@ -24,6 +40,7 @@ import TransportCore
     @Published var path = RenderPath.metal
     private let preference: DisplaySyncPreference
     let reports: SessionReports
+    let tools = SessionTools()
     @Published var syncToDisplay: Bool {
         didSet { if oldValue != syncToDisplay { preference.enabled = syncToDisplay } }
     }
@@ -44,17 +61,39 @@ import TransportCore
     @Published var receiver: Receiver?
     @Published var geometry: Geometry?
     private var timer: Timer?
-    func connect(_ pairing: Pairing, port: UInt16 = QUICLink.port) {
-        guard receiver == nil, let identity = pairing.identity, let peer = pairing.saved else {
+    func connect(_ pairing: Pairing, port: UInt16? = nil) {
+        guard receiver == nil, !resolving, pairing.saved != nil else { return }
+        retry = true
+        error = ""
+        guard LAN.isPrivateName(host) else {
+            open(pairing, address: host, port: port ?? pairedPort)
             return
         }
-        error = ""
+        resolving = true
+        status = "Resolving…"
+        let name = host
+        lookup = Task { [weak self] in
+            let resolved = try? await LAN.resolve([name])
+            guard let self, !Task.isCancelled else { return }
+            self.resolving = false
+            self.status = "Disconnected"
+            guard let resolved, self.host == name else {
+                self.error = "No private route. Check your VPN or enter a LAN address."
+                return
+            }
+            self.open(pairing, address: resolved, port: port ?? self.pairedPort)
+        }
+    }
+    private func open(_ pairing: Pairing, address: String, port: UInt16) {
+        guard receiver == nil, let identity = pairing.identity, let peer = pairing.saved else { return }
         do {
-            let allow = sendClicks && canOfferClicks
+            let allow = sendClicks && canOfferClicks && LAN.route(to: address)?.loopback == false
             let trace = try reports.openTrace(record: record)
             let stream = try Receiver(
-                host: host, port: port, identity: identity, peer: peer, trace: trace,
+                host: address, port: port, identity: identity, peer: peer, trace: trace,
                 offersInput: allow)
+            if address == LAN.loopbackOnly.address { tools.muted = true }
+            stream.audio?.set(muted: tools.muted, volume: tools.volume)
             receiver = stream
             status = "Connecting…"
             if allow {
@@ -82,6 +121,7 @@ import TransportCore
                 DispatchQueue.main.async {
                     guard let self, let stream, self.receiver === stream else { return }
                     self.interactive = false
+                    self.tools.attach(stream)
                     self.geometry = view
                     self.status = "View only"
                 }
@@ -105,11 +145,12 @@ import TransportCore
             self.error =
                 reports.snapshot().issues.contains(.trace)
                 ? "Couldn’t save the timing trace. Check free space or turn off local tracing and retry."
-                : "Enter this Mac’s loopback address or a host IPv4 address on the same private network."
+                : "Use This Mac or enter a reachable LAN or overlay address. Check your VPN and try again."
         }
     }
     private func stats() {
         guard let receiver, geometry != nil else { return }
+        tools.refreshAudioStatus()
         let hardware = receiver.hardware.map { $0 ? "HW" : "SW" } ?? "…"
         let latency = receiver.clock.map { String(format: "%.1f ms RTT", $0.rttNS / 1e6) } ?? "…"
         let frames =
@@ -119,6 +160,10 @@ import TransportCore
             ? "\(access) · Timing trace incomplete" : "\(access) · \(hardware) · \(latency) · \(frames)"
     }
     func disconnect() {
+        lookup?.cancel()
+        lookup = nil
+        resolving = false
+        tools.detach()
         actions?.invalidate()
         actions = nil
         interactive = false
@@ -141,23 +186,23 @@ struct MacViewer: View {
             MacSession(model: model, mailbox: receiver.mailbox, trace: receiver.trace, dimensions: dimensions)
         } else {
             DesktopShell(
-                "Connect to a Mac", subtitle: "Sessions start view only on your local network.",
+                "Connect to a Mac", subtitle: "Connect over a LAN or private VPN. Sessions start view only.",
                 icon: "rectangle.on.rectangle", error: model.error
             ) {
                 VStack(alignment: .leading, spacing: 8) {
                     Text("Host address").font(.headline)
-                    TextField("Local IPv4 address", text: $model.host)
+                    TextField("Private IP or MagicDNS name", text: $model.host)
                         .font(.system(.body, design: .monospaced)).textFieldStyle(.roundedBorder).controlSize(.large)
-                        .disabled(model.receiver != nil)
+                        .disabled(model.receiver != nil || model.resolving)
                         .onChange(of: model.host) { _, _ in model.sendClicks = false }
                     HStack {
                         Button("This Mac") { model.host = LAN.loopbackOnly.address }
-                            .disabled(model.receiver != nil)
+                            .disabled(model.receiver != nil || model.resolving)
                         Text("For local viewing without control.").foregroundStyle(.secondary)
                     }
                     if model.canOfferClicks {
                         Toggle("Send clicks after host approval", isOn: $model.sendClicks)
-                            .disabled(model.receiver != nil)
+                            .disabled(model.receiver != nil || model.resolving)
                         if model.sendClicks {
                             Text("Only clicks inside the video are sent. Leaving the viewer disconnects.")
                                 .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
@@ -165,29 +210,33 @@ struct MacViewer: View {
                     }
                 }
                 Divider()
-                DevicePairing(pairing, active: model.receiver != nil) {
+                DevicePairing(pairing, active: model.receiver != nil || model.resolving, setEndpoint: model.setEndpoint)
+                {
                     model.disconnect()
                     pairing.revoke()
                 }
                 Divider()
                 Picker("Renderer", selection: $model.path) {
                     ForEach(RenderPath.allCases) { Text($0.rawValue).tag($0) }
-                }.pickerStyle(.segmented).disabled(model.receiver != nil)
+                }.pickerStyle(.segmented).disabled(model.receiver != nil || model.resolving)
                 if model.path == .metal {
                     Toggle("VSync · \(model.syncLabel)", isOn: $model.syncToDisplay)
                     Text("Switch while viewing to compare scrolling text and input delay.")
                         .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
                 }
-                Toggle("Save timing trace locally", isOn: $model.record).disabled(model.receiver != nil)
+                Toggle("Save timing trace locally", isOn: $model.record).disabled(
+                    model.receiver != nil || model.resolving)
             } actions: {
                 Label(model.status, systemImage: model.receiver == nil ? "circle" : "network").foregroundStyle(
                     .secondary)
                 Spacer()
-                if model.receiver != nil {
+                if model.receiver != nil || model.resolving {
                     Button("Cancel", action: model.disconnect).keyboardShortcut(.cancelAction)
                 } else {
-                    Button("Connect") { model.connect(pairing) }.keyboardShortcut(.defaultAction)
-                        .buttonStyle(.borderedProminent).disabled(pairing.saved == nil || model.host.isEmpty)
+                    Button(model.retry ? "Reconnect" : "Connect") { model.connect(pairing) }.keyboardShortcut(
+                        .defaultAction
+                    )
+                    .buttonStyle(.borderedProminent).disabled(pairing.saved == nil || model.host.isEmpty)
                 }
             }.toolbar {
                 ToolbarItem(placement: .primaryAction) { ReportButton(model.reports) }
@@ -233,6 +282,7 @@ struct MacSession: View {
                     model.interactive ? Color.orange : Color.primary
                 ).monospacedDigit().lineLimit(1)
                 Spacer()
+                SessionOptions(model.tools)
                 Button("Disconnect", action: model.disconnect).keyboardShortcut(.cancelAction)
             }.padding(14).background(.bar)
         }.frame(minWidth: 480, minHeight: 320)

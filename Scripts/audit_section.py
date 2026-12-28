@@ -416,7 +416,7 @@ def report(result, matrix):
             ],
             aggregate,
         ),
-        "The comparison uses 1920 × 1080 continuous synthetic scrolling at 60 Hz, 420v, H.264 RealTime at a 15 Mb/s ceiling, a mock input injector, authenticated loopback QUIC and a 480 × 270 pt Mac Metal surface. The lab waits for the exact previous decoded marker and then waits 3–15 ms before the next input in both versions. It follows each I1 to the first matching [drawable presentation time](https://developer.apple.com/documentation/metal/mtldrawable/presentedtime). A command submission, GPU completion or unrelated later frame cannot collect credit. These results omit live desktop capture, Wi-Fi, a phone and optical response.",
+        "The comparison uses 1920 × 1080 continuous synthetic scrolling at 60 Hz, 420v, H.264 RealTime at a 15 Mb/s ceiling, a mock input injector, authenticated loopback QUIC and a 480 × 270 pt Mac Metal surface. The lab waits for the exact previous decoded marker and then waits 3–15 ms before the next input in both versions. It follows each I1 to the first matching drawable presentation time. A command submission, GPU completion or unrelated later frame cannot collect credit. These results omit live desktop capture, Wi-Fi, a phone and optical response.",
         table(
             [
                 "Workload",
@@ -482,7 +482,7 @@ def report(result, matrix):
             ],
             rows,
         ),
-        "¹ F5 → F6 measures the sender’s content-processed callback. F6 can occur after reception, so the F6 → F7 difference is signed. F5 → F7 already covers both. Only this whole interval is included in the path sum. ² [GPU end time](https://developer.apple.com/documentation/metal/mtlcommandbuffer/gpuendtime) splits F10 → F11. It was unavailable in the historical traces. The path means reconcile exactly before rounding. Percentiles cannot be added.",
+        "¹ F5 → F6 measures the sender’s content-processed callback. F6 can occur after reception, so the F6 → F7 difference is signed. F5 → F7 already covers both. Only this whole interval is included in the path sum. ² GPU end time splits F10 → F11. It was unavailable in the historical traces. The path means reconcile exactly before rounding. Percentiles cannot be added.",
         "### What still costs time",
         f"Of {costs['over28']} responses over 28 ms, {costs['overAtF10']} were already late at submission and {costs['overAtGPU']} by GPU completion. The other {costs['over28'] - costs['overAtGPU']} crossed the deadline between GPU completion and F11. The observed GPU-finish endpoint was {fmt(costs['preGPUFinish']['median'])} ms median and {fmt(costs['preGPUFinish']['p95'])} ms p95. It sets a lower bound if only the final display wait can change. The waiting time after GPU completion includes compositor scheduling and display timing. These clocks cannot resolve panel scanout or the precise reason for an individual missed refresh.",
         table(
@@ -561,7 +561,7 @@ def diagnostics(result):
         )
     return [
         "### Renderer and encoder controls",
-        "The selected Mac path draws immediately on a serial queue using two drawables, with [transaction presentation](https://developer.apple.com/documentation/quartzcore/cametallayer/presentswithtransaction) disabled. **VSync** is off initially. Turn it on if you see [tearing](https://developer.apple.com/documentation/quartzcore/cametallayer/displaysyncenabled). The iPhone keeps platform synchronization and three drawables. Its separate physical results include an active ProMotion refresh request. The comparison controls use the same decoded frames, shader and Metal timestamps. Short probes are sensitive to display phase and machine load.",
+        "The selected Mac path draws immediately on a serial queue using two drawables, with transaction presentation disabled. **VSync** is off initially. Turn it on if you see tearing. The iPhone keeps platform synchronization and three drawables. Its separate physical results include an active ProMotion refresh request. The comparison controls use the same decoded frames, shader and Metal timestamps. Short probes are sensitive to display phase and machine load.",
         table(
             ["Window probe", "Events", "I1 → F11 p50", "p95", "F9 → F10 p50", "F10 → F11 p50", "Status"],
             [
@@ -576,7 +576,7 @@ def diagnostics(result):
                 for t, label in cases
             ],
         ),
-        f"All {len(active)} uninterrupted scrolling trials confirmed two drawables, sync off and no transaction wait. The longest of their p95 drawable acquisition times was {fmt(max(r['draw']['p95'] for r in active), 3)} ms. The optional maximum-rate diagnostic averaged {fmt(dev['refresh-a']['settings']['refreshHz'], 1)} callbacks/s. The measured control and [CAMetalDisplayLink at one frame of requested latency](https://developer.apple.com/documentation/quartzcore/cametaldisplaylink/preferredframelatency) gave no reason to make a display tick a prerequisite for presenting a decoded frame.",
+        f"All {len(active)} uninterrupted scrolling trials confirmed two drawables, sync off and no transaction wait. The longest of their p95 drawable acquisition times was {fmt(max(r['draw']['p95'] for r in active), 3)} ms. The optional maximum-rate diagnostic averaged {fmt(dev['refresh-a']['settings']['refreshHz'], 1)} callbacks/s. The measured control and CAMetalDisplayLink at one frame of requested latency gave no reason to make a display tick a prerequisite for presenting a decoded frame.",
         "The selected sessions reported **UsingHardwareAcceleratedVideoEncoder = true**, hardware decode, **RealTime = true**, **AllowFrameReordering = false** and **MaxFrameDelayCount = 0**. The readback is from the same live session after the serial worker drains. The hardware requirement is set at session creation. The 12 ms callback fallback called CompleteFrames "
         + ", ".join(str(t["settings"]["encoder"]["completedForTimeout"]) for t in active)
         + " times in the eligible scrolling trials in table order. Each encoder accepts a single in-flight sample. It can deliver before the next submission, so a pending look-ahead frame is unnecessary.",
@@ -594,8 +594,8 @@ def diagnostics(result):
             ],
             candidates,
         ),
-        "Status 0 means accepted, −12900 means the setter was unsupported, and — means unrequested or unavailable. A readback of zero is distinct from a successful write. The ordinary encoder already reported zero [maximum frame delay](https://developer.apple.com/documentation/videotoolbox/kvtcompressionpropertykey_maxframedelaycount). Sessions created with [low-latency rate control](https://developer.apple.com/documentation/videotoolbox/kvtvideoencoderspecification_enablelowlatencyratecontrol) did not return the direct hardware flag here. Those probes remain diagnostic. Speed priority gave no repeatable overall win. The default stays H.264 RealTime without optional hints.",
-        f"**Transport.** The measured input and video median transit intervals were {fmt(selected['I2-I3']['median'], 3)} and {fmt(selected['F5-F7']['median'], 3)} ms. Both include framing and dispatch. The [UDP-based QUIC stream](https://www.rfc-editor.org/rfc/rfc9000.html) has no TCP Nagle switch. It can still experience [pacing](https://www.rfc-editor.org/rfc/rfc9002.html#name-pacing) and ordered delivery stalls. The app schedules the first waiting packet immediately, reads from one byte up to 64 KiB per callback and uses 8 MiB initial stream and connection windows. Its largest encoded unit was {max(r['largestPayload'] for r in active):,} bytes and peak unacknowledged depth was {max(r['peakPending'] for r in active)}. Loopback supplied no evidence of a systematic multi-millisecond batching delay. The reliable transport and input ordering stay intact.",
+        "Status 0 means accepted, −12900 means the setter was unsupported, and — means unrequested or unavailable. A readback of zero is distinct from a successful write. The ordinary encoder already reported zero maximum frame delay. Sessions created with low-latency rate control did not return the direct hardware flag here. Those probes remain diagnostic. Speed priority gave no repeatable overall win. The default stays H.264 RealTime without optional hints.",
+        f"**Transport.** The measured input and video median transit intervals were {fmt(selected['I2-I3']['median'], 3)} and {fmt(selected['F5-F7']['median'], 3)} ms. Both include framing and dispatch. The UDP-based QUIC stream has no TCP Nagle switch. It can still experience pacing and ordered delivery stalls. The app schedules the first waiting packet immediately, reads from one byte up to 64 KiB per callback and uses 8 MiB initial stream and connection windows. Its largest encoded unit was {max(r['largestPayload'] for r in active):,} bytes and peak unacknowledged depth was {max(r['peakPending'] for r in active)}. Loopback supplied no evidence of a systematic multi-millisecond batching delay. The reliable transport and input ordering stay intact.",
     ]
 
 
@@ -624,7 +624,7 @@ def encoder_options(result):
             )
     items = [
         "### H.264 coding and reference frames",
-        "A second isolated copy of the lab varied [H.264 entropy coding](https://developer.apple.com/documentation/videotoolbox/kvtcompressionpropertykey_h264entropymode) and [the reference count](https://developer.apple.com/documentation/videotoolbox/kvtcompressionpropertykey_referencebuffercount) before encoder preparation. Each row followed 251 inputs through hardware encode, authenticated loopback, hardware-required decode and marker recovery. The second pass reversed the first. A status of 0 means accepted. A dash means the setting was left alone. This encoder returned −12900 on every request for one reference frame. It identified CABAC as the default and returned CAVLC when requested.",
+        "A second isolated copy of the lab varied H.264 entropy coding and the reference count before encoder preparation. Each row followed 251 inputs through hardware encode, authenticated loopback, hardware-required decode and marker recovery. The second pass reversed the first. A status of 0 means accepted. A dash means the setting was left alone. This encoder returned −12900 on every request for one reference frame. It identified CABAC as the default and returned CAVLC when requested.",
         table(
             [
                 "Pass",
@@ -870,7 +870,7 @@ def reliability(result):
     return [
         "### Interrupted trials and recovery",
         f"The original paced trial kept decoding through frame {paced['F9']['frame']} at {fmt(paced['F9']['ms'])} ms, but its last submission was frame {paced['F10']['frame']} at {fmt(paced['F10']['ms'])} ms. Its last valid F11 was frame {paced['F11']['frame']}. The next drawable returned a zero presentation time {fmt(paced['zeroTime'][-1]['afterSubmit'])} ms after submission. This left {fmt(paced['tail'])} ms of decoded output without presentation and {paced['misses']} unmatched markers. The stall is localized downstream of decode. That recording lacked visibility and drawable-wait instrumentation, so the initiating cause cannot be reconstructed uniquely.",
-        "Both later interrupted traces recorded AppKit occlusion, including a comparable 898 ms invalid drawable callback. One lost 265 markers, the other 70. A covered surface can legitimately stop displaying. The old renderer also took a frame out of the mailbox **before** a blocking [nextDrawable()](https://developer.apple.com/documentation/quartzcore/cametallayer/nextdrawable()) call on the main thread. The controlled hold below reproduced that separate failure and measured exactly how stale its first submission was. There is no evidence of a texture-cache lifetime failure.",
+        "Both later interrupted traces recorded AppKit occlusion, including a comparable 898 ms invalid drawable callback. One lost 265 markers, the other 70. A covered surface can legitimately stop displaying. The old renderer also took a frame out of the mailbox **before** a blocking nextDrawable() call on the main thread. The controlled hold below reproduced that separate failure and measured exactly how stale its first submission was. There is no evidence of a texture-cache lifetime failure.",
         table(
             [
                 "Renderer",
@@ -983,7 +983,7 @@ def additional_probes(result):
         table(
             ["Change", "Encode median A", "p95 A", "Encode median B", "p95 B", "I1 → F9 p95 A", "p95 B"], rows
         ),
-        "The [maximum real-time frame rate](https://developer.apple.com/documentation/videotoolbox/kvtcompressionpropertykey_maximumrealtimeframerate) hint set either 60 or 120. Both retained 60 as the expected rate and actual source cadence. The [zero look-ahead suggestion](https://developer.apple.com/documentation/videotoolbox/kvtcompressionpropertykey_suggestedlookaheadframecount) was accepted but had higher median encode latency in both passes. The [timer precision request](https://developer.apple.com/documentation/foundation/processinfo/activityoptions/latencycritical) used a process activity that allowed normal idle sleep. No system setting changed.",
+        "The maximum real-time frame rate hint set either 60 or 120. Both retained 60 as the expected rate and actual source cadence. The zero look-ahead suggestion was accepted but had higher median encode latency in both passes. The timer precision request used a process activity that allowed normal idle sleep. No system setting changed.",
         "Four additional 501-event window runs compared the usual 12 ms fallback with calling CompleteFrames immediately after every submission. In order, they yielded the following milliseconds.",
         table(["Mode", "Encode median", "p95", "I1 → F9 p95", "I1 → F11 median", "p95", "p99"], visible),
         "The last standard run beat both drain runs. The first standard run trailed both. This variation gives no consistent reason to force a drain or adopt extra power or rate hints in the apps.",

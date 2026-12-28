@@ -98,6 +98,23 @@ public enum SessionReport {
             "| Latency (ms) | Samples | Median | p95 | p99 |",
             "|---|---:|---:|---:|---:|",
         ]
+        let f = session.features
+        var details = [String]()
+        if f.hasAudio {
+            details.append(
+                "- Opus · Captured \(f.captured) · Encoded \(f.encoded) · Decoded \(f.decoded) · Buffer \(f.depthMS) ms · Drop observations \(f.audioDrops) · Unavailable \(f.audioUnavailable)"
+            )
+            details.append(
+                "  Host and viewer counts are sampled separately. A sender discard can also appear as a receiver gap."
+            )
+        }
+        if f.transfers > 0 { details.append("- Plain text transfers \(f.transfers)") }
+        if f.activeKbps != nil || f.idleEntries > 0 {
+            details.append(
+                "- Refinements \(f.refinements) · Idle entries \(f.idleEntries) · Video active / idle (kb/s) \(count(f.activeKbps)) / \(count(f.idleKbps))"
+            )
+        }
+        lines.insert(contentsOf: details, at: lines.count - 3)
         for metric in IntervalMetric.allCases {
             if let q = session.latency(metric) {
                 lines.append("| \(metric.rawValue) | \(q.count) | \(ms(q.median)) | \(ms(q.p95)) | \(ms(q.p99)) |")

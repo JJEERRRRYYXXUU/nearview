@@ -130,7 +130,7 @@
 				PRODUCT_BUNDLE_IDENTIFIER = "local.nearview.host";
 				GENERATE_INFOPLIST_FILE = YES;
 				INFOPLIST_KEY_CFBundleDisplayName = "Nearview Host";
-				MARKETING_VERSION = "0.1";
+				MARKETING_VERSION = "0.2";
 				CURRENT_PROJECT_VERSION = 1;
 				CODE_SIGN_STYLE = Automatic;
 				ENABLE_PREVIEWS = YES;
@@ -152,7 +152,7 @@
 				PRODUCT_BUNDLE_IDENTIFIER = "local.nearview.host";
 				GENERATE_INFOPLIST_FILE = YES;
 				INFOPLIST_KEY_CFBundleDisplayName = "Nearview Host";
-				MARKETING_VERSION = "0.1";
+				MARKETING_VERSION = "0.2";
 				CURRENT_PROJECT_VERSION = 1;
 				CODE_SIGN_STYLE = Automatic;
 				ENABLE_PREVIEWS = YES;
@@ -299,8 +299,8 @@
 				PRODUCT_BUNDLE_IDENTIFIER = "local.nearview.viewer";
 				GENERATE_INFOPLIST_FILE = YES;
 				INFOPLIST_KEY_CFBundleDisplayName = "Nearview Viewer";
-				INFOPLIST_KEY_NSLocalNetworkUsageDescription = "Connect to one paired device on the same private network.";
-				MARKETING_VERSION = "0.1";
+				INFOPLIST_KEY_NSLocalNetworkUsageDescription = "Connect to one paired device on your LAN or private VPN.";
+				MARKETING_VERSION = "0.2";
 				CURRENT_PROJECT_VERSION = 1;
 				CODE_SIGN_STYLE = Automatic;
 				ENABLE_PREVIEWS = YES;
@@ -321,8 +321,8 @@
 				PRODUCT_BUNDLE_IDENTIFIER = "local.nearview.viewer";
 				GENERATE_INFOPLIST_FILE = YES;
 				INFOPLIST_KEY_CFBundleDisplayName = "Nearview Viewer";
-				INFOPLIST_KEY_NSLocalNetworkUsageDescription = "Connect to one paired device on the same private network.";
-				MARKETING_VERSION = "0.1";
+				INFOPLIST_KEY_NSLocalNetworkUsageDescription = "Connect to one paired device on your LAN or private VPN.";
+				MARKETING_VERSION = "0.2";
 				CURRENT_PROJECT_VERSION = 1;
 				CODE_SIGN_STYLE = Automatic;
 				ENABLE_PREVIEWS = YES;
@@ -362,6 +362,16 @@
 			isa = PBXBuildFile;
 			fileRef = BD07DCBA8A4C18BAB06BACA9;
 		};
+		6C704604FFFC658483282D39 = {
+			isa = PBXFileReference;
+			lastKnownFileType = "sourcecode.swift";
+			path = "DevBar.swift";
+			sourceTree = "<group>";
+		};
+		2C21783A5F8A217489904B06 = {
+			isa = PBXBuildFile;
+			fileRef = 6C704604FFFC658483282D39;
+		};
 		E30638536AE37837F15D1978 = {
 			isa = PBXFileReference;
 			lastKnownFileType = "sourcecode.swift";
@@ -399,7 +409,7 @@
 			name = NearviewPhone;
 			path = "Apps/PhoneViewer";
 			sourceTree = "<group>";
-			children = (BD07DCBA8A4C18BAB06BACA9, E30638536AE37837F15D1978, 83EF62BA7751E84EAF0515C2, 29EF43DAAB5815CBE37C4B17, CC17062328CEC4DF7AEEAA00, );
+			children = (BD07DCBA8A4C18BAB06BACA9, 6C704604FFFC658483282D39, E30638536AE37837F15D1978, 83EF62BA7751E84EAF0515C2, 29EF43DAAB5815CBE37C4B17, CC17062328CEC4DF7AEEAA00, );
 		};
 		554E927482C248A300C4ED69 = {
 			isa = PBXFileReference;
@@ -456,7 +466,7 @@
 		1414D046F7E3D65E474AF5A5 = {
 			isa = PBXSourcesBuildPhase;
 			buildActionMask = 2147483647;
-			files = (003F42A8AFF17A08F05826A0, D7FE702E56B70AEEDB95CB9B, C03DF8D33ABCD8990E674C05, );
+			files = (003F42A8AFF17A08F05826A0, 2C21783A5F8A217489904B06, D7FE702E56B70AEEDB95CB9B, C03DF8D33ABCD8990E674C05, );
 			runOnlyForDeploymentPostprocessing = 0;
 		};
 		0E79DCD857320B1FE605D84E = {
@@ -479,7 +489,7 @@
 				PRODUCT_MODULE_NAME = NearviewPhoneApplication;
 				GENERATE_INFOPLIST_FILE = YES;
 				INFOPLIST_KEY_CFBundleDisplayName = Nearview;
-				MARKETING_VERSION = "0.1";
+				MARKETING_VERSION = "0.2";
 				CURRENT_PROJECT_VERSION = 1;
 				CODE_SIGN_STYLE = Automatic;
 				ENABLE_PREVIEWS = YES;
@@ -501,7 +511,7 @@
 				PRODUCT_MODULE_NAME = NearviewPhoneApplication;
 				GENERATE_INFOPLIST_FILE = YES;
 				INFOPLIST_KEY_CFBundleDisplayName = Nearview;
-				MARKETING_VERSION = "0.1";
+				MARKETING_VERSION = "0.2";
 				CURRENT_PROJECT_VERSION = 1;
 				CODE_SIGN_STYLE = Automatic;
 				ENABLE_PREVIEWS = YES;

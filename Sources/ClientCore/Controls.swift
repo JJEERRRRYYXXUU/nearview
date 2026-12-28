@@ -13,8 +13,16 @@ import TransportCore
     @Published public private(set) var saved: Fingerprint?
     @Published public var peerText = ""
     @Published public var notice = ""
+    @Published public var invitationText = ""
+    @Published private(set) var invite: Invitation?
+    @Published private(set) var candidate: Fingerprint?
+    @Published private(set) var waiting = false
+    private var exchange: InvitationExchange?
+    private var resolution: Task<Void, Never>?
+    private var reviewExpiry: Task<Void, Never>?
+    public var busy: Bool { exchange != nil || waiting || invite != nil }
     public var canPair: Bool {
-        !code.isEmpty && (try? Fingerprint(peerText)) != nil && (try? Fingerprint(peerText).display) != code
+        !busy && !code.isEmpty && (try? Fingerprint(peerText)) != nil && (try? Fingerprint(peerText).display) != code
     }
     public init(_ role: Enrollment.Role, vault: Enrollment? = nil) {
         self.role = role
@@ -57,7 +65,122 @@ import TransportCore
             notice = ""
         } catch { notice = "Compare all eight groups with the other device and try again." }
     }
+    public func cancelInvitation() {
+        let old = exchange
+        exchange = nil
+        reviewExpiry?.cancel()
+        reviewExpiry = nil
+        resolution?.cancel()
+        resolution = nil
+        old?.cancel()
+        invite = nil
+        candidate = nil
+        invitationText = ""
+        waiting = false
+    }
+    func createInvitation(on route: LAN) {
+        guard role == .host, !route.loopback, !busy, !removalFailed else { return }
+        if identity == nil { load() }
+        guard let identity, saved == nil else { return }
+        do {
+            let offer = try Invitation.issue(addresses: [route.address], port: QUICLink.port, host: identity.pin)
+            let channel = try InvitationExchange.host(offer, route: route, identity: identity)
+            notice = ""
+            waiting = true
+            exchange = channel
+            channel.onListening = { [weak self, weak channel] _ in
+                guard let self, let channel, self.exchange === channel else { return }
+                self.invite = offer
+                self.waiting = false
+            }
+            channel.onCandidate = { [weak self, weak channel] pin in
+                guard let self, let channel, self.exchange === channel else { return }
+                self.candidate = pin
+            }
+            channel.onFinish = { [weak self, weak channel] result in
+                guard let self, let channel, self.exchange === channel else { return }
+                self.cancelInvitation()
+                switch result {
+                case .success: self.notice = "Paired. Choose a source and start sharing when ready."
+                case .failure:
+                    self.notice =
+                        self.saved == nil
+                        ? "Pairing ended. Check the address and create a new code."
+                        : "Viewer did not confirm. Check both device codes before sharing."
+                }
+            }
+            channel.start()
+        } catch { notice = "Check the selected address and try creating a new code." }
+    }
+    func approveCandidate() {
+        guard role == .host, saved == nil, !removalFailed, let candidate, let exchange,
+            invite?.valid == true
+        else { return }
+        do {
+            try vault.pair(candidate)
+            saved = candidate
+            exchange.approve(candidate)
+        } catch {
+            cancelInvitation()
+            notice = "Couldn’t save the viewer. Check the Keychain and start pairing again."
+        }
+    }
+    public func review(_ raw: String) {
+        guard role != .host, !busy, !removalFailed else { return }
+        invitationText = ""
+        do {
+            let offer = try Invitation(raw.trimmingCharacters(in: .whitespacesAndNewlines))
+            if identity == nil { load() }
+            guard let identity, saved == nil else { return }
+            guard identity.pin != offer.host else { throw Fault.unauthorized }
+            invite = offer
+            notice = ""
+            let now = UInt64(Date().timeIntervalSince1970)
+            let delay = min(Invitation.lifetime, offer.expires - min(offer.expires, now))
+            reviewExpiry = Task { [weak self] in
+                try? await Task.sleep(for: .seconds(delay))
+                guard !Task.isCancelled, let self, self.invite == offer, self.exchange == nil else { return }
+                self.cancelInvitation()
+                self.notice = "Code expired. Create a new one on the Mac."
+            }
+        } catch { notice = "Invalid or expired code. Create a new code on the host." }
+    }
+    func requestPairing(setEndpoint: @escaping (String, UInt16) -> Void) {
+        guard !waiting, role != .host, let offer = invite, let identity, saved == nil else { return }
+        guard offer.valid else {
+            cancelInvitation()
+            notice = "Code expired. Create a new one on the Mac."
+            return
+        }
+        waiting = true
+        resolution = Task { [weak self] in
+            do {
+                let (channel, address) = try await InvitationExchange.join(offer, identity: identity)
+                guard let self, !Task.isCancelled, self.invite == offer else { return }
+                self.exchange = channel
+                channel.onFinish = { [weak self, weak channel] result in
+                    guard let self, let channel, self.exchange === channel else { return }
+                    self.cancelInvitation()
+                    do {
+                        let host = try result.get()
+                        guard self.saved == nil, host == offer.host else { throw Fault.unauthorized }
+                        try self.vault.pair(host)
+                        self.saved = host
+                        self.peerText = ""
+                        setEndpoint(address, offer.port)
+                        self.notice = "Paired. Connect after the host starts sharing."
+                    } catch { self.notice = "Pairing didn’t finish. Check both device codes and try again." }
+                }
+                channel.start()
+            } catch {
+                guard let self, !Task.isCancelled else { return }
+                self.cancelInvitation()
+                self.notice = "No private route to this host. Check Wi-Fi or your VPN and try again."
+            }
+        }
+    }
     public func revoke() {
+        cancelInvitation()
         saved = nil
         peerText = ""
         do {
@@ -75,8 +198,15 @@ public struct DevicePairing: View {
     @ObservedObject private var model: Pairing
     private let revoke: () -> Void
     private let active: Bool
+    private let route: LAN?
+    private let setEndpoint: ((String, UInt16) -> Void)?
     @State private var confirmReset = false
-    public init(_ model: Pairing, active: Bool, revoke: @escaping () -> Void) {
+    public init(
+        _ model: Pairing, active: Bool, route: LAN? = nil, setEndpoint: ((String, UInt16) -> Void)? = nil,
+        revoke: @escaping () -> Void
+    ) {
+        self.route = route
+        self.setEndpoint = setEndpoint
         self.model = model
         self.active = active
         self.revoke = revoke
@@ -96,10 +226,15 @@ public struct DevicePairing: View {
                         .accessibilityHint("Ends the session and removes this pairing")
                 }
             }
-            if model.removalFailed {
+            if !active && !model.removalFailed && model.saved == nil {
+                InvitationPanel(model: model, route: route, setEndpoint: setEndpoint)
+            }
+            if model.busy && model.saved == nil {
+                if model.role != .host { CodeLine(name: "This device", code: model.code) }
+            } else if model.removalFailed {
                 Button("Retry removing device", role: .destructive, action: revoke)
             } else if model.code.isEmpty {
-                Text("On each device, open its local code. Enter the other device’s code to pair them.")
+                Text("Already paired or using manual codes? Open this device’s code.")
                     .foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
                 Button("Open my device code", action: model.load).buttonStyle(.borderedProminent).controlSize(.large)
                 if model.loadFailed && !active {

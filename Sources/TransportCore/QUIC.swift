@@ -3,20 +3,32 @@ import Network
 import Security
 import SharedProtocol
 
-private enum TLS {
-    static let alpn = "nearview/1"
+enum TLS {
+    static let enrollmentALPN = "nearview/pair/1"
+    enum Policy {
+        case session(Fingerprint, [WireRevision])
+        case joining(Fingerprint)
+        case inviting
+        var protocols: [String] {
+            switch self {
+            case .session(_, let revisions): return revisions.map(\.rawValue)
+            case .joining, .inviting: return [TLS.enrollmentALPN]
+            }
+        }
+    }
+    static let alpn = WireRevision.allCases.map(\.rawValue)
     static let queue = DispatchQueue(label: "nearview.trust", qos: .userInitiated)
-    static func parameters(lan: LAN, port: NWEndpoint.Port, identity: DeviceIdentity, peer: Fingerprint) throws
+    static func parameters(lan: LAN, port: NWEndpoint.Port, identity: DeviceIdentity, policy: Policy) throws
         -> NWParameters
     {
-        let quic = NWProtocolQUIC.Options(alpn: [alpn])
+        let quic = NWProtocolQUIC.Options(alpn: policy.protocols)
         quic.direction = .bidirectional
         quic.initialMaxStreamsBidirectional = 1
         quic.initialMaxStreamsUnidirectional = 0
         quic.initialMaxData = 8 * 1024 * 1024
         quic.initialMaxStreamDataBidirectionalRemote = 8 * 1024 * 1024
         quic.initialMaxStreamDataBidirectionalLocal = 8 * 1024 * 1024
-        quic.idleTimeout = 6000
+        quic.idleTimeout = policy.protocols == [enrollmentALPN] ? 120000 : 6000
         let tls = quic.securityProtocolOptions
         sec_protocol_options_set_min_tls_protocol_version(tls, .TLSv13)
         sec_protocol_options_set_tls_resumption_enabled(tls, false)
@@ -34,24 +46,32 @@ private enum TLS {
                     finish(false)
                     return
                 }
-                finish(peer.matches(leaf))
+                switch policy {
+                case .session(let peer, _), .joining(let peer): finish(peer.matches(leaf))
+                case .inviting:
+                    // This listener accepts only a proof of invitation. The TLS client
+                    // certificate is a candidate until compared and approved locally.
+                    finish(Fingerprint(certificate: leaf).matches(leaf))
+                }
             }, queue)
         let p = NWParameters(quic: quic)
-        p.prohibitedInterfaceTypes = [.cellular, .other]
+        if !lan.tunnel { p.prohibitedInterfaceTypes = [.cellular, .other] }
         if lan.loopback { p.requiredInterfaceType = .loopback }
         #if os(iOS)
-        if !lan.loopback { p.requiredInterfaceType = .wifi }
+        if !lan.loopback && !lan.tunnel { p.requiredInterfaceType = .wifi }
         #endif
-        guard let local = IPv4Address(lan.address) else { throw Fault.bounds }
-        p.requiredLocalEndpoint = .hostPort(host: .ipv4(local), port: port)
+        p.requiredLocalEndpoint = .hostPort(host: NWEndpoint.Host(lan.address), port: port)
         p.includePeerToPeer = false
         p.serviceClass = .interactiveVideo
         return p
     }
     static func verified(_ link: NWConnection, pin: Fingerprint) -> Bool {
+        peer(of: link, protocols: alpn) == pin
+    }
+    static func peer(of link: NWConnection, protocols: [String]) -> Fingerprint? {
         guard let meta = link.metadata(definition: NWProtocolQUIC.definition) as? NWProtocolQUIC.Metadata,
-            meta.negotiatedALPN == alpn
-        else { return false }
+            let name = meta.negotiatedALPN, protocols.contains(name)
+        else { return nil }
         let state = Locked<Fingerprint?>(nil)
         let available = sec_protocol_metadata_access_peer_certificate_chain(meta.securityProtocolMetadata) {
             certificate in
@@ -61,13 +81,15 @@ private enum TLS {
                 }
             }
         }
-        return available && state.snapshot == pin
+        return available ? state.snapshot : nil
     }
 }
 
 public final class QUICLink: @unchecked Sendable {
     public static let port: UInt16 = 49514
-    private let connection: NWConnection, lan: LAN, peer: Fingerprint, server: Bool
+    private let connection: NWConnection
+    private let audioConnection: (() throws -> NWConnection)?
+    private let lan: LAN, peer: Fingerprint, server: Bool, audioOnly: Bool
     private let queue = DispatchQueue(label: "nearview.stream", qos: .userInteractive)
     private var framer = Framer()
     private let quality = Locked((rtt: 0.0, loss: 0.0))
@@ -107,30 +129,84 @@ public final class QUICLink: @unchecked Sendable {
     }
     private struct State {
         var started = false, ready = false, closed = false, releasing = false
+        var revision = WireRevision.legacy
+        var audio: QUICLink?
         var outbound = OutboundMessages()
     }
     private let state = Locked(State())
+    public var revision: WireRevision { state.snapshot.revision }
     public var isClosed: Bool { state.snapshot.closed }
     public var pendingBytes: Int { state.withLock { $0.outbound.bytes } }
     public var onReady: (() -> Void)?
     public var onPacket: ((Packet) throws -> Void)?
     public var onClose: ((Fault) -> Void)?
-    fileprivate init(connection: NWConnection, lan: LAN, peer: Fingerprint, server: Bool) {
+    public var onAudioStream: ((QUICLink) -> Void)?
+    fileprivate init(
+        connection: NWConnection, lan: LAN, peer: Fingerprint, server: Bool, audioOnly: Bool = false,
+        audioConnection: (() throws -> NWConnection)? = nil
+    ) {
         self.connection = connection
+        self.audioConnection = audioConnection
+        self.audioOnly = audioOnly
+        self.framer = Framer(audioOnly: audioOnly)
         self.lan = lan
         self.peer = peer
         self.server = server
     }
-    public static func client(host: String, port: UInt16 = port, identity: DeviceIdentity, peer: Fingerprint) throws
+    public static func client(
+        host: String, port: UInt16 = port, identity: DeviceIdentity, peer: Fingerprint,
+        revisions: [WireRevision] = WireRevision.allCases
+    ) throws
         -> QUICLink
     {
-        guard let lan = LAN.route(to: host), let address = IPv4Address(host), port > 0,
+        guard let lan = LAN.route(to: host), port > 0,
             let remote = NWEndpoint.Port(rawValue: port)
         else { throw Fault.bounds }
-        let parameters = try TLS.parameters(lan: lan, port: .any, identity: identity, peer: peer)
+        let parameters = try TLS.parameters(lan: lan, port: .any, identity: identity, policy: .session(peer, revisions))
+        let endpoint = NWEndpoint.hostPort(host: NWEndpoint.Host(host), port: remote)
         return QUICLink(
-            connection: NWConnection(host: .ipv4(address), port: remote, using: parameters), lan: lan, peer: peer,
-            server: false)
+            connection: NWConnection(to: endpoint, using: parameters), lan: lan, peer: peer,
+            server: false
+        ) {
+            let audio = try TLS.parameters(lan: lan, port: .any, identity: identity, policy: .session(peer, [.current]))
+            audio.serviceClass = .interactiveVoice
+            return NWConnection(to: endpoint, using: audio)
+        }
+    }
+
+    /// The second stream has a separate serial delivery queue, framer and
+    /// bounded outbox. It is never handed to the video or input parser.
+    private func audioStream(_ connection: NWConnection) throws -> QUICLink {
+        let child = QUICLink(connection: connection, lan: lan, peer: peer, server: server, audioOnly: true)
+        let accepted = state.withLock { s in
+            guard !audioOnly, s.ready, !s.closed, !s.releasing, s.revision == .current, s.audio == nil else {
+                return false
+            }
+            s.audio = child
+            return true
+        }
+        guard accepted else {
+            child.close()
+            throw Fault.unauthorized
+        }
+        return child
+    }
+    public func openAudio() throws -> QUICLink {
+        guard !server, let audioConnection else { throw Fault.transport }
+        return try audioStream(audioConnection())
+    }
+    fileprivate func acceptAudio(_ connection: NWConnection) {
+        guard let child = try? audioStream(connection) else {
+            connection.cancel()
+            return
+        }
+        queue.async { [weak self] in
+            guard let self, !self.isClosed, let onAudioStream = self.onAudioStream else {
+                child.close()
+                return
+            }
+            onAudioStream(child)
+        }
     }
     public func start() {
         guard
@@ -140,20 +216,35 @@ public final class QUICLink: @unchecked Sendable {
                 return true
             })
         else { return }
+        queue.asyncAfter(deadline: .now() + 6) { [weak self] in
+            guard let self, !self.state.snapshot.ready else { return }
+            self.terminate(.timeout)
+        }
         connection.stateUpdateHandler = { [weak self] status in
             guard let self, !self.isClosed else { return }
             switch status {
             case .ready:
                 guard let path = connection.currentPath, lan.safe(path, peer: connection.endpoint),
-                    TLS.verified(connection, pin: peer)
+                    TLS.verified(connection, pin: peer),
+                    let metadata = connection.metadata(definition: NWProtocolQUIC.definition)
+                        as? NWProtocolQUIC.Metadata,
+                    let alpn = metadata.negotiatedALPN, let revision = WireRevision(rawValue: alpn),
+                    !audioOnly || revision == .current,
+                    metadata.streamIdentifier == 0
                 else {
                     terminate(.unauthorized)
                     return
                 }
-                state.withLock { $0.ready = true }
+                // ScreenCaptureKit may stop delivering blocks while sound is
+                // quiet. The primary probes cannot keep this connection alive.
+                if audioOnly && !server { metadata.keepAlive = .seconds(2) }
+                state.withLock {
+                    $0.revision = revision
+                    $0.ready = true
+                }
                 onReady?()
                 receive()
-                if server { observePath() }
+                if server && !audioOnly { observePath() }
             case .failed, .waiting:
                 // A denied Local Network path needs owner consent, never a fallback route.
                 let denied = connection.currentPath?.unsatisfiedReason == .localNetworkDenied
@@ -170,10 +261,6 @@ public final class QUICLink: @unchecked Sendable {
             if !viable && self?.state.snapshot.ready == true { self?.close(.transport) }
         }
         connection.start(queue: queue)
-        queue.asyncAfter(deadline: .now() + 6) { [weak self] in
-            guard let self, !self.state.snapshot.ready else { return }
-            self.terminate(.timeout)
-        }
     }
     private func receive() {
         guard !isClosed else { return }
@@ -199,9 +286,12 @@ public final class QUICLink: @unchecked Sendable {
     }
     @discardableResult
     public func send(_ packet: Packet, completion: (() -> Void)? = nil) -> Bool {
-        guard server ? packet.kind.fromHost : packet.kind.fromClient else { return false }
+        guard (packet.kind == .opus || packet.kind == .audioJoin) == audioOnly,
+            server ? packet.kind.fromHost : packet.kind.fromClient
+        else { return false }
         let admission = state.withLock { s -> OutboundMessages.Admission? in
             guard s.ready, !s.closed, !s.releasing else { return nil }
+            if audioOnly && s.outbound.count >= 4 { return nil }
             return s.outbound.enqueue(packet, completion: completion)
         }
         switch admission {
@@ -266,11 +356,13 @@ public final class QUICLink: @unchecked Sendable {
             return true
         }
         guard first else { return }
+        state.snapshot.audio?.close()
         connection.cancel()
         queue.async { [self] in
             framer = Framer()
             let callback = onClose
             onReady = nil
+            onAudioStream = nil
             onClose = nil
             onPacket = nil
             callback?(reason)
@@ -287,16 +379,22 @@ public final class QUICHost: @unchecked Sendable {
     private let stopped = Locked(false)
     private let active = Locked<QUICLink?>(nil)
     private let admitted = Locked<NWConnectionGroup?>(nil)
+    private let companion = Locked<NWConnectionGroup?>(nil)
+    private let allowAudio = Locked(false)
+    /// A second, independently flow-controlled QUIC connection to the same
+    /// listener is admitted only after an audio-capable authenticated hello.
+    public func enableAudio() { allowAudio.withLock { $0 = true } }
     public var onReady: ((UInt16) -> Void)?
     public var onAccept: ((QUICLink) -> Void)?
     public var onFailure: ((Fault) -> Void)?
     public init(
-        lan: LAN, port: UInt16 = QUICLink.port, identity: DeviceIdentity, peer: Fingerprint, advertise: Bool = false
+        lan: LAN, port: UInt16 = QUICLink.port, identity: DeviceIdentity, peer: Fingerprint, advertise: Bool = false,
+        revisions: [WireRevision] = WireRevision.allCases
     ) throws {
         self.lan = lan
         self.peer = peer
         guard port != 0 || lan.loopback, let local = NWEndpoint.Port(rawValue: port) else { throw Fault.bounds }
-        let params = try TLS.parameters(lan: lan, port: local, identity: identity, peer: peer)
+        let params = try TLS.parameters(lan: lan, port: local, identity: identity, policy: .session(peer, revisions))
         // TLS.parameters already binds both the LAN address and port.
         // Supplying a second nonzero port to NWListener fails with EINVAL.
         listener = try NWListener(using: params)
@@ -323,7 +421,29 @@ public final class QUICHost: @unchecked Sendable {
                 existing = group
                 return true
             }
-            guard first, !self.stopped.snapshot else {
+            if !first {
+                guard self.allowAudio.snapshot, let main = self.active.snapshot, !main.isClosed,
+                    self.companion.withLock({ audio in
+                        guard audio == nil else { return false }
+                        audio = group
+                        return true
+                    }), !self.stopped.snapshot
+                else {
+                    group.cancel()
+                    return
+                }
+                group.newConnectionHandler = { [weak self, weak main] connection in
+                    guard let self, let main, !self.stopped.snapshot, self.lan.accepts(connection.endpoint)
+                    else {
+                        connection.cancel()
+                        return
+                    }
+                    main.acceptAudio(connection)
+                }
+                group.start(queue: self.queue)
+                return
+            }
+            guard !self.stopped.snapshot else {
                 group.cancel()
                 return
             }
@@ -362,6 +482,7 @@ public final class QUICHost: @unchecked Sendable {
     public func stop() {
         stopped.withLock { $0 = true }
         listener.cancel()
+        companion.snapshot?.cancel()
         admitted.snapshot?.cancel()
         let link = active.withLock { s -> QUICLink? in
             defer { s = nil }

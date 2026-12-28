@@ -78,6 +78,7 @@ public enum ReadinessChecks {
             "Sources/MediaCore/Codec.swift",
             [
                 "init(_config:VideoConfig,hardwareRequired:Bool=true)",
+                "#ifos(iOS)&&!targetEnvironment(simulator)guardhardwareRequiredelse{throwFault.hardware}#endif",
                 "ifhardwareRequired{options[kVTVideoDecoderSpecification_RequireHardwareAcceleratedVideoDecoder]=true}",
             ])
         try expect(

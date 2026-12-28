@@ -11,7 +11,7 @@ import zipfile
 
 ROOT = Path(__file__).resolve().parents[1]
 OUT = ROOT / ".build/handoff"
-NAME = "Nearview-v0.1-source.zip"
+NAME = "Nearview-v0.2-source.zip"
 FOLDERS = {"Apps", "Sources", "Tests", "Scripts", "Nearview.xcodeproj", "Benchmarks"}
 ROOT_FILES = {".gitattributes", ".gitignore", ".swift-format", "LICENSE", "Package.swift"}
 TYPES = {".swift", ".py", ".sh", ".pbxproj", ".xcscheme", ".plist", ".json", ".csv", ".md"}
@@ -86,7 +86,7 @@ def pack(entries, path):
 
 
 def rebuild(archive, entries):
-    with tempfile.TemporaryDirectory(prefix="Nearview Clean Copy ") as tmp:
+    with tempfile.TemporaryDirectory(dir=OUT, prefix="Nearview Clean Copy ") as tmp:
         subprocess.run(["ditto", "-x", "-k", str(archive), tmp], check=True)
         folder = Path(tmp) / "Nearview"
         check(not (folder / ".build").exists(), "Build cache shipped")

@@ -1,17 +1,24 @@
 # Nearview roadmap
 
-Nearview prioritizes readable text, responsive input and predictable control of an attended desktop. The milestones after v0.1 are plans. Each new client needs to preserve the [pairing and input safeguards](SECURITY.md) and report comparable [measurements](BENCHMARKS.md).
+Nearview prioritizes readable text, responsive input and predictable control of an attended desktop. v0.2 is in local development. Later milestones are plans. Each new client needs to preserve the [pairing and input safeguards](SECURITY.md) and report comparable [measurements](BENCHMARKS.md).
 
-## v0.1 · Current
+## v0.1 · Released baseline
 
 An Apple Silicon Mac hosts a window or display for a native Mac or iPhone viewer. The apps use Swift, ScreenCaptureKit, VideoToolbox, Network.framework QUIC with mutual TLS, and Metal. Live Mac-to-iPhone control has been confirmed. A separate [real Wi-Fi benchmark](BENCHMARKS.md#physical-iphone-18-pro-max-over-real-wi-fi) measured 37.30 ms median H.264 software response on an M4 Pro and iPhone 18 Pro Max.
 
-## v0.2 · Daily use and a mobile companion for development and AI work
+## v0.2 · Daily use and mobile development
 
-- Extend pairing to private overlays such as Tailscale for away-from-home use while preserving explicit peer verification and attended approval. v0.1 currently requires a local subnet.
-- Add Opus remote audio and opt-in clipboard synchronization with visible controls for what crosses the connection.
-- Add a mobile Dev/Macro bar for terminal keys, editor shortcuts and common actions when supervising a build or an AI coding session.
-- Preserve crisp static text and reduce idle rendering, radio use and power draw. Investigate the recurring Wi-Fi hitch and measure Metal submission timing against refresh cadence.
+The development branch implements [five negotiated extensions](PROTOCOL.md#negotiation-and-geometry). Both v0.1 interoperability directions have streamed H.264 and HEVC in loopback with the original framed messages.
+
+| Implemented | Still needs physical evidence |
+| --- | --- |
+| Private LAN and overlay routing, short-lived QR enrollment, explicit Reconnect | Camera scan, MagicDNS, tunnel reachability and Wi-Fi ↔ cellular handoff |
+| Native Opus on an independent QUIC connection | System mix permissions, speaker and headphone delay, drop recovery on real radio links |
+| Session-only, dual-consent plain text | Paste permission behavior, private clipboard types and revocation with two devices |
+| iPhone Dev bar, editable local macros and held-key cleanup | One-handed use in both orientations and release on actual lock, Stop and link failure |
+| Text Priority and suppression of unchanged video | Real terminal readability, energy use, cursor wake and the recurring Wi-Fi hitch |
+
+The [loopback trials](BENCHMARKS.md#v02-audio-text-and-idle-video) and [Simulator checks](TESTING.md#simulator) use generated content. Complete the [owner checks](HUMAN_CHECKPOINTS.md#v02-device-pass) before treating these changes as physically qualified. Compare Metal submission timing with refresh cadence on the same device as the v0.1 run.
 
 ## v0.3 · Shared core and Android viewer
 

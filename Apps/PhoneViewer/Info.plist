@@ -8,8 +8,10 @@
 	<array>
 		<string>_nearview._udp</string>
 	</array>
+	<key>NSCameraUsageDescription</key>
+	<string>Scan the one-time Nearview pairing code displayed on your Mac.</string>
 	<key>NSLocalNetworkUsageDescription</key>
-	<string>Find a sharing Mac on Wi-Fi and securely connect to the Mac you paired.</string>
+	<string>Discover Macs on Wi-Fi or connect to your paired Mac over a private network.</string>
 	<key>UIApplicationSceneManifest</key>
 	<dict>
 		<key>UIApplicationSupportsMultipleScenes</key>

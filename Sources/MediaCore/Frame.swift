@@ -15,7 +15,30 @@ public struct RawFrame {
         self.eventID = eventID
     }
 }
+/// A single namespace for fresh captures and one-off retranscodes. A cached
+/// frame can only reserve a new ID if capture has not advanced in the meantime.
+public final class FrameCursor: @unchecked Sendable {
+    private let state = Locked((id: UInt64(0), suppress: false))
+    public init() {}
+    public func suppressUnchanged(_ enabled: Bool) { state.withLock { $0.suppress = enabled } }
+    public func next(changed: Bool) -> UInt64? {
+        state.withLock { s in
+            guard changed || s.id == 0 || !s.suppress else { return nil }
+            s.id += 1
+            return s.id
+        }
+    }
+    public func repeatAfter(_ id: UInt64) -> UInt64? {
+        state.withLock { s in
+            guard id > 0, id == s.id else { return nil }
+            s.id += 1
+            return s.id
+        }
+    }
+}
+
 public protocol FrameSource: AnyObject {
+    var cursor: FrameCursor { get }
     func start(deliver: @escaping (RawFrame) -> Void, failure: @escaping (Error) -> Void) async throws
     func stop() async
 }

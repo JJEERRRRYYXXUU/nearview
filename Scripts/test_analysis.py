@@ -16,6 +16,57 @@ class AnalysisTests(unittest.TestCase):
             p.write_text("".join(json.dumps(x) + "\n" for x in rows))
             return analyze(p, require_media=strict)
 
+    def test_opus_and_idle_counters(self):
+        result = self.read([
+            dict(stage="videoActive", ns=0),
+            dict(stage="videoBytes", ns=500, count=1024),
+            dict(stage="audioCapture", ns=1000, frame=1),
+            dict(stage="audioEncode", ns=501000, frame=1),
+            dict(stage="audioReceive", ns=601000, frame=1),
+            dict(stage="audioDecode", ns=651000, frame=1),
+            dict(stage="audioDrop", ns=700000, count=4),
+            dict(stage="audioDepth", ns=710000, count=20),
+            dict(stage="refined", ns=720000, frame=7),
+            dict(stage="videoIdle", ns=1_000_000_000),
+            dict(stage="videoEnd", ns=3_000_000_000),
+        ])
+        self.assertEqual(result["audio"]["depth_ms"]["max"], 20)
+        self.assertEqual(result["audio"]["drops"], 4)
+        self.assertEqual(result["ms"]["audioCapture-audioEncode"]["median"], 0.5)
+        self.assertEqual(result["ms"]["audioReceive-audioDecode"]["median"], 0.05)
+        self.assertEqual(result["video_activity"]["bits_per_second"], dict(active=8192, idle=0))
+        self.assertEqual(result["video_activity"]["saving_percent"], 100)
+        self.assertEqual(result["video_activity"]["refinements"], 1)
+
+    def test_idle_does_not_hide_adjacent_freezes(self):
+        rows = [
+            dict(stage="videoActive", ns=0),
+            dict(stage="F9", ns=0, frame=1),
+            dict(stage="videoIdle", ns=120_000_000),
+            dict(stage="videoActive", ns=880_000_000),
+            dict(stage="F9", ns=1_100_000_000, frame=2),
+            dict(stage="videoIdle", ns=1_110_000_000),
+            dict(stage="videoActive", ns=2_100_000_000),
+            dict(stage="F9", ns=2_110_000_000, frame=3),
+        ]
+        result = self.read(rows)
+        self.assertEqual(result["video_activity"]["idle_intervals_ms"], [[120, 880], [1110, 2100]])
+        self.assertEqual(result["freeze_gaps_ms"], [120, 220])
+        self.assertEqual(result["freeze_total_ms"], 340)
+        # A separate viewer clock contains no authoritative host transitions.
+        self.assertEqual(self.read([r for r in rows if r["stage"] == "F9"])["freeze_gaps_ms"], [1100, 1010])
+
+    def test_text_and_audio_redaction(self):
+        rows = [dict(stage=stage, ns=10, count=2) for stage in ("textSent", "textReceived")]
+        self.assertEqual(self.read(rows)["clipboard"]["size_buckets"], {"2": 2})
+        for extra in [dict(text="canary"), dict(hash="digest"), dict(count=1234), dict(event=17), dict(frame=42)]:
+            with self.assertRaises(ValueError):
+                self.read([{**rows[0], **extra}])
+        for stage in ["audioCapture", "audioEncode", "audioDecode"]:
+            for key in ["pcm", "opus", "samples", "count", "text"]:
+                with self.assertRaises(ValueError):
+                    self.read([dict(stage=stage, ns=10, frame=1, **{key: 111})])
+
     def test_percentiles(self):
         self.assertEqual(summary(list(range(1, 101))), dict(n=100, median=50, p95=95, p99=99, max=100))
         self.assertIsNone(summary([]))

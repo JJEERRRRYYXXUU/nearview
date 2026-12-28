@@ -1,0 +1,126 @@
+#if os(iOS) && targetEnvironment(simulator)
+import XCTest
+
+final class CompanionControls: XCTestCase {
+    @MainActor func testDevBar() throws {
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        app.launch()
+        let buttons = app.buttons
+        func tap(_ name: String) {
+            let button = buttons.matching(identifier: name).firstMatch
+            XCTAssertTrue(button.waitForExistence(timeout: 8), "Missing \(name)")
+            XCTAssertTrue(button.isHittable, "Unreachable \(name)")
+            button.tap()
+        }
+        let disconnect = buttons["Disconnect"]
+        XCTAssertTrue(disconnect.waitForExistence(timeout: 20))
+        XCTAssertFalse(buttons["Dev bar"].exists)
+        tap("Audio and clipboard")
+        let mute = app.switches["Mute audio"].firstMatch
+        XCTAssertTrue(mute.waitForExistence(timeout: 5))
+        let volume = app.sliders["Volume"]
+        XCTAssertTrue(volume.isHittable)
+        volume.adjust(toNormalizedSliderPosition: 0.4)
+        XCTAssertEqual(volume.normalizedSliderPosition, 0.4, accuracy: 0.08)
+        mute.coordinate(withNormalizedOffset: CGVector(dx: 0.9, dy: 0.5)).tap()
+        XCTAssertEqual(mute.value as? String, "1")
+        let clipboard = app.switches["Sync clipboard text"].firstMatch
+        XCTAssertEqual(clipboard.value as? String, "0")
+        clipboard.coordinate(withNormalizedOffset: CGVector(dx: 0.9, dy: 0.5)).tap()
+        XCTAssertTrue(app.staticTexts["Waiting for the other device"].waitForExistence(timeout: 4))
+        XCTAssertFalse(buttons["Send Clipboard"].exists)
+        XCTAssertTrue(buttons["session-end"].isHittable)
+        tap("Done")
+        tap("Grant mock input")
+        tap("Dev bar")
+        XCTAssertTrue(disconnect.isHittable)
+        for name in ["Esc", "Tab", "Left arrow", "Right arrow", "Cmd", "Opt", "Shift", "Enter", "Fit"] {
+            let key = buttons[name]
+            XCTAssertTrue(key.isHittable, name)
+            XCTAssertGreaterThanOrEqual(key.frame.width, 43.9, name)
+            XCTAssertGreaterThanOrEqual(key.frame.height, 43.9, name)
+        }
+        XCTAssertTrue(buttons["Approve / Enter"].isHittable)
+        XCTAssertLessThanOrEqual(buttons["Cmd+Tab"].frame.maxX, buttons["Approve / Enter"].frame.minX)
+        tap("Ctrl")
+        XCTAssertTrue(buttons["Ctrl"].isSelected)
+        tap("Ctrl+C")
+        XCTAssertTrue(buttons["Ctrl"].isSelected)
+        tap("Ctrl")
+        XCTAssertFalse(buttons["Ctrl"].isSelected)
+        tap("Enter")
+        tap("Manage macros")
+        XCTAssertTrue(buttons["macro-list-end"].firstMatch.waitForExistence(timeout: 4))
+        XCTAssertTrue(buttons["macro-list-end"].firstMatch.isHittable)
+        tap("Add macro")
+        let field = app.textFields["macro-name"]
+        field.tap()
+        field.typeText("Inspect")
+        tap("Snippet")
+        let text = app.descendants(matching: .any).matching(identifier: "macro-snippet").firstMatch
+        XCTAssertTrue(text.waitForExistence(timeout: 5))
+        text.tap()
+        text.typeText("pw")
+        let exitEditor = buttons["macro-editor-end"].firstMatch
+        let keyboard = app.keyboards.firstMatch
+        let hasKeyboard = keyboard.exists
+        func checkEditorExit(landscape: Bool, typing: Bool = false) {
+            // Device rotation can return before UIKit finishes moving the
+            // sheet and keyboard. Require a usable control in the new layout.
+            let deadline = Date(timeIntervalSinceNow: 3)
+            repeat {
+                let frame = app.frame
+                // XCUITest can report the first key row, excluding the
+                // suggestions strip above it. Leave a full row for that strip.
+                let inset: CGFloat = landscape ? 44 : 0
+                if (frame.width > frame.height) == landscape && exitEditor.isHittable
+                    && (!typing || !hasKeyboard || keyboard.exists)
+                    && (!keyboard.exists || exitEditor.frame.maxY <= keyboard.frame.minY + 1)
+                    && (!typing
+                        || (text.isHittable && text.frame.minY >= exitEditor.frame.maxY
+                            && (!keyboard.exists || text.frame.maxY <= keyboard.frame.minY - inset + 1)))
+                {
+                    return
+                }
+                RunLoop.current.run(until: Date(timeIntervalSinceNow: 0.05))
+            } while Date() < deadline
+            XCTFail(
+                "Editor layout: exit \(exitEditor.frame), snippet \(text.frame), keyboard \(keyboard.exists ? keyboard.frame : .zero)"
+            )
+        }
+        checkEditorExit(landscape: false, typing: true)
+        XCUIDevice.shared.orientation = .landscapeLeft
+        checkEditorExit(landscape: true)
+        XCTAssertEqual(text.value as? String, "pw")
+        text.tap()
+        // A tap after rotation can put the caret at either end.
+        // Use a local end-of-line shortcut before appending.
+        text.typeKey(.rightArrow, modifierFlags: .command)
+        text.typeText("d")
+        XCTAssertEqual(text.value as? String, "pwd")
+        XCTAssertEqual(text.label, "Short command or text")
+        checkEditorExit(landscape: true, typing: true)
+        XCUIDevice.shared.orientation = .portrait
+        checkEditorExit(landscape: false)
+        tap("Save")
+        tap("Done")
+        tap("Dev bar")
+        XCTAssertFalse(buttons["Manage macros"].exists)
+        XCUIDevice.shared.orientation = .landscapeLeft
+        tap("Audio and clipboard")
+        XCTAssertTrue(mute.waitForExistence(timeout: 5))
+        XCTAssertEqual(mute.value as? String, "1")
+        XCTAssertTrue(buttons["session-end"].isHittable)
+        tap("Done")
+        tap("Dev bar")
+        tap("Inspect")
+        tap("Up arrow")
+        tap("Cmd")
+        XCTAssertTrue(buttons["Cmd"].isSelected)
+        tap("Disconnect")
+        XCTAssertTrue(app.staticTexts["Verified cleanup"].waitForExistence(timeout: 5))
+        XCUIDevice.shared.orientation = .portrait
+    }
+}
+#endif

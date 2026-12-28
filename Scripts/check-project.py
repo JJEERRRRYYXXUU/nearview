@@ -76,6 +76,7 @@ for tid in project["targets"]:
         check(
             s["SDKROOT"] == ("iphoneos" if ios else "macosx") and s["GENERATE_INFOPLIST_FILE"] == "YES", name
         )
+        check(s.get("MARKETING_VERSION") == "0.2", "Unexpected version " + name)
         if host or ios:
             plist = root / "Info.plist"
             check(
@@ -117,6 +118,8 @@ for tid in project["targets"]:
             )
             check(
                 info["CADisableMinimumFrameDurationOnPhone"] is True
+                and info.get("NSCameraUsageDescription", "").strip()
+                and "NSMicrophoneUsageDescription" not in info
                 and info["UILaunchScreen"] == {}
                 and info["UIApplicationSceneManifest"]["UIApplicationSupportsMultipleScenes"] is False
                 and "UIBackgroundModes" not in info

@@ -6,10 +6,13 @@ import TransportCore
 public final class Receiver: @unchecked Sendable {
     private struct State {
         var closed = false, started = false, view: Geometry?, last = Mono.ns, probe: UInt64 = 0
+        var negotiated: Capabilities = []
         var rtt: ClockSample?, hw: Bool?, spec: VideoSpec?
     }
     public let session = nonce(), mailbox = FrameMailbox()
     public let trace: Trace
+    public let clipboard: ClipboardChannel
+    public let audio: AudioPlayback?
     private let link: QUICLink, capabilities: Capabilities
     private let frameEvent: ((RawFrame) throws -> UInt64?)?
     private let state = Locked(State())
@@ -23,6 +26,7 @@ public final class Receiver: @unchecked Sendable {
     public var onClock: ((ClockSample, UInt64) -> Void)?
     public var clock: ClockSample? { state.snapshot.rtt }
     public var hardware: Bool? { state.snapshot.hw }
+    public var negotiated: Capabilities { state.snapshot.negotiated }
     public var videoSpec: VideoSpec? { state.snapshot.spec }
     public var active: Bool {
         let s = state.snapshot
@@ -30,12 +34,17 @@ public final class Receiver: @unchecked Sendable {
     }
     public init(
         host: String, port: UInt16 = QUICLink.port, identity: DeviceIdentity, peer: Fingerprint, trace: Trace,
-        offersInput: Bool = false, frameEvent: ((RawFrame) throws -> UInt64?)? = nil
+        offersInput: Bool = false, features: Capabilities = .extensionsV2, deviceAudio: Bool = true,
+        revisions: [WireRevision] = WireRevision.allCases, frameEvent: ((RawFrame) throws -> UInt64?)? = nil
     ) throws {
+        clipboard = ClipboardChannel(trace: trace)
         self.frameEvent = frameEvent
         let base: Capabilities = offersInput ? .phone : .viewer
-        self.capabilities = trace.metrics == nil ? base : base.union(.metrics)
-        link = try QUICLink.client(host: host, port: port, identity: identity, peer: peer)
+        audio = features.contains(.audioOpusV1) ? try? AudioPlayback(trace: trace, useDevice: deviceAudio) : nil
+        var offers = base.union(trace.metrics == nil ? [] : .metrics).union(features.intersection(.extensionsV2))
+        if audio == nil { offers.remove(.audioOpusV1) }
+        self.capabilities = offers
+        link = try QUICLink.client(host: host, port: port, identity: identity, peer: peer, revisions: revisions)
         self.trace = trace
         // Allocate only after all throwing setup so an error cannot release an inactive timer.
         timer = DispatchSource.makeTimerSource(
@@ -55,7 +64,7 @@ public final class Receiver: @unchecked Sendable {
         else { return }
         link.onReady = { [weak self] in
             guard let self else { return }
-            self.send(.hello, id: 1, body: self.capabilities.wire)
+            self.send(.hello, id: 1, body: self.link.revision.offer(self.capabilities).wire)
         }
         link.onPacket = { [weak self] packet in try self?.receive(packet) }
         link.onClose = { [weak self] why in self?.stop(why) }
@@ -71,23 +80,27 @@ public final class Receiver: @unchecked Sendable {
         }
         guard s.view != nil else { return }
         state.withLock { $0.probe = now }
-        if let metrics = trace.metrics {
+        if s.negotiated.contains(.metrics), let metrics = trace.metrics {
             send(.metricsProbe, id: now, body: words(now) + metrics.localViewer.wire)
         } else {
             send(.probe, id: now, body: words(now))
         }
+        if s.negotiated.exchangesStatistics { send(.featureStats, id: now, body: trace.features.local().wire) }
     }
     private func receive(_ p: Packet) throws {
         let now = Mono.ns
         guard p.session == session, !state.snapshot.closed else { throw Fault.stale }
         state.withLock { $0.last = now }
-        if p.kind == .view {
-            let view = try Geometry(wire: p.body)
+        if p.kind == .view || p.kind == .accepted {
+            let (view, selected) = try link.revision.parse(p, offered: capabilities)
             try state.withLock { s in
                 guard s.view == nil, !s.closed else { throw Fault.state }
                 s.view = view
+                s.negotiated = selected
             }
             trace.metrics?.begin(at: now)
+            clipboard.bind(session: session, negotiated: selected) { [weak link] in link?.send($0) ?? false }
+            if selected.contains(.audioOpusV1) { audio?.start(link, session: session) }
             onView?(view)
             return
         }
@@ -107,7 +120,7 @@ public final class Receiver: @unchecked Sendable {
             onView?(next)
         case .config:
             let config = try VideoConfig(wire: p.body)
-            guard Capabilities.viewer.supports(config.spec), config.spec.width == view.width,
+            guard negotiated.supports(config.spec), config.spec.width == view.width,
                 config.spec.height == view.height
             else { throw Fault.format }
             // CoreSimulator may expose only a software VideoToolbox decoder.
@@ -125,7 +138,7 @@ public final class Receiver: @unchecked Sendable {
             trace.metrics?.configure(config.spec)
             continuity.invalidate()
         case .picture, .timedPicture:
-            guard let decoder, (p.kind == .timedPicture) == capabilities.contains(.metrics) else { throw Fault.format }
+            guard let decoder, (p.kind == .timedPicture) == negotiated.contains(.metrics) else { throw Fault.format }
             trace.mark(.f7, p.id, at: now)
             let (seq, unit, stamp) = try AccessUnit.unpackVideo(p, hevc: decoder.config.spec.preset.hevc)
             if let stamp, let clock {
@@ -167,7 +180,7 @@ public final class Receiver: @unchecked Sendable {
             let thermal = UInt8(clamping: ProcessInfo.processInfo.thermalState.rawValue)
             send(.ack, id: p.id, body: Data([min(3, thermal)]))
         case .echo, .metricsEcho:
-            guard (p.kind == .metricsEcho) == capabilities.contains(.metrics) else { throw Fault.unsupported }
+            guard (p.kind == .metricsEcho) == negotiated.contains(.metrics) else { throw Fault.unsupported }
             var r = Reader(p.body)
             let t1 = try r.read(UInt64.self)
             let t2 = try r.read(UInt64.self)
@@ -186,9 +199,16 @@ public final class Receiver: @unchecked Sendable {
             if let host { trace.metrics?.receive(host, at: t3, clock: sample, now: now) }
             trace.mark(.probe, count: Int(sample.rttNS / 1000), at: now)
             onClock?(sample, now)
+        case .textConsent, .textPayload:
+            try clipboard.receive(p)
+        case .featureStats:
+            guard negotiated.exchangesStatistics else { throw Fault.unsupported }
+            let stats = try FeatureStatistics(wire: p.body)
+            trace.features.receive(stats)
+            if stats.audioUnavailable && negotiated.contains(.audioOpusV1) { audio?.close() }
         case .close: stop()
         case .grant, .revoke, .challenge:
-            guard let onControl else { throw Fault.unauthorized }
+            guard negotiated.contains(.interaction), let onControl else { throw Fault.unauthorized }
             try onControl(p)
         default: throw Fault.unauthorized
         }
@@ -222,8 +242,10 @@ public final class Receiver: @unchecked Sendable {
         guard first else { return }
         trace.metrics?.issue(.fault(why))
         timer.cancel()
+        clipboard.close()
+        audio?.close()
         mailbox.close()
-        if capabilities.contains(.interaction), let final = try? Packet(.release, session: session, id: nonce()) {
+        if negotiated.contains(.interaction), let final = try? Packet(.release, session: session, id: nonce()) {
             link.releaseAndClose(final)
         } else {
             link.close(why)

@@ -21,7 +21,7 @@ public enum Discovery {
     }
     public static func service(on lan: LAN, port: UInt16, enabled: Bool) throws -> NWListener.Service? {
         guard enabled else { return nil }
-        guard !lan.loopback, port == QUICLink.port else { throw Fault.unauthorized }
+        guard !lan.loopback, !lan.overlay, port == QUICLink.port else { throw Fault.unauthorized }
         return try NWListener.Service(
             name: "Nearview-" + String(UUID().uuidString.prefix(8)),
             type: type, domain: domain, txtRecord: record(address: lan.address))

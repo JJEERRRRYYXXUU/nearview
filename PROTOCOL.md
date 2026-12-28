@@ -1,10 +1,35 @@
-# Nearview wire protocol v1
+# Nearview wire protocol v2 and v1 compatibility
 
-One attended viewer opens a mutually authenticated QUIC connection to a selected local IPv4 address on UDP port 49514. Test listeners may ask the OS for an ephemeral loopback port. Both endpoints require TLS 1.3, the locally enrolled certificate pin and ALPN `nearview/1`. A single viewer-initiated bidirectional reliable stream carries the messages below. There is no plaintext, fallback transport, 0-RTT application data, in-band enrollment or control request. See [security](SECURITY.md) for the trust ceremony and limitations.
+One attended viewer connects to the host’s selected private address, normally UDP 49514. An isolated Mac preview can bind loopback. Session peers require TLS 1.3, a certificate in each direction, the locally enrolled leaf pin and a negotiated ALPN. Disable tickets, resumption and 0-RTT application data. The viewer opens bidirectional reliable QUIC stream 0 for control and video. Negotiated audio uses a second connection described below. There is no plaintext fallback, automatic reconnection or network request for input authority. See [security](SECURITY.md) for the trust ceremony.
+
+## Private endpoints and invitations
+
+An endpoint is a port in 1–65,535 and a numeric address. Accept canonical RFC 1918 IPv4, shared space `100.64.0.0/10`, or unscoped ULA IPv6 `fc00::/7`. Resolve explicit ASCII names ending in `.ts.net`, `.local`, `.lan`, `.internal`, `.home.arpa` or `.private` before dialing. Require DNS labels of 1–63 letters, digits or interior hyphens and at most 253 octets for the name. Ignore public, mapped, self and loopback answers. The iPhone has no production loopback mode. Bind the selected local address, validate both actual endpoints on readiness and revalidate the path after changes. Use the first candidate with an eligible route. Direct private subnets take precedence over point-to-point VPNs, which can have host masks. A failed path ends the session. Reconnect starts a fresh handshake.
+
+### Enrollment v1
+
+The QR payload and the compact string are identical. Use ASCII `nearview://pair/` followed by canonical unpadded base64url, at most 2,800 octets including the prefix. Integers are big-endian. The binary fields in order are
+
+| Field | Encoding |
+|---|---|
+| Version | u8 = 1 |
+| Expiry | u64 Unix seconds, strictly in the future and at most 120 seconds away |
+| Port | u16, nonzero |
+| Host pin | first 16 octets of SHA-256 over the DER leaf certificate |
+| Token | 24 random octets, reject all zero |
+| Candidate count | u8, 1–8 |
+| Candidates | repeated u8 byte length followed by that many ASCII address or name bytes |
+
+Reject duplicates after numeric normalization or DNS case folding, invalid candidates, trailing bytes, malformed encoding and expired offers. The current host issues one address per selected listener. No application-wide URL handler is required. A code is a temporary secret and must never appear in diagnostics.
+
+1. While sharing is stopped, the host opens a temporary listener with ALPN `nearview/pair/1`. Only enrollment bytes are valid on this connection. The viewer verifies the displayed host fingerprint and pins the host leaf before sending a proof. The host requires a valid TLS client certificate and initially treats that leaf as an untrusted candidate.
+2. On the viewer-initiated reliable stream, the viewer sends exactly 32 bytes of HMAC-SHA-256 with the invitation token as key. The message is the 16-byte host pin, 16-byte **actual viewer leaf pin** and u64 expiry concatenated in that order. The host compares the proof, rejects its own pin and consumes the offer once before presenting the candidate for local comparison.
+3. Only local approval after comparing the viewer fingerprint permits a non-replacing pin save. The host sends byte `01` after saving. The viewer replies `02` and waits for closure before completing enrollment. Denial, expiry, cancellation or a bad proof closes enrollment. If interrupted after approval, check both saved pins and re-pair if necessary.
+4. A new, separate attended session still requires Start Sharing and Connect. A failed session pin never triggers enrollment. Manual comparison and entry of both fingerprints remain available.
 
 ## Optional address discovery
 
-The owner may advertise `_nearview._udp` in `local.` while a private LAN listener is running. The instance name has a fresh random suffix. The TXT record contains exactly `v=1` and `ip=<private IPv4>`. A phone can show up to eight deduplicated, locally routable candidates on demand. Selection only populates the address field. Connect always uses port 49514 and the pre-enrolled peer fingerprint. No discovery field changes the wire version, authenticated identity or permissions.
+The owner may advertise `_nearview._udp` in `local.` only on an eligible RFC 1918 LAN listener. The instance name has a fresh random suffix. The TXT record contains exactly `v=1` and `ip=<private IPv4>`. A phone can show up to eight deduplicated, locally routable candidates on demand. Selection only populates the address field. Discovery uses port 49514 and the pre-enrolled peer fingerprint. No discovery field changes the wire version, authenticated identity or permissions.
 
 ## Stream framing
 
@@ -14,7 +39,7 @@ All integers are big-endian. **uN** means an unsigned N-bit integer, **iN** mean
 |---:|---:|---|---|
 | 0 | 4 | magic | 0x4E565731, ASCII NVW1 |
 | 4 | 1 | version | 1 |
-| 5 | 1 | kind | 1 through 20, as below |
+| 5 | 1 | kind | Defined below |
 | 6 | 2 | reserved | Zero |
 | 8 | 8 | sessionGeneration | Fresh random value chosen by the viewer for this connection |
 | 16 | 8 | id | Message-specific correlation ID |
@@ -55,24 +80,69 @@ V means viewer, H means host. The payload column lists fields in wire order. The
 | 18 | metricsProbe | V → H | T1 | T1 u64, viewer counters (18 bytes) |
 | 19 | metricsEcho | H → V | T1 | T1 u64, T2 u64, T3 u64, host counters (18 bytes) |
 | 20 | timedPicture | H → V | frameID | source time u64, ordinary picture payload |
+| 21 | accepted | H → V | 1 | geometry, selected capabilities u16 (v2) |
+| 22 | audioJoin | V → H | 1 | empty, audio connection only |
+| 23 | opus | H → V | audio sequence | host timestamp u64, one 1–1,275 byte Opus packet, audio connection only |
+| 24 | featureStats | either | probe ID | 36-byte feature counters v1 |
+| 25 | textConsent | either | text message sequence | local consent epoch u64 |
+| 26 | textPayload | either | text message sequence | sender epoch u64, recipient epoch u64, 1–262,144 bytes UTF-8 |
 
 A graceful close message is optional. End of stream, cancellation, path failure or a watchdog expiry also ends the session. A best-effort final release gets up to 80 ms before local cancellation. It is never the only means of releasing input.
 
 ## Negotiation and geometry
 
-The first viewer message is exactly one hello. Capability bits are H.264 (0x01), HEVC (0x02), full-range video (0x04), SDR BT.709 (0x08), support for input (0x10) and live counters (0x20). H.264 and BT.709 are required. Unknown bits are rejected. The host verifies support for its selected encoding. The Mac advertises 0x2F by default or 0x3F when the viewer opts into clicks on a private LAN. The phone advertises 0x1F. Windows and loopback cannot receive a production host grant. A capability advertises a feature. It cannot confer authority.
+The first viewer message is exactly one hello. The low bits are H.264 (0x01), HEVC (0x02), full-range video (0x04), SDR BT.709 (0x08), input support (0x10) and live counters (0x20). H.264 and BT.709 are required. The host verifies support for its selected encoding. A type 2 response is legal only on v1. Types 21–26 require v2 and their corresponding negotiation. A capability grants no authority. Production windows and loopback remain view only.
 
-The host replies with **view** and a 12-byte geometry consisting of generation u64, width u16 and height u16 in unrotated coded pixels. Width is even from 64 to 1920 and height even from 64 to 1080. Generations are fresh, nonzero and distinct on change. A replacement invalidates pending pixels, decoder configuration and control. It requires a new configuration, IDR and local approval. The current Mac host stops on a display change and requires explicit reselection.
+Both peers prefer TLS ALPN `nearview/2` and also offer `nearview/1`. The negotiated ALPN selects the grammar before hello. The NVW1 framing byte remains 1. Never retry a failed pin or TLS check with a different policy. For v1, emit only the low six bits because original readers reject extensions, and reply with the original 12-byte **view**. Both sides disable all five extensions. For v2, mask unknown bits on receipt, intersect known support, and reply with **accepted** instead of view. Reject selected known bits outside the offer, mismatched reply kinds or missing required codecs. In the remainder, “view” includes the v2 accepted geometry.
+
+| Flag | Bit mask | Meaning |
+|---|---:|---|
+| `overlay_direct_connect` | 0x0040 | Private overlay endpoint support |
+| `audio_opus_v1` | 0x0080 | Independent Opus stream |
+| `clipboard_text_v1` | 0x0100 | Session-scoped text consent and transfer |
+| `static_text_refine_v1` | 0x0200 | Settled text refresh |
+| `idle_power_save_v1` | 0x0400 | Static video suppression |
+
+A fully capable offer ends in `07 ff`. A legacy viewer without input or counters still sends `00 0f`. The same numeric u16 representation is used in both directions.
+
+The host response begins with a 12-byte geometry consisting of generation u64, width u16 and height u16 in unrotated coded pixels. Width is even from 64 to 1920 and height even from 64 to 1080. Generations are fresh, nonzero and distinct on change. A replacement invalidates pending pixels, decoder configuration and control. It requires a new configuration, IDR and local approval. The current Mac host stops on a display change and requires explicit reselection.
 
 Repeated hello/view messages and messages for another session are errors. No media or input is valid before view. The viewer can be view-only for the whole connection. Control authorization cannot survive a new session.
 
 ## Live counters
 
-A viewer setting 0x20 uses kinds 18, 19 and 20 in place of 6, 7 and 4 respectively. Different variants within a connection are rejected. Use the same build on both Macs. A host predating 0x20 rejects that hello. The current host still accepts the original phone and viewer capabilities and uses their original media and probes. The extra fields do not grant control or carry report text.
+A viewer negotiating 0x20 uses kinds 18, 19 and 20 in place of 6, 7 and 4 respectively. Different variants within a connection are rejected. A v1 host cannot signal a counters downgrade. Use the negotiated v1 offer without later guessing the variant. The current host still accepts the original phone and viewer capabilities and uses their original media and probes. The extra fields do not grant control or carry report text.
 
 - Each clock message keeps the original prefix and matching header ID. At the existing 500 ms cadence, the two counter blocks add 72 bytes per second in total. The viewer block is decoded, unique Metal presentations, viewer drops and previous measured RTT in microseconds (four u32), then decoder hardware and display mode (two u8). RTT ranges from 0 to 30,000,000, with 0xFFFFFFFF for unavailable. Presentations cannot exceed decoded frames and must be zero outside Metal.
 - The host block is distinct captures, encoded frames, host drops and held-input cleanup attempts (four u32), then encoder hardware and capture kind (two u8). Encoded cannot exceed captured. Hardware flags are 0 unknown, 1 software and 2 hardware. Display is 0 unknown, 1 Metal Off, 2 Metal On or 3 AVFoundation. Capture is 0 unknown, 1 window, 2 display, 3 BGRA window or 4 BGRA display. All other tags and trailing bytes are invalid.
-- Kind 20 adds eight bytes per picture, making a body of 22 to 4,194,321 bytes. Its nonzero host monotonic time in nanoseconds is the display timestamp or, when missing, capture receipt time. The receiver only uses it for [estimated software latency](ARCHITECTURE.md#owner-measurements). Media ordering, refresh, control and liveness use the original local rules. Peer counters are informational and may be stale or inaccurate.
+- Kind 20 adds eight bytes per picture, making a body of 22 to 4,194,321 bytes. Its nonzero host monotonic time in nanoseconds is the display timestamp or, when missing, capture receipt time. A stationary re-encode uses its new submission time. The receiver only uses it for [estimated software latency](ARCHITECTURE.md#owner-measurements). Media ordering, refresh, control and liveness use the original local rules. Peer counters are informational and may be stale or inaccurate.
+
+### Feature counters v1
+
+If at least one of audio, refinement or idle is negotiated, each peer also sends kind 24 on the primary connection alongside its probe or echo. The identifier repeats T1. Every field below occurs exactly once in this order.
+
+| Field | Encoding |
+|---|---|
+| Version | u8 = 1 |
+| Captured, encoded, decoded, drop observations | four u32 audio block counts, encoded ≤ captured |
+| Buffer depth | u8 milliseconds, 0–60 |
+| Audio unavailable, currently idle | two bools |
+| Refinements, idle entries | two u32 counts, at least one entry when idle |
+| Average active, average idle | two u32 in decimal kb/s, 0xFFFFFFFF means unavailable |
+
+Use capture, encode and video state from the host, decode and depth from the viewer, and combine local and remote drop observations. A sender discard and a corresponding sequence gap may both be observed. Each endpoint samples independently. The latest remote reading can lag a local count by a probe period or more. Never infer loss by subtracting these two snapshots. Rates use coded video octets and cumulative time in each state. Text counters stay local. These numbers cannot extend an input lease or authorize an action.
+
+## Audio v1
+
+With `audio_opus_v1` selected, the viewer may open **one additional QUIC connection** to the same listener with the same pinned identities, network checks and ALPN `nearview/2`. Its stream 0 has independent flow control, buffering and scheduling. The first and only viewer message is audioJoin carrying the primary session generation in its header. Only that generation and kinds 22–23 are valid here. The primary stream rejects audio kinds. While the session expects live audio, the viewer requests a transport PING every two seconds of silence to stay below the six-second idle timeout. Close the child with the primary. A child failure disables audio without terminating video.
+
+Encode 480 stereo frames at 48,000 Hz per raw Opus packet (10 ms). Use no container or length field beyond the header. Sequence starts at 1 and increases per capture block. Both sequence and nonzero monotonic source timestamp in nanoseconds must increase. Gaps are allowed. The reference receiver resets decoder history on a gap, estimates excess delay relative to its best observed transit time and discards stale bursts. It primes at 20 ms and clamps queued PCM to 60 ms by dropping old blocks. Mute silences and clears the buffer. Its local volume never changes the host mix.
+
+## Clipboard text v1
+
+Only `clipboard_text_v1` permits kinds 25 and 26. Start each session with both epochs zero. Send a fresh nonzero random local epoch on opt-in and zero on revocation. Each sender uses a single increasing sequence for both kinds. Reject repeated or reordered sequence IDs. Require both epochs to be active and match at delivery. Ignore a transfer crossing revocation or a new consent interval. Session close clears all epochs, hashes and pending work.
+
+The remaining payload is exactly one plain UTF-8 string, with no terminator, file, rich representation, content hash or other metadata. The sender checks type exclusions before reading, debounces change counts and remembers a local digest to suppress echoes. Clipboard data never injects keystrokes. Macro shortcuts use ordinary granted input transitions or a single text commit. No macro definition is exchanged.
 
 ## Video
 
@@ -91,7 +161,13 @@ Each picture starts with the 9-byte sequence and sync prefix. It carries 5 to 4,
 
 Coded sequence begins at one and advances for every encoded unit, including an encoded unit lost in a test. A new configuration invalidates prediction. Until an IDR arrives, a gap or decode failure suppresses dependent pictures and schedules a refresh. Both [receiver and sender](Sources/TransportCore/Delivery.swift) limit refresh work to once per 250 ms. An ack retires a matching outstanding frame after a decode attempt or deliberate dependency skip. An ack says nothing about display time. At most three frames await acknowledgements. New raw frames can be skipped while the window is full. The host ends a session if an ack is over two seconds late.
 
-Live delivery is ordered and reliable. The deadline experiment expires aged units **before** QUIC submission. It cannot remove an already submitted stream range. Version 1 has no QUIC DATAGRAM mapping.
+Live delivery is ordered and reliable. The deadline experiment expires aged units **before** QUIC submission. It cannot remove an already submitted stream range. Neither revision uses QUIC DATAGRAM.
+
+### Settled video
+
+With `static_text_refine_v1` selected and Text Priority enabled, the host waits 300 ms after the last activity and for outstanding acknowledgements to drain, then encodes the latest stationary image once at an elevated target. It may use the previous reference picture. Assign a fresh frame ID and coded sequence and use ordinary picture, sync and ack rules. Refinement has no new capture event. Balanced skips the extra picture. When only refinement is negotiated, unchanged callbacks still leave the dwell running. They do not cause an idle-state announcement.
+
+With `idle_power_save_v1`, suppress unchanged video after the first capture. Once settled and acknowledged, enter idle. Continue probes, input lease checks and optional audio. The next changed frame immediately resumes normal processing. Accepted input wakes the state without manufacturing a duplicate picture. A refresh request can force a rate-limited recovery IDR from cached pixels even while stationary. The v1 encoded counter counts only fresh captures.
 
 ## Input and liveness
 
@@ -114,9 +190,9 @@ The Mac viewer expresses a primary click as an absolute position followed by dow
 
 ## Clocks and telemetry
 
-Clock values use monotonic nanoseconds in the sender’s epoch. A probe records viewer send T1, host receipt T2, host reply T3 and viewer receipt T4. Following the [four-timestamp method](https://www.rfc-editor.org/rfc/rfc5905#section-8), compute RTT = (T4 − T1) − (T3 − T2) and host-minus-viewer offset = ((T2 − T1) + (T3 − T4)) / 2. Reject reversed local intervals, negative RTT or a viewer interval over 30 seconds. Match the latest outstanding probe. Link asymmetry biases offset. The viewer sends a probe about every half second while connected. Silence ends a host session after about four seconds and a viewer session after about six seconds, independently of the shorter input lease.
+Clock values use monotonic nanoseconds in the sender’s epoch. A probe records viewer send T1, host receipt T2, host reply T3 and viewer receipt T4. Following the four-timestamp method in RFC 5905 §8, compute RTT = (T4 − T1) − (T3 − T2) and host-minus-viewer offset = ((T2 − T1) + (T3 − T4)) / 2. Reject reversed local intervals, negative RTT or a viewer interval over 30 seconds. Match the latest outstanding probe. Link asymmetry biases offset. The viewer sends a probe about every half second while connected. Silence ends a host session after about four seconds and a viewer session after about six seconds, independently of the shorter input lease.
 
-The local trace uses a separate relative origin for each writer. Its only fields are stage, ns and optional numeric frame, event and count. There is no on-wire trace upload. [The analyzer](Scripts/analyze.py) matches event IDs in generated pixels on one clock and reports unmatched events explicitly. Do not subtract relative times in independent host and phone files. The protocol carries no window titles, screenshots for diagnostics, file contents or clipboard messages.
+The local trace uses a separate relative origin for each writer. Its only fields are stage, ns and optional numeric frame, event and count. There is no on-wire trace upload. [The analyzer](Scripts/analyze.py) matches event IDs in generated pixels on one clock and reports unmatched events explicitly. Do not subtract relative times in independent host and phone files. Diagnostics contain no window titles, addresses, pins, invitation data, audio samples, clipboard text, macro names, key values or content hashes.
 
 ### Local stage dictionary
 
@@ -153,3 +229,8 @@ The following local diagnostics add no network fields. A GPU timestamp is indepe
 | `visible`, `hidden` | Metal worker eligibility transitions. |
 | `displayInterval` | Elapsed microseconds between successive active physical iPhone display-link timestamps. The refresh hint never delays a Metal commit. F11 remains the drawable timestamp. |
 | `displayFallback` | A paced Metal frame remained pending without a display-link pulse for 36 ms. |
+| `audioCapture`, `audioEncode`, `audioReceive`, `audioDecode` | Audio sequence in the numeric frame slot. Join stages only within their own media type. |
+| `audioDepth`, `audioDrop`, `audioUnavailable` | Milliseconds after enqueue, number of observed drops, or unavailability with no payload. |
+| `videoActive`, `videoIdle`, `videoEnd` | Start or resume active time, enter idle, stop accounting. |
+| `videoBytes`, `refined` | Coded octet count for one access unit, or frame ID for one stationary refinement. |
+| `textSent`, `textReceived` | One transfer. Count is a bucket code from 1 to 4 for ≤256, ≤4,096, ≤65,536 or ≤262,144 UTF-8 bytes. |
