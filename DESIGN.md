@@ -100,3 +100,11 @@ The [standard runs](BENCHMARKS.md#ios-273-simulator-checks) retain their origina
 | Normal, largest standard and maximum accessibility text, run in isolation | 8,959 / 8,959 | 0 | 91.23 ms |
 
 Three additional markers were unmatched at teardown without a corresponding drop count. These runs cannot isolate the cause. On the isolated normal-size repeat the H.264 startup gap measured 77.50 ms, compared with 257.03 ms in the original run. Check startup and sustained playback separately on a physical phone.
+
+### WAN status and safety controls
+
+Use the existing one-second sampling cadence and monospaced digits. In the Mac HUD the path group follows source and presentation timings. Keep the link and target on one line, then show minimum and smoothed RTT, queue inflation, jitter and freshness drops. Pair the yellow warning triangle with **High RTT / Possible Relay**. Its threshold is an observation, so the report explicitly leaves the route unconfirmed. Below 330 pt of video height, collapse the audio and activity rows so VSync and View-Only remain visible above the pinned footer.
+
+On iPhone the status line uses the full decoder, link, RTT and power text when it fits. A shorter line keeps the link and RTT between the 44 pt controls. A contrast-aware amber warning symbol carries a spoken label. The existing Session activity section spells out the warning and measurements. Keep access mode and Disconnect outside the scrolling area. The Mac host keeps Automatic as the first encoder choice and labels the preset rate as a ceiling. No transitions or animated graphs accompany a sample or a class change.
+
+The compact 480 × 320 Mac preview exposed a clipped access row. The shortened layout passed a second native inspection with synthetic elevated RTT and the original keyboard shortcuts. Local host previews retained the pinned footer, floating Stop and Escape cleanup. The iPhone 17e Simulator exercised the new readings in the settings sheet and the mock Dev bar in both orientations. These checks use generated screens and simulated interaction.

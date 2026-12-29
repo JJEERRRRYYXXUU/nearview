@@ -26,6 +26,7 @@ private struct ViewerMenuItems: View {
 struct TelemetryHUD: View {
     @ObservedObject var model: MacModel
     let trace: Trace
+    let compact: Bool
     private func value(_ number: Double?, unit: String) -> String {
         guard let number else { return "—" }
         return String(format: "%.1f", number) + " " + unit
@@ -41,6 +42,7 @@ struct TelemetryHUD: View {
             let report = trace.metrics?.snapshot(for: .viewer)
             let hardware = report?.viewer?.hardware.map { $0 ? "HW decode" : "SW decode" } ?? "Decode —"
             let mode = report?.viewer?.display ?? .unknown
+            let path = report?.path
             let rtt = report?.viewer?.rttUS.map { Double($0) / 1000 }
             let latency = report?.latency(.source)?.median
             VStack(alignment: .leading, spacing: 4) {
@@ -50,13 +52,35 @@ struct TelemetryHUD: View {
                         readout("Metal", value(report?.metalFPS, unit: "fps"))
                     }
                     GridRow {
-                        readout("RTT", value(rtt, unit: "ms"))
+                        readout("RTT", path?.rttReading ?? value(rtt, unit: "ms"))
                         readout("Latency p50", value(latency, unit: "ms"))
                             .accessibilityLabel(
                                 "Estimated median software latency \(value(latency, unit: "milliseconds"))")
                     }
                 }
-                if let f = report?.features {
+                if let path {
+                    Divider().overlay(.white.opacity(0.25)).padding(.vertical, 2)
+                    HStack(spacing: 12) {
+                        Text(path.linkReading).fontWeight(.semibold)
+                        readout("Target", path.targetReading)
+                    }
+                    if path.highRTT {
+                        Label(PathStatistics.relayHint, systemImage: "exclamationmark.triangle")
+                            .fontWeight(.semibold).foregroundStyle(.yellow)
+                    }
+                    Text(path.baselineReading)
+                    Text(path.delayReading)
+                    Text(path.dropReading)
+                }
+                if let f = report?.features, compact {
+                    if f.hasAudio {
+                        Text("Opus · \(f.depthMS) ms buffer · \(f.audioDrops) drops")
+                    }
+                    if let rate = f.activeKbps {
+                        let rateText = f.idle ? "Idle" : "Active · \(rate) kb/s"
+                        Text("\(rateText) · \(f.refinements) refined")
+                    }
+                } else if let f = report?.features {
                     if f.hasAudio {
                         Text(f.audioHostReading)
                         Text(f.audioViewerReading)
@@ -67,7 +91,7 @@ struct TelemetryHUD: View {
                         Text("Active / idle \(rate) / \(f.idleKbps.map(String.init) ?? "—") kb/s")
                     }
                 }
-                Divider().overlay(.white.opacity(0.25)).padding(.vertical, 2)
+                if !compact { Divider().overlay(.white.opacity(0.25)).padding(.vertical, 2) }
                 Text("\(report?.spec?.codecLabel ?? "—") · \(hardware) · \(report?.spec?.streamSize ?? "—")")
                 HStack(spacing: 8) {
                     Text("VSync \(mode.label)")

@@ -1,6 +1,6 @@
 # Nearview wire protocol v2 and v1 compatibility
 
-One attended viewer connects to the host’s selected private address, normally UDP 49514. An isolated Mac preview can bind loopback. Session peers require TLS 1.3, a certificate in each direction, the locally enrolled leaf pin and a negotiated ALPN. Disable tickets, resumption and 0-RTT application data. The viewer opens bidirectional reliable QUIC stream 0 for control and video. Negotiated audio uses a second connection described below. There is no plaintext fallback, automatic reconnection or network request for input authority. See [security](SECURITY.md) for the trust ceremony.
+One attended viewer connects to the host’s selected private address, normally UDP 49514. An isolated Mac preview can bind loopback. Session peers require TLS 1.3, a certificate in each direction, the locally enrolled leaf pin and a negotiated ALPN. Disable tickets, resumption and 0-RTT application data. The viewer opens reliable bidirectional QUIC stream 0 for primary session traffic. Optional feedback and audio each use stream 0 on an independent authenticated connection. There is no plaintext fallback, automatic reconnection or network request for input authority. See [security](SECURITY.md) for the trust ceremony.
 
 ## Private endpoints and invitations
 
@@ -86,14 +86,16 @@ V means viewer, H means host. The payload column lists fields in wire order. The
 | 24 | featureStats | either | probe ID | 36-byte feature counters v1 |
 | 25 | textConsent | either | text message sequence | local consent epoch u64 |
 | 26 | textPayload | either | text message sequence | sender epoch u64, recipient epoch u64, 1–262,144 bytes UTF-8 |
+| 27 | pathStats | either | probe ID | 24 bytes, path statistics v1 |
+| 28 | feedbackJoin | both, viewer first | 1 | Empty, on the feedback connection only |
 
 A graceful close message is optional. End of stream, cancellation, path failure or a watchdog expiry also ends the session. A best-effort final release gets up to 80 ms before local cancellation. It is never the only means of releasing input.
 
 ## Negotiation and geometry
 
-The first viewer message is exactly one hello. The low bits are H.264 (0x01), HEVC (0x02), full-range video (0x04), SDR BT.709 (0x08), input support (0x10) and live counters (0x20). H.264 and BT.709 are required. The host verifies support for its selected encoding. A type 2 response is legal only on v1. Types 21–26 require v2 and their corresponding negotiation. A capability grants no authority. Production windows and loopback remain view only.
+The first viewer message is exactly one hello. The low bits are H.264 (0x01), HEVC (0x02), full-range video (0x04), SDR BT.709 (0x08), input support (0x10) and live counters (0x20). H.264 and BT.709 are required. The host verifies support for its selected encoding. A type 2 response is legal only on v1. Types 21–28 require v2 and their corresponding negotiation. A capability grants no authority. Production windows and loopback remain view only.
 
-Both peers prefer TLS ALPN `nearview/2` and also offer `nearview/1`. The negotiated ALPN selects the grammar before hello. The NVW1 framing byte remains 1. Never retry a failed pin or TLS check with a different policy. For v1, emit only the low six bits because original readers reject extensions, and reply with the original 12-byte **view**. Both sides disable all five extensions. For v2, mask unknown bits on receipt, intersect known support, and reply with **accepted** instead of view. Reject selected known bits outside the offer, mismatched reply kinds or missing required codecs. In the remainder, “view” includes the v2 accepted geometry.
+Both peers prefer TLS ALPN `nearview/2` and also offer `nearview/1`. The negotiated ALPN selects the grammar before hello. The NVW1 framing byte remains 1. Never retry a failed pin or TLS check with a different policy. For v1, emit only the low six bits because original readers reject extensions, and reply with the original 12-byte **view**. Both sides disable all v2 extensions. For v2, mask unknown bits on receipt, intersect known support, and reply with **accepted** instead of view. Reject selected known bits outside the offer, mismatched reply kinds or missing required codecs. In the remainder, “view” includes the v2 accepted geometry.
 
 | Flag | Bit mask | Meaning |
 |---|---:|---|
@@ -102,24 +104,33 @@ Both peers prefer TLS ALPN `nearview/2` and also offer `nearview/1`. The negotia
 | `clipboard_text_v1` | 0x0100 | Session-scoped text consent and transfer |
 | `static_text_refine_v1` | 0x0200 | Settled text refresh |
 | `idle_power_save_v1` | 0x0400 | Static video suppression |
+| `path_stats_v1` | 0x0800 | Fixed-size path and freshness feedback |
+| `feedback_stream_v1` | 0x1000 | Independent pinned feedback connection |
+| `via_overlay` | 0x2000 | Viewer identified a private overlay route. This can constrain media but never authorizes an endpoint |
 
-A fully capable offer ends in `07 ff`. A legacy viewer without input or counters still sends `00 0f`. The same numeric u16 representation is used in both directions.
+A full offer including the overlay hint ends in `3f ff`. The original v2 mask is `07 ff`. A legacy viewer without input or counters still sends `00 0f`. The same numeric u16 representation is used in both directions.
 
 The host response begins with a 12-byte geometry consisting of generation u64, width u16 and height u16 in unrotated coded pixels. Width is even from 64 to 1920 and height even from 64 to 1080. Generations are fresh, nonzero and distinct on change. A replacement invalidates pending pixels, decoder configuration and control. It requires a new configuration, IDR and local approval. The current Mac host stops on a display change and requires explicit reselection.
 
 Repeated hello/view messages and messages for another session are errors. No media or input is valid before view. The viewer can be view-only for the whole connection. Control authorization cannot survive a new session.
 
+## Independent feedback
+
+If `feedback_stream_v1` is selected, the viewer opens one additional bidirectional stream 0 on a new `nearview/2` QUIC connection with the same route checks and mutual certificate pins. The first message is kind 28 with the primary session generation and ID 1. The host verifies and echoes it. Wait for this echo before opening optional audio. A wrong role, session mismatch, repeat join, failure or four-second join timeout ends the session. Without this bit there is no feedback connection. Never guess support from RTT.
+
+After the join, put probes, echoes, grants, challenges, heartbeats, input, motion, release, revoke, featureStats and pathStats exclusively on the feedback stream (kinds 6, 7, 10–16, 18, 19, 24 and 27). Leave media, ACKs, refresh requests and clipboard messages on the primary. Preserve every direction, per-message capability and input-lease check. Without the bit send these messages on the original primary stream. A QUIC keepalive protects a quiet primary and a silent audio stream. Application liveness still depends on session traffic.
+
 ## Live counters
 
 A viewer negotiating 0x20 uses kinds 18, 19 and 20 in place of 6, 7 and 4 respectively. Different variants within a connection are rejected. A v1 host cannot signal a counters downgrade. Use the negotiated v1 offer without later guessing the variant. The current host still accepts the original phone and viewer capabilities and uses their original media and probes. The extra fields do not grant control or carry report text.
 
-- Each clock message keeps the original prefix and matching header ID. At the existing 500 ms cadence, the two counter blocks add 72 bytes per second in total. The viewer block is decoded, unique Metal presentations, viewer drops and previous measured RTT in microseconds (four u32), then decoder hardware and display mode (two u8). RTT ranges from 0 to 30,000,000, with 0xFFFFFFFF for unavailable. Presentations cannot exceed decoded frames and must be zero outside Metal.
-- The host block is distinct captures, encoded frames, host drops and held-input cleanup attempts (four u32), then encoder hardware and capture kind (two u8). Encoded cannot exceed captured. Hardware flags are 0 unknown, 1 software and 2 hardware. Display is 0 unknown, 1 Metal Off, 2 Metal On or 3 AVFoundation. Capture is 0 unknown, 1 window, 2 display, 3 BGRA window or 4 BGRA display. All other tags and trailing bytes are invalid.
+- Each clock message keeps the original prefix and matching header ID. The two counter blocks add 72 bytes per second at the ordinary 500 ms cadence or 144 bytes per second at a 250 ms overlay cadence. The viewer block is decoded, unique Metal presentations, viewer drops and previous measured RTT in microseconds (four u32), then decoder hardware and display mode (two u8). RTT ranges from 0 to 30,000,000, with 0xFFFFFFFF for unavailable. Presentations cannot exceed decoded frames and must be zero outside Metal.
+- The host block is distinct captures, encoded frames, host drops and held-input cleanup attempts (four u32), then encoder hardware and capture kind (two u8). Encoded counts only the admitted attempt per distinct capture. Repeated recovery pictures and refinements are excluded. Encoded cannot exceed captured. Hardware flags are 0 unknown, 1 software and 2 hardware. Display is 0 unknown, 1 Metal Off, 2 Metal On or 3 AVFoundation. Capture is 0 unknown, 1 window, 2 display, 3 BGRA window or 4 BGRA display. All other tags and trailing bytes are invalid.
 - Kind 20 adds eight bytes per picture, making a body of 22 to 4,194,321 bytes. Its nonzero host monotonic time in nanoseconds is the display timestamp or, when missing, capture receipt time. A stationary re-encode uses its new submission time. The receiver only uses it for [estimated software latency](ARCHITECTURE.md#owner-measurements). Media ordering, refresh, control and liveness use the original local rules. Peer counters are informational and may be stale or inaccurate.
 
 ### Feature counters v1
 
-If at least one of audio, refinement or idle is negotiated, each peer also sends kind 24 on the primary connection alongside its probe or echo. The identifier repeats T1. Every field below occurs exactly once in this order.
+If at least one of audio, refinement or idle is negotiated, each peer also sends kind 24 alongside its probe or echo on the same connection. The identifier repeats T1. Every field below occurs exactly once in this order.
 
 | Field | Encoding |
 |---|---|
@@ -132,11 +143,25 @@ If at least one of audio, refinement or idle is negotiated, each peer also sends
 
 Use capture, encode and video state from the host, decode and depth from the viewer, and combine local and remote drop observations. A sender discard and a corresponding sequence gap may both be observed. Each endpoint samples independently. The latest remote reading can lag a local count by a probe period or more. Never infer loss by subtracting these two snapshots. Rates use coded video octets and cumulative time in each state. Text counters stay local. These numbers cannot extend an input lease or authorize an action.
 
+### Path statistics v1
+
+Only with `path_stats_v1`, the host sends one kind 27 with the echo and the viewer sends one after measuring the echoed probe. Reuse the header ID of that probe. The body is exactly 24 bytes, in network order.
+
+| Offset | Wire type | Meaning |
+| --- | --- | --- |
+| 0 | u8 | Version 1 |
+| 1 | u8 | 0 LAN, 1 WAN / Overlay |
+| 2 | u16 | Host target in decimal kb/s (1,000–30,000). Viewer must send zero |
+| 4, 8, 12, 16 | four u32 | Latest, rolling minimum, smoothed RTT and jitter in microseconds |
+| 20 | u32 | Cumulative local freshness drops, saturating at the field maximum |
+
+The four times are all zero before sampling. Otherwise minimum RTT is positive and no larger than latest or smoothed RTT. No time exceeds 30,000,000 µs. Reject unknown versions, classes, role mismatches and trailing data. Compute queue inflation as smoothed minus minimum RTT. A smoothed value of at least 80,000 µs warrants a possible-relay warning. No relay state, device name, address or interface identifier is sent. Never echo the sum of both endpoints’ drop counts. The receiver retains a bounded list of outstanding probe IDs to match delayed replies.
+
 ## Audio v1
 
 With `audio_opus_v1` selected, the viewer may open **one additional QUIC connection** to the same listener with the same pinned identities, network checks and ALPN `nearview/2`. Its stream 0 has independent flow control, buffering and scheduling. The first and only viewer message is audioJoin carrying the primary session generation in its header. Only that generation and kinds 22–23 are valid here. The primary stream rejects audio kinds. While the session expects live audio, the viewer requests a transport PING every two seconds of silence to stay below the six-second idle timeout. Close the child with the primary. A child failure disables audio without terminating video.
 
-Encode 480 stereo frames at 48,000 Hz per raw Opus packet (10 ms). Use no container or length field beyond the header. Sequence starts at 1 and increases per capture block. Both sequence and nonzero monotonic source timestamp in nanoseconds must increase. Gaps are allowed. The reference receiver resets decoder history on a gap, estimates excess delay relative to its best observed transit time and discards stale bursts. It primes at 20 ms and clamps queued PCM to 60 ms by dropping old blocks. Mute silences and clears the buffer. Its local volume never changes the host mix.
+Encode 480 stereo frames at 48,000 Hz per raw Opus packet (10 ms). Use no container or length field beyond the header. Sequence starts at 1 and increases per capture block. Both sequence and nonzero monotonic source timestamp in nanoseconds must increase. Gaps are allowed. The reference receiver resets decoder history on a gap, estimates excess delay relative to its best observed transit time and discards stale bursts. It primes at 20 ms and clamps queued PCM to 60 ms on LAN and 40 ms on WAN by dropping old blocks. Mute silences and clears the buffer. Its local volume never changes the host mix.
 
 ## Clipboard text v1
 
@@ -146,7 +171,7 @@ The remaining payload is exactly one plain UTF-8 string, with no terminator, fil
 
 ## Video
 
-The fixed configuration prefix is version u8 = 1, preset u8, width u16, height u16, fps u8, requested Mb/s u8, fullRange bool and color u8 = 1 for SDR BT.709 primaries, transfer and matrix. Dimensions must match geometry. The nominal frame rates are 30 or 60 Hz. The initial ceiling is 6, 10, 15, 20 or 30 decimal megabits/s. Later rate-control steps can use 4 or 2 Mb/s without changing the decoding format. Video range is 420v and full range is 420f. BGRA is a host input experiment and never a wire format.
+The fixed configuration prefix is version u8 = 1, preset u8, width u16, height u16, fps u8, requested Mb/s u8, fullRange bool and color u8 = 1 for SDR BT.709 primaries, transfer and matrix. Dimensions must match geometry. The nominal frame rates are 30 or 60 Hz. The initial ceiling is 6, 10, 15, 20 or 30 decimal megabits/s. The LAN ladder can step down to 4 or 2 Mb/s. The WAN target varies from 1,200 to 14,000 kb/s within the ceiling. A rate-only change leaves the decoding format intact. Video range is 420v and full range is 420f. BGRA is a host input experiment and never a wire format.
 
 | Preset byte | Encoder | Required parameter sets |
 |---:|---|---|
@@ -159,13 +184,13 @@ Append each parameter set in order as length u16 and that many raw NAL bytes, in
 
 Each picture starts with the 9-byte sequence and sync prefix. It carries 5 to 4,194,304 bytes of access-unit data. Each of at most 1,024 NAL units is length u32 followed by its bytes. H.264 accepts types 1, 5, 6, 9, 12. HEVC accepts 0–31, 35, 38, 39, 40. At least one coded slice is required. A sync indication must agree with an H.264 IDR type 5 or HEVC IDR type 19 or 20. Send parameter sets only through config. Frame IDs are positive, below 2⁶³−1 and increase in capture order. They may skip when raw frames are superseded.
 
-Coded sequence begins at one and advances for every encoded unit, including an encoded unit lost in a test. A new configuration invalidates prediction. Until an IDR arrives, a gap or decode failure suppresses dependent pictures and schedules a refresh. Both [receiver and sender](Sources/TransportCore/Delivery.swift) limit refresh work to once per 250 ms. An ack retires a matching outstanding frame after a decode attempt or deliberate dependency skip. An ack says nothing about display time. At most three frames await acknowledgements. New raw frames can be skipped while the window is full. The host ends a session if an ack is over two seconds late.
+Coded sequence begins at one and advances on admission, including for a unit subsequently lost in a test. Local preflight rejects consume no sequence. After withholding a reference, start the next transmitted chain with a complete IDR. A new configuration invalidates prediction. Until an IDR arrives, a gap or decode failure suppresses dependent pictures and schedules a refresh. Both [receiver and sender](Sources/TransportCore/Delivery.swift) limit refresh work to once per 250 ms. An ack retires a matching outstanding frame after a decode attempt or deliberate dependency skip. An ack says nothing about display time. At most three LAN pictures or one to five WAN pictures await acknowledgements. WAN permits one active paced picture and no queue of encoded successors. New raw frames can be skipped while the window is full. The host ends a session if an ack is over two seconds late.
 
 Live delivery is ordered and reliable. The deadline experiment expires aged units **before** QUIC submission. It cannot remove an already submitted stream range. Neither revision uses QUIC DATAGRAM.
 
 ### Settled video
 
-With `static_text_refine_v1` selected and Text Priority enabled, the host waits 300 ms after the last activity and for outstanding acknowledgements to drain, then encodes the latest stationary image once at an elevated target. It may use the previous reference picture. Assign a fresh frame ID and coded sequence and use ordinary picture, sync and ack rules. Refinement has no new capture event. Balanced skips the extra picture. When only refinement is negotiated, unchanged callbacks still leave the dwell running. They do not cause an idle-state announcement.
+With `static_text_refine_v1` selected and Text Priority enabled, the host waits 300 ms after the last activity and for outstanding acknowledgements to drain, then may encode the latest stationary image once at an elevated target. WAN limits that update to 20 ms of the current bitrate and at most 16,800 coded bytes. Elevated delay can defer it for up to 800 ms or suppress it. It may use the previous reference picture. Assign a fresh frame ID and coded sequence and use ordinary picture, sync and ack rules. Refinement has no new capture event. Balanced skips the extra picture. When only refinement is negotiated, unchanged callbacks still leave the dwell running. They do not cause an idle-state announcement.
 
 With `idle_power_save_v1`, suppress unchanged video after the first capture. Once settled and acknowledged, enter idle. Continue probes, input lease checks and optional audio. The next changed frame immediately resumes normal processing. Accepted input wakes the state without manufacturing a duplicate picture. A refresh request can force a rate-limited recovery IDR from cached pixels even while stationary. The v1 encoded counter counts only fresh captures.
 
@@ -233,4 +258,9 @@ The following local diagnostics add no network fields. A GPU timestamp is indepe
 | `audioDepth`, `audioDrop`, `audioUnavailable` | Milliseconds after enqueue, number of observed drops, or unavailability with no payload. |
 | `videoActive`, `videoIdle`, `videoEnd` | Start or resume active time, enter idle, stop accounting. |
 | `videoBytes`, `refined` | Coded octet count for one access unit, or frame ID for one stationary refinement. |
+| `linkClass`, `highRTT` | 0 LAN or 1 WAN / Overlay, and 0 or 1 for the high RTT / possible relay hint |
+| `rttUS`, `minRTTUS`, `srttUS`, `jitterUS`, `queueDelayUS` | Local or last reported path readings in microseconds |
+| `targetKbps`, `freshnessTotal` | Target in kb/s and combined freshness count at sample time |
+| `wanBudget`, `codedAttemptBytes` | 100 ms window in whole 1,200-byte increments and each hardware output size before admission |
+| `freshnessDrop`, `encoderSkipped`, `refinementDeferred`, `refinementSkipped`, `recoveryRequested` | Local occurrences, no payload |
 | `textSent`, `textReceived` | One transfer. Count is a bucket code from 1 to 4 for ≤256, ≤4,096, ≤65,536 or ≤262,144 UTF-8 bytes. |

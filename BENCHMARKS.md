@@ -1,5 +1,34 @@
 # Nearview software benchmarks
 
+## WAN control and LAN parity
+
+### Modeled cellular links
+
+The [30-second replays](Sources/Verification/WANChecks.swift) run the production classifier, delay controller and admission policy at a 1 ms clock. Each starts at 4.8 Mb/s with 1,800 captures. Generated motion sizes vary by ±15% around the 60 Hz target. The link reserves 96 kb/s for audio, adds 6% framing overhead and drains paced writes in order. Seed 731 is fixed. The relay-like run also coalesces ACKs into 25 ms batches during the first 100 ms of each 500 ms interval.
+
+RTT inflation is smoothed RTT minus the 20-second minimum. It includes natural jitter. The model separately records how long the bytes in the simulated bottleneck would take to drain. Both series are sampled once per millisecond. Rates are decimal Mb/s. Delivered rate averages the last five seconds of modeled video payload.
+
+| Path | RTT ± jitter (ms) | Capacity (Mb/s) | Target at 30 s | Delivered | RTT inflation p50 / p95 (ms) | Bottleneck p95 / peak (ms) | Sent / superseded / waiting | Peak in flight |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Direct | 40 ± 10 | 7 | 6.975 | 5.278 | 13.16 / 17.15 | 5.90 / 10.76 | 1420 / 380 / 0 | 3 |
+| Bursty relay-like | 95 ± 25 | 2.75 | 2.800 | 1.770 | 31.36 / 43.09 | 17.78 / 47.25 | 1153 / 647 / 0 | 5 |
+| Capacity step | 40 ± 4 | 8 → 2.5 → 8 | 7.625 | 4.977 | 7.03 / 13.11 | 6.43 / 102.37 | 1325 / 474 / 1 | 3 |
+
+Capacity fell at 8 s. The first cut followed in **117 ms**. The target moved from 7.675 to 1.325 Mb/s by 9 s. Capacity returned at 16 s and the target reached 7.625 Mb/s by 22 s. Superseded captures were replaced before transmission. The last pending capture is counted separately. The model has no real mobile radio, TCP relay, QUIC loss recovery, codec or display.
+
+The [hardware and queue tests](Tests/NearviewTests/WANTests.swift) separately exercise H.264 and HEVC, a held video callback, continued Opus and mock control, release of a held modifier, a stationary interval beyond the transport idle timeout and newest-only presentation. The WAN text budget permits at most 16,800 bytes and 20 ms of target delivery. An over-budget refinement is skipped. These are admission bounds, not end-to-end timing guarantees.
+
+### Paired LAN loopbacks
+
+[All 32 Release runs](Benchmarks/wan.json) used one Mac and the same generated 1080p60 workload with Opus, Text Priority and a 15 Mb/s ceiling over authenticated loopback. Each codec has 8 pairs, alternating the starting binary. The reference is `10cd86c0b9e1`. Latency is single-clock F1–F9 from synthetic source time to hardware decode, excluding warm-up. The table gives the medians of each run’s p50 and p95 and the median of within-pair changes. Frame rate uses the first 180 active decodes. The last column measures coded active bitrate for this content.
+
+| Codec | Baseline p50 / p95 (ms) | Candidate p50 / p95 (ms) | Paired Δ p50 / p95 (ms) | Baseline → candidate fps | Active kb/s |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| H.264 | 8.128 / 10.052 | 8.359 / 9.875 | +0.100 / +0.080 | 60.91 → 60.87 | 4594 → 4597 |
+| HEVC | 9.533 / 10.728 | 8.619 / 9.444 | +0.022 / -0.162 | 60.83 → 60.81 | 4040 → 4042 |
+
+**Both codecs passed the loopback regression check.** The preselected limits are p50 below 40 ms, paired p50 and p95 increases no larger than 1 ms or 10% of the reference, whichever is larger, and retention of at least 95% of fps and active kb/s. This measures local software performance. It does not establish physical Wi-Fi, cellular, screen-to-screen or input-to-photon latency. [Reproduction steps](TESTING.md#wan-and-lan-comparison).
+
 ## v0.2 audio, text and idle video
 
 Apple M4 Pro · macOS 27.3 · Swift 6.4.4 · Release. [All 16 trials](Benchmarks/companion.json) used generated 1080p60 content, a 15 Mb/s target, Text Priority, hardware encode and decode, and two ephemeral peers on one Mac. Each codec ran four adjacent audio-off/on pairs, reversing order on alternate pairs. Each run waited for 180 decoded frames before settling. Video is fresh motion from source to decoder output (F1–F9), excluding the first ten frame IDs, refinement and wake.

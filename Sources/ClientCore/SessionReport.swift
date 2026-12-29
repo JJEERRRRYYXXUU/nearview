@@ -100,6 +100,12 @@ public enum SessionReport {
         ]
         let f = session.features
         var details = [String]()
+        if let path = session.path {
+            details.append(
+                "- \(path.linkReading) · RTT \(path.rttReading) · Target \(path.targetReading) · \(path.dropReading)")
+            details.append("- \(path.baselineReading) · \(path.delayReading)")
+            if path.highRTT { details.append("- \(PathStatistics.relayHint) · Route unconfirmed") }
+        }
         if f.hasAudio {
             details.append(
                 "- Opus · Captured \(f.captured) · Encoded \(f.encoded) · Decoded \(f.decoded) · Buffer \(f.depthMS) ms · Drop observations \(f.audioDrops) · Unavailable \(f.audioUnavailable)"

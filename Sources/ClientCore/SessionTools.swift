@@ -42,6 +42,21 @@ extension Color {
 }
 #endif
 
+/// All strings in the status surfaces and the report are derived from a
+/// closed class and bounded numbers. Relay routing cannot be inferred by QUIC.
+extension PathStatistics {
+    public var linkReading: String { link == .wan ? "WAN / Overlay" : "LAN" }
+    public var targetReading: String { targetKbps == 0 ? "—" : "\(targetKbps) kb/s" }
+    public static var relayHint: String { "High RTT / Possible Relay" }
+    private func time(_ us: UInt32) -> String {
+        measured ? String(format: "%.1f ms", locale: Locale(identifier: "en_US_POSIX"), Double(us) / 1000) : "—"
+    }
+    public var rttReading: String { time(latestUS) }
+    public var baselineReading: String { "Min \(time(minimumUS)) · Smoothed \(time(smoothedUS))" }
+    public var delayReading: String { "Queue \(time(queueUS)) · Jitter \(time(jitterUS))" }
+    public var dropReading: String { "Dropped for freshness \(freshnessDrops)" }
+}
+
 /// The host snapshot can trail the local decoder by one probe period.
 /// Keep the two readings distinct even on fast loopback connections.
 extension FeatureStatistics {
@@ -141,6 +156,7 @@ extension FeatureStatistics {
         update(channel.consent)
     }
     private func applyAudio() { playback?.set(muted: muted, volume: volume) }
+    public var path: PathStatistics? { meter?.path.snapshot }
     public func statistics() -> FeatureStatistics? { meter?.snapshot(for: .viewer) }
     private var foreground: Bool {
         #if os(iOS)
@@ -382,7 +398,18 @@ public struct SessionOptions: View {
         TimelineView(.periodic(from: .now, by: 1)) { _ in
             if let f = tools.statistics() {
                 VStack(alignment: .leading, spacing: 4) {
-                    if !f.hasAudio && f.activeKbps == nil {
+                    if let path = tools.path {
+                        Text("\(path.linkReading) · RTT \(path.rttReading)").fontWeight(.semibold)
+                        if path.highRTT {
+                            Label(PathStatistics.relayHint, systemImage: "exclamationmark.triangle")
+                                .foregroundStyle(Color.nearviewControl).fontWeight(.semibold)
+                        }
+                        Text(path.baselineReading)
+                        Text(path.delayReading)
+                        Text("Target \(path.targetReading)")
+                        Text(path.dropReading)
+                        if f.hasAudio || f.activeKbps != nil { Divider().padding(.vertical, 4) }
+                    } else if !f.hasAudio && f.activeKbps == nil {
                         Text("No audio or video activity reported.")
                     }
                     if f.hasAudio {

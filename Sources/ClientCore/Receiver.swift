@@ -5,7 +5,9 @@ import TransportCore
 
 public final class Receiver: @unchecked Sendable {
     private struct State {
-        var closed = false, started = false, view: Geometry?, last = Mono.ns, probe: UInt64 = 0
+        var closed = false, started = false, view: Geometry?, last = Mono.ns
+        var probes = [UInt64]()
+        var path = PathEstimator(overlay: false)
         var negotiated: Capabilities = []
         var rtt: ClockSample?, hw: Bool?, spec: VideoSpec?
     }
@@ -34,7 +36,8 @@ public final class Receiver: @unchecked Sendable {
     }
     public init(
         host: String, port: UInt16 = QUICLink.port, identity: DeviceIdentity, peer: Fingerprint, trace: Trace,
-        offersInput: Bool = false, features: Capabilities = .extensionsV2, deviceAudio: Bool = true,
+        offersInput: Bool = false, viaOverlay: Bool = false, features: Capabilities = .extensionsV2,
+        deviceAudio: Bool = true,
         revisions: [WireRevision] = WireRevision.allCases, frameEvent: ((RawFrame) throws -> UInt64?)? = nil
     ) throws {
         clipboard = ClipboardChannel(trace: trace)
@@ -43,13 +46,21 @@ public final class Receiver: @unchecked Sendable {
         audio = features.contains(.audioOpusV1) ? try? AudioPlayback(trace: trace, useDevice: deviceAudio) : nil
         var offers = base.union(trace.metrics == nil ? [] : .metrics).union(features.intersection(.extensionsV2))
         if audio == nil { offers.remove(.audioOpusV1) }
-        self.capabilities = offers
+        if !VideoDecoder.supportsHEVC { offers.remove(.hevc) }
         link = try QUICLink.client(host: host, port: port, identity: identity, peer: peer, revisions: revisions)
+        let overlay = viaOverlay || link.overlay || LAN.overlayDestination(host)
+        if overlay { audio?.constrainDelay() }
+        if overlay && offers.contains(.pathStatsV1) { offers.insert(.viaOverlay) }
+        if !overlay && (!offersInput || host == LAN.loopbackOnly.address) { offers.remove(.feedbackStreamV1) }
+        self.capabilities = offers
         self.trace = trace
+        let path = PathEstimator(overlay: overlay)
+        state.withLock { $0.path = path }
+        trace.features.path.update(path.statistics())
         // Allocate only after all throwing setup so an error cannot release an inactive timer.
         timer = DispatchSource.makeTimerSource(
             queue: DispatchQueue(label: "nearview.probe", qos: .userInitiated))
-        timer.schedule(deadline: .now() + 0.25, repeating: .milliseconds(500))
+        timer.schedule(deadline: .now() + 0.25, repeating: .milliseconds(overlay ? 250 : 500))
         timer.setEventHandler { [weak self] in self?.probe() }
         timer.resume()
     }
@@ -78,8 +89,11 @@ public final class Receiver: @unchecked Sendable {
             stop(.timeout)
             return
         }
-        guard s.view != nil else { return }
-        state.withLock { $0.probe = now }
+        guard s.view != nil, link.feedbackReady else { return }
+        state.withLock {
+            if $0.probes.count >= 16 { $0.probes.removeFirst() }
+            $0.probes.append(now)
+        }
         if s.negotiated.contains(.metrics), let metrics = trace.metrics {
             send(.metricsProbe, id: now, body: words(now) + metrics.localViewer.wire)
         } else {
@@ -100,7 +114,16 @@ public final class Receiver: @unchecked Sendable {
             }
             trace.metrics?.begin(at: now)
             clipboard.bind(session: session, negotiated: selected) { [weak link] in link?.send($0) ?? false }
-            if selected.contains(.audioOpusV1) { audio?.start(link, session: session) }
+            if selected.contains(.feedbackStreamV1) {
+                try link.enableFeedback(
+                    session: session, receive: { [weak self] in try self?.receive($0) },
+                    ready: { [weak self] in
+                        guard let self, self.active else { return }
+                        if selected.contains(.audioOpusV1) { self.audio?.start(self.link, session: self.session) }
+                    })
+            } else if selected.contains(.audioOpusV1) {
+                audio?.start(link, session: session)
+            }
             onView?(view)
             return
         }
@@ -168,7 +191,7 @@ public final class Receiver: @unchecked Sendable {
                         state.withLock { $0.hw = hardware }
                         trace.metrics?.setDecoder(hardware)
                     }
-                    if mailbox.submit(output) { trace.metrics?.drop(.viewer) }
+                    if mailbox.submit(output) { trace.dropForFreshness(.viewer) }
                     onFrame?(output)
                 } catch {
                     decoder.invalidateReferences()
@@ -186,21 +209,32 @@ public final class Receiver: @unchecked Sendable {
             let t2 = try r.read(UInt64.self)
             let t3 = try r.read(UInt64.self)
             let host = p.kind == .metricsEcho ? try HostCounters(reading: &r) : nil
-            guard p.id == t1, t1 == state.snapshot.probe else { return }
+            guard p.id == t1, state.snapshot.probes.contains(t1) else { return }
             let sample = try ClockSample(t1, t2, t3, now)
             guard
                 state.withLock({ s in
-                    guard s.probe == t1, !s.closed else { return false }
+                    guard let index = s.probes.firstIndex(of: t1), !s.closed else { return false }
+                    s.probes.removeFirst(index + 1)
                     s.rtt = sample
-                    s.probe = 0
+                    s.path.record(sample.rttNS / 1e6, at: now)
+                    trace.features.path.update(s.path.statistics())
                     return true
                 })
             else { return }
             if let host { trace.metrics?.receive(host, at: t3, clock: sample, now: now) }
             trace.mark(.probe, count: Int(sample.rttNS / 1000), at: now)
+            if negotiated.contains(.pathStatsV1), let report = trace.features.path.local {
+                send(.pathStats, id: t1, body: report.wire)
+            }
+            trace.recordPath()
             onClock?(sample, now)
         case .textConsent, .textPayload:
             try clipboard.receive(p)
+        case .pathStats:
+            guard negotiated.contains(.pathStatsV1) else { throw Fault.unsupported }
+            let report = try PathStatistics(wire: p.body, from: .host)
+            trace.features.path.receive(report)
+            if report.link == .wan { audio?.constrainDelay() }
         case .featureStats:
             guard negotiated.exchangesStatistics else { throw Fault.unsupported }
             let stats = try FeatureStatistics(wire: p.body)

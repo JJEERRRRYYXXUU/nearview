@@ -1,9 +1,10 @@
 #!/usr/bin/env python3
-"""Cross the working tree with the actual v0.1.0 libraries locally. No fetching or checkout."""
+"""Exercise the local v0.1.0 and pre-WAN v0.2 libraries in both directions. No fetching or checkout."""
 
 import os
 from pathlib import Path
 import platform
+import shutil
 import signal
 import subprocess
 import sys
@@ -32,11 +33,11 @@ def build(folder, product, current):
     ], cwd=folder, check=True)
 
 
-def run_pair(host, viewer, codec):
+def run_pair(host, viewer, codec, version):
     peers = []
 
     def start(binary, role):
-        process = subprocess.Popen([binary, role, codec], stdin=subprocess.PIPE, stdout=subprocess.PIPE)
+        process = subprocess.Popen([binary, role, codec, version], stdin=subprocess.PIPE, stdout=subprocess.PIPE)
         peers.append(process)
         return process
 
@@ -65,7 +66,7 @@ def run_pair(host, viewer, codec):
         send(v, b"finish\n")
         if any(p.wait(timeout=5) for p in peers):
             raise RuntimeError("Peer failed to finish")
-        print(f"{host.name} host → {viewer.name} viewer · {codec} · 60 hardware frames · view only · v1 counters")
+        print(f"{host.name} host → {viewer.name} viewer · {codec} · 60 hardware frames · view only · {version} counters")
     finally:
         signal.alarm(0)
         signal.signal(signal.SIGALRM, original)
@@ -87,16 +88,24 @@ def main():
     (ROOT / ".build").mkdir(exist_ok=True)
     with tempfile.TemporaryDirectory(dir=ROOT / ".build", prefix="versions-") as temp:
         folder = Path(temp)
-        archive = subprocess.check_output(
-            ["git", "archive", baseline, "Sources", "Scripts/build-local.py"], cwd=ROOT
-        )
-        subprocess.run(["tar", "-xf", "-", "-C", folder], input=archive, check=True)
-        old, current = folder / "v0.1.0", folder / "working"
-        build(folder, old, current=False)
-        build(ROOT, current, current=True)
-        for host, viewer in ((old, current), (current, old)):
-            for codec in ("h264", "hevc"):
-                run_pair(host, viewer, codec)
+        fresh = folder / "candidate"
+        (fresh / "Scripts").mkdir(parents=True)
+        shutil.copytree(ROOT / "Sources", fresh / "Sources")
+        shutil.copy2(ROOT / "Scripts/build-local.py", fresh / "Scripts")
+        current = folder / "working"
+        build(fresh, current, current=True)
+        for ref, label, version in [(baseline, "v0.1.0", "v1"), (commit("10cd86c0b9e1"), "v0.2", "v2")]:
+            source = folder / version
+            source.mkdir()
+            archive = subprocess.check_output(
+                ["git", "archive", ref, "Sources", "Scripts/build-local.py"], cwd=ROOT
+            )
+            subprocess.run(["tar", "-xf", "-", "-C", source], input=archive, check=True)
+            old = folder / label
+            build(source, old, current=False)
+            for host, viewer in ((old, current), (current, old)):
+                for codec in ("h264", "hevc"):
+                    run_pair(host, viewer, codec, version)
 
 
 if __name__ == "__main__":

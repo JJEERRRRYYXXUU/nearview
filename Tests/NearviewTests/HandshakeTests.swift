@@ -24,7 +24,7 @@ extension VerificationTests {
     }
 
     @Test func ignoreUnknownFlags() throws {
-        for bit in 11...15 {
+        for bit in 14...15 {
             let value = Capabilities(rawValue: (1 << bit) | Capabilities.viewer.rawValue)
             #expect(try Capabilities(wire: value.wire) == .viewer)
         }
@@ -33,7 +33,9 @@ extension VerificationTests {
     }
 
     @Test func featureWireVectors() throws {
-        #expect(Capabilities.known.wire == Data([7, 255]))
+        #expect(Capabilities.known.wire == Data([63, 255]))
+        #expect(
+            try Capabilities(wire: Data([7, 255])).isDisjoint(with: [.pathStatsV1, .feedbackStreamV1, .viaOverlay]))
         let view = try Geometry(123, width: 1280, height: 720)
         for revision in WireRevision.allCases {
             let offered = revision.offer(.known)

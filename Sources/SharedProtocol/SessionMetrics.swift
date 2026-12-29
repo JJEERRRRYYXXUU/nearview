@@ -63,6 +63,7 @@ public struct SessionSnapshot: Sendable {
     public let sourceFPS: Double?, metalFPS: Double?
     public let issues: [SessionIssue]
     public let features: FeatureStatistics
+    public let path: PathStatistics?
     fileprivate let samples: [IntervalMetric: Series]
     public func latency(_ metric: IntervalMetric) -> Percentiles? {
         guard let series = samples[metric] else { return nil }
@@ -261,6 +262,7 @@ public final class SessionMetrics: @unchecked Sendable {
             host: role == .host ? s.host : s.peerHost, viewer: role == .viewer ? s.viewer : s.peerViewer,
             sourceFPS: fresh ? s.sourceFPS : nil,
             metalFPS: s.viewer.display.metal && elapsed >= 1_000_000_000 ? Double(shown) : nil,
-            issues: s.issues, features: features.snapshot(for: role, at: now), samples: s.samples)
+            issues: s.issues, features: features.snapshot(for: role, at: now), path: features.path.snapshot,
+            samples: s.samples)
     }
 }

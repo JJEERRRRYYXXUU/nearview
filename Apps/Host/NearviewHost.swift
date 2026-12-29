@@ -25,7 +25,7 @@ enum SourceMode: String, CaseIterable {
     @Published var interactive = false
     @Published var canControl = false
     private var control: HostControl?
-    @Published var preset = MediaPreset.h264Realtime
+    @Published var preset: MediaPreset?
     @Published var mbps = 15
     @Published var depth = 3
     @Published var bgra = false
@@ -78,7 +78,7 @@ enum SourceMode: String, CaseIterable {
         do {
             let trace = try reports.openTrace(record: record)
             self.trace = trace
-            let spec = try target.video(preset: preset, mbps: mbps, fullRange: full)
+            let spec = try target.video(preset: preset ?? .h264Realtime, mbps: mbps, fullRange: full)
             let capture: CaptureKind =
                 mode == .display ? (bgra ? .displayBGRA : .display) : (bgra ? .windowBGRA : .window)
             trace.metrics?.configure(spec, capture: capture)
@@ -86,7 +86,8 @@ enum SourceMode: String, CaseIterable {
                 selection: target, spec: spec, depth: depth, bgra: bgra, trace: trace)
             let pub = try Publisher(
                 source: source, spec: spec, lan: lan, identity: identity, peer: peer, trace: trace,
-                advertise: advertise && !lan.loopback && !lan.overlay, audioEnabled: audioEnabled, profile: profile)
+                advertise: advertise && !lan.loopback && !lan.overlay, audioEnabled: audioEnabled, profile: profile,
+                preferHEVC: preset == nil)
             publisher = pub
             active = true
             status = "Starting"
@@ -144,8 +145,13 @@ enum SourceMode: String, CaseIterable {
         guard let publisher, let trace else { return }
         let hw = publisher.hardware.map { $0 ? "Hardware" : "Software" } ?? "Encoder unconfirmed"
         details =
-            "\(hw) · \(publisher.spec.width) × \(publisher.spec.height) · \(publisher.currentRate) Mb/s · \(trace.total(.encoded)) encoded · \(publisher.dropped) skipped"
+            "\(publisher.spec.codecLabel) · \(hw) · \(publisher.spec.width) × \(publisher.spec.height) · \(trace.total(.encoded)) encoded · \(publisher.dropped) skipped"
         if viewing {
+            if let path = trace.features.path.snapshot {
+                details += "\n\(path.linkReading) · RTT \(path.rttReading) · Target \(path.targetReading)"
+                if path.highRTT { details += "\n" + PathStatistics.relayHint }
+                details += "\n\(path.baselineReading)\n\(path.delayReading)\n\(path.dropReading)"
+            }
             let f = trace.features.snapshot(for: .host)
             if f.audioUnavailable {
                 details += "\nSystem audio unavailable"
@@ -390,12 +396,20 @@ struct HostView: View {
                 DisclosureGroup("Video and measurements", isExpanded: $tuning) {
                     VStack(alignment: .leading, spacing: 12) {
                         Picker("Encoder", selection: $model.preset) {
-                            Text("H.264 RealTime").tag(MediaPreset.h264Realtime)
-                            Text("H.264 Low Latency").tag(MediaPreset.h264LowLatency)
-                            Text("HEVC RealTime").tag(MediaPreset.hevcRealtime)
-                            Text("HEVC Low Latency").tag(MediaPreset.hevcLowLatency)
+                            Text("Automatic").tag(nil as MediaPreset?)
+                            Text("H.264 RealTime").tag(Optional(MediaPreset.h264Realtime))
+                            Text("H.264 Low Latency").tag(Optional(MediaPreset.h264LowLatency))
+                            Text("HEVC RealTime").tag(Optional(MediaPreset.hevcRealtime))
+                            Text("HEVC Low Latency").tag(Optional(MediaPreset.hevcLowLatency))
                         }
-                        Picker("Bitrate", selection: $model.mbps) {
+                        if model.preset == nil {
+                            Text("Automatic uses H.264 on LAN and prefers HEVC on supported overlay connections.")
+                                .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                        } else if model.preset?.lowLatency == true {
+                            Text("WAN connections use RealTime to limit bursts.")
+                                .font(.callout).foregroundStyle(.secondary)
+                        }
+                        Picker("Bitrate ceiling", selection: $model.mbps) {
                             ForEach(VideoSpec.ladder, id: \.self) { Text("\($0) Mb/s").tag($0) }
                         }
                         Stepper("Capture depth · \(model.depth)", value: $model.depth, in: 3...5)

@@ -91,7 +91,7 @@ import TransportCore
             let trace = try reports.openTrace(record: record)
             let stream = try Receiver(
                 host: address, port: port, identity: identity, peer: peer, trace: trace,
-                offersInput: allow)
+                offersInput: allow, viaOverlay: LAN.overlayDestination(host))
             if address == LAN.loopbackOnly.address { tools.muted = true }
             stream.audio?.set(muted: tools.muted, volume: tools.volume)
             receiver = stream
@@ -152,7 +152,7 @@ import TransportCore
         guard let receiver, geometry != nil else { return }
         tools.refreshAudioStatus()
         let hardware = receiver.hardware.map { $0 ? "HW" : "SW" } ?? "…"
-        let latency = receiver.clock.map { String(format: "%.1f ms RTT", $0.rttNS / 1e6) } ?? "…"
+        let latency = receiver.trace.features.path.snapshot.map { $0.rttReading + " RTT" } ?? "…"
         let frames =
             path == .metal ? "\(receiver.trace.total(.presented)) presented" : "\(receiver.trace.total(.f10)) submitted"
         status =
@@ -274,7 +274,9 @@ struct MacSession: View {
             .frame(maxWidth: .infinity, maxHeight: .infinity).background(Color.black)
             .overlay(alignment: .topLeading) {
                 if model.showHUD {
-                    TelemetryHUD(model: model, trace: trace).padding(12)
+                    GeometryReader { space in
+                        TelemetryHUD(model: model, trace: trace, compact: space.size.height < 330).padding(12)
+                    }
                 }
             }
             HStack {

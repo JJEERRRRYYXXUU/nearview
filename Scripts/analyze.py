@@ -7,11 +7,20 @@ import json
 import math
 import pathlib
 
+PATH_COUNTS = {
+    "linkClass": (0, 1), "targetKbps": (1000, 30_000), "highRTT": (0, 1),
+    "rttUS": (1, 30_000_000), "minRTTUS": (1, 30_000_000), "srttUS": (1, 30_000_000),
+    "queueDelayUS": (0, 30_000_000), "jitterUS": (0, 30_000_000),
+    "freshnessTotal": (0, 2**32 - 1), "wanBudget": (18_000, 210_000),
+    "codedAttemptBytes": (5, 4 * 1024 * 1024),
+}
+PATH_EVENTS = {"freshnessDrop", "encoderSkipped", "refinementDeferred", "refinementSkipped", "recoveryRequested"}
+
 STAGES = set(
     "I1 I2 I3 I4 F1 F2 F3 F4 F5 F6 F7 F8 F9 F10 F11 source captured idle duplicate encoded decoded presented dropped queue bitrate thermal failure refresh probe visible hidden gpuDone drawableWait drawableRetry gpuBusy displayFallback displayInterval "
     "audioCapture audioEncode audioReceive audioDecode audioDepth audioDrop audioUnavailable "
     "textSent textReceived videoActive videoIdle videoBytes videoEnd refined".split()
-)
+) | PATH_COUNTS.keys() | PATH_EVENTS
 
 
 def unique_fields(pairs):
@@ -24,6 +33,8 @@ def unique_fields(pairs):
 # Each row has its own contract. E.g. a key code must never ride along as a
 # count in an input record, and a thermal category can only be 0 through 3.
 SHAPES = {
+    **{stage: ({"count"}, set()) for stage in PATH_COUNTS},
+    **{stage: (set(), set()) for stage in PATH_EVENTS},
     **{stage: ({"event"}, set()) for stage in ("I1", "I2", "I3", "I4")},
     **{
         stage: ({"frame"}, set())
@@ -46,6 +57,7 @@ SHAPES = {
     "failure": ({"count"}, {"frame"}),
 }
 COUNTS = {
+    **PATH_COUNTS,
     "audioDepth": (0, 60),
     "audioDrop": (1, 65535),
     "textSent": (1, 4),
@@ -79,6 +91,8 @@ def parse_record(line):
         raise ValueError("invalid trace identifier")
     if "count" in obj:
         lo, hi = COUNTS[stage]
+        if stage == "wanBudget" and obj["count"] % 1200:
+            raise ValueError("invalid rate window")
         if not lo <= obj["count"] <= hi:
             raise ValueError("invalid stage counter")
     return obj
@@ -199,6 +213,37 @@ def active_gaps(timestamps, idle, threshold):
             yield round(b - a, 4)
 
 
+def path_summary(readings, totals):
+    """Read the last chronological sample, keep both endpoints' counts distinct."""
+    def series(stage):
+        return [value for _, value in sorted(readings.get(stage, ()), key=lambda pair: pair[0])]
+
+    def last(stage):
+        data = series(stage)
+        return data[-1] if data else None
+
+    def distribution(stage, scale=1):
+        values = [x / scale for x in series(stage)]
+        return dict(summary(values), latest=values[-1]) if values else None
+
+    rates = series("targetKbps")
+    high = last("highRTT")
+    return dict(
+        link={0: "LAN", 1: "WAN / Overlay"}.get(last("linkClass")),
+        high_rtt_possible_relay=None if high is None else bool(high),
+        rtt_ms=distribution("rttUS", 1000), minimum_rtt_ms=distribution("minRTTUS", 1000),
+        srtt_ms=distribution("srttUS", 1000), jitter_ms=distribution("jitterUS", 1000),
+        queue_delay_ms=distribution("queueDelayUS", 1000), target_kbps=distribution("targetKbps"),
+        rate_cuts=sum(a > b for a, b in zip(rates, rates[1:])),
+        rate_increases=sum(a < b for a, b in zip(rates, rates[1:])),
+        local_freshness_drops=totals["freshnessDrop"], reported_freshness_total=last("freshnessTotal"),
+        encoder_skips=totals["encoderSkipped"], deferred_refinements=totals["refinementDeferred"],
+        skipped_refinements=totals["refinementSkipped"], recoveries=totals["recoveryRequested"],
+        window_bytes=distribution("wanBudget"), attempted_bytes=distribution("codedAttemptBytes"),
+        submitted_bytes=distribution("videoBytes"),
+    )
+
+
 def analyze(path, freeze_ms=100, require_media=False, samples=None):
     if not math.isfinite(freeze_ms) or freeze_ms <= 0:
         raise ValueError("freeze threshold must be positive and finite")
@@ -210,6 +255,7 @@ def analyze(path, freeze_ms=100, require_media=False, samples=None):
     markers = {}
     errors = collections.Counter()
     waits, depths, activity = [], [], []
+    readings = collections.defaultdict(list)
     buckets = collections.Counter()
     audio_drops = 0
     latest = 0
@@ -221,6 +267,8 @@ def analyze(path, freeze_ms=100, require_media=False, samples=None):
                 stages[stage].setdefault(obj["event"], t)
             totals[stage] += 1
             latest = max(latest, t)
+            if stage in PATH_COUNTS or stage == "videoBytes":
+                readings[stage].append((obj["ns"], obj["count"]))
             if stage == "audioDepth":
                 depths.append(obj["count"])
             if stage == "audioDrop":
@@ -302,6 +350,8 @@ def analyze(path, freeze_ms=100, require_media=False, samples=None):
     ts = sorted(stages[endpoint].values())
     extras = {}
     deliberate = []
+    if PATH_EVENTS.intersection(totals) or PATH_COUNTS.keys() & totals.keys():
+        extras["path"] = path_summary(readings, totals)
     if activity:
         video, deliberate = video_activity(activity, latest)
         video.update(refinements=totals["refined"], idle_entries=totals["videoIdle"])

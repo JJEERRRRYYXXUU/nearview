@@ -63,6 +63,8 @@ struct PhoneScene: View {
     @Published var veiled = true
     @Published var message = ""
     @Published var info = "View only"
+    @Published var shortInfo = ""
+    @Published var highRTT = false
     @Published var path = RenderPath.metal
     enum MetalState { case pending, preparing, ready, failed }
     @Published private(set) var metalState = MetalState.pending
@@ -182,7 +184,7 @@ struct PhoneScene: View {
             let stream = try Receiver(
                 host: host, port: port, identity: local, peer: remote,
                 trace: Trace.session(record: record, role: "phone"),
-                offersInput: true)
+                offersInput: true, viaOverlay: LAN.overlayDestination(address))
             try prepare(stream)
             watchPaths(for: stream, tunnel: route.tunnel)
             stream.start()
@@ -280,14 +282,17 @@ struct PhoneScene: View {
         guard let receiver else { return }
         tools.refreshAudioStatus()
         let hw = receiver.hardware.map { $0 ? "HW" : "SW" } ?? (receiver.trace.total(.decoded) > 0 ? "HW unknown" : "…")
-        let rtt = receiver.clock.map { String(format: "%.1f ms RTT", $0.rttNS / 1e6) } ?? "…"
+        let path = receiver.trace.features.path.snapshot
+        let rtt = path?.rttReading ?? "—"
+        let link = path?.link == .wan ? "WAN" : "LAN"
+        highRTT = path?.highRTT ?? false
         let thermal = ProcessInfo.processInfo.thermalState
         receiver.trace.mark(.thermal, count: thermal.rawValue)
         let charge = UIDevice.current.batteryLevel
         let power = charge >= 0 ? " · \(Int(charge*100))%" : ""
-        info =
-            receiver.trace.failed
-            ? "Timing trace incomplete" : "\(hw) · \(rtt)\(power)" + (thermal.rawValue >= 2 ? " · Hot" : "")
+        let heat = thermal.rawValue >= 2 ? " · Hot" : ""
+        shortInfo = receiver.trace.failed ? "Trace incomplete" : "\(link) · \(rtt)\(heat)"
+        info = receiver.trace.failed ? "Timing trace incomplete" : "\(hw) · \(link) · \(rtt) RTT\(power)\(heat)"
     }
     func disconnect() {
         lookup?.cancel()
@@ -311,6 +316,8 @@ struct PhoneScene: View {
         geometry = nil
         viewport = ViewportState()
         info = "View only"
+        shortInfo = ""
+        highRTT = false
         current?.stop()
     }
     func suspend(background: Bool = false) {
@@ -569,8 +576,21 @@ struct RemoteScreen: View {
                     }.accessibilityLabel("Dev bar").accessibilityShowsLargeContentViewer()
                         .accessibilityValue(input.showDev ? "Expanded" : "Collapsed")
                 }
-                Text(input.hint.isEmpty ? model.info : input.hint).font(.footnote).monospacedDigit()
-                    .lineLimit(1).minimumScaleFactor(0.8)
+                HStack(spacing: 4) {
+                    if model.highRTT {
+                        Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(Color.nearviewControl)
+                            .accessibilityLabel(PathStatistics.relayHint)
+                    }
+                    if input.hint.isEmpty {
+                        ViewThatFits(in: .horizontal) {
+                            Text(model.info).fixedSize()
+                            Text(model.shortInfo.isEmpty ? model.info : model.shortInfo)
+                                .lineLimit(1).minimumScaleFactor(0.8)
+                        }
+                    } else {
+                        Text(input.hint).lineLimit(1).minimumScaleFactor(0.8)
+                    }
+                }.font(.footnote).monospacedDigit()
                 Spacer()
                 Button {
                     model.viewport = ViewportState()

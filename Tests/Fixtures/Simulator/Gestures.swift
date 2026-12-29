@@ -30,6 +30,13 @@ final class CompanionControls: XCTestCase {
         clipboard.coordinate(withNormalizedOffset: CGVector(dx: 0.9, dy: 0.5)).tap()
         XCTAssertTrue(app.staticTexts["Waiting for the other device"].waitForExistence(timeout: 4))
         XCTAssertFalse(buttons["Send Clipboard"].exists)
+        app.swipeUp()
+        for line in [
+            "WAN / Overlay · RTT 98.0 ms", "High RTT / Possible Relay", "Target 2800 kb/s",
+            "Queue 14.0 ms · Jitter 8.4 ms", "Dropped for freshness 52",
+        ] {
+            XCTAssertTrue(app.staticTexts[line].firstMatch.waitForExistence(timeout: 3), line)
+        }
         XCTAssertTrue(buttons["session-end"].isHittable)
         tap("Done")
         tap("Grant mock input")

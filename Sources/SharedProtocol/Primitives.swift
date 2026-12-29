@@ -131,6 +131,8 @@ public enum Stage: String, Codable, CaseIterable {
     case f9 = "F9"
     case f10 = "F10"
     case f11 = "F11"
+    case linkClass, rttUS, minRTTUS, srttUS, jitterUS, queueDelayUS, targetKbps, highRTT, freshnessDrop, freshnessTotal
+    case wanBudget, codedAttemptBytes, encoderSkipped, refinementDeferred, refinementSkipped, recoveryRequested
     case videoActive, videoIdle, videoBytes, videoEnd, refined, textSent, textReceived
     case audioCapture, audioEncode, audioReceive, audioDecode, audioDepth, audioDrop, audioUnavailable
     case gpuDone, drawableWait, gpuBusy, displayFallback, displayInterval, drawableRetry, visible, hidden

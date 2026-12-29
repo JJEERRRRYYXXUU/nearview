@@ -81,6 +81,7 @@ public struct FeatureStatistics: Equatable, Sendable {
 }
 
 public final class FeatureMeter: @unchecked Sendable {
+    public let path = PathMeter()
     private struct Interval {
         var duration: UInt64 = 0, bytes: UInt64 = 0
         var kbps: UInt32? {

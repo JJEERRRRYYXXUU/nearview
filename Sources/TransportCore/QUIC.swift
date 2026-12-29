@@ -23,6 +23,7 @@ enum TLS {
     {
         let quic = NWProtocolQUIC.Options(alpn: policy.protocols)
         quic.direction = .bidirectional
+        if lan.overlay { quic.maxUDPPayloadSize = WANBudget.payload }
         quic.initialMaxStreamsBidirectional = 1
         quic.initialMaxStreamsUnidirectional = 0
         quic.initialMaxData = 8 * 1024 * 1024
@@ -88,8 +89,11 @@ enum TLS {
 public final class QUICLink: @unchecked Sendable {
     public static let port: UInt16 = 49514
     private let connection: NWConnection
-    private let audioConnection: (() throws -> NWConnection)?
-    private let lan: LAN, peer: Fingerprint, server: Bool, audioOnly: Bool
+    private let companionConnection: (() throws -> NWConnection)?
+    private let lan: LAN, peer: Fingerprint, server: Bool, audioOnly: Bool, feedbackOnly: Bool
+    private var pacing = false
+    public var overlay: Bool { lan.overlay }
+    public var feedbackReady: Bool { state.withLock { !$0.expectsFeedback || $0.joined } }
     private let queue = DispatchQueue(label: "nearview.stream", qos: .userInteractive)
     private var framer = Framer()
     private let quality = Locked((rtt: 0.0, loss: 0.0))
@@ -130,7 +134,8 @@ public final class QUICLink: @unchecked Sendable {
     private struct State {
         var started = false, ready = false, closed = false, releasing = false
         var revision = WireRevision.legacy
-        var audio: QUICLink?
+        var audio: QUICLink?, feedback: QUICLink?
+        var expectsFeedback = false, joined = false
         var outbound = OutboundMessages()
     }
     private let state = Locked(State())
@@ -141,14 +146,17 @@ public final class QUICLink: @unchecked Sendable {
     public var onPacket: ((Packet) throws -> Void)?
     public var onClose: ((Fault) -> Void)?
     public var onAudioStream: ((QUICLink) -> Void)?
+    private var onFeedbackStream: ((QUICLink) -> Void)?
     fileprivate init(
         connection: NWConnection, lan: LAN, peer: Fingerprint, server: Bool, audioOnly: Bool = false,
-        audioConnection: (() throws -> NWConnection)? = nil
+        feedbackOnly: Bool = false,
+        companionConnection: (() throws -> NWConnection)? = nil
     ) {
         self.connection = connection
-        self.audioConnection = audioConnection
+        self.companionConnection = companionConnection
         self.audioOnly = audioOnly
-        self.framer = Framer(audioOnly: audioOnly)
+        self.feedbackOnly = feedbackOnly
+        self.framer = Framer(audioOnly: audioOnly, feedbackOnly: feedbackOnly)
         self.lan = lan
         self.peer = peer
         self.server = server
@@ -179,7 +187,8 @@ public final class QUICLink: @unchecked Sendable {
     private func audioStream(_ connection: NWConnection) throws -> QUICLink {
         let child = QUICLink(connection: connection, lan: lan, peer: peer, server: server, audioOnly: true)
         let accepted = state.withLock { s in
-            guard !audioOnly, s.ready, !s.closed, !s.releasing, s.revision == .current, s.audio == nil else {
+            guard !audioOnly, !feedbackOnly, s.ready, !s.closed, !s.releasing, s.revision == .current, s.audio == nil
+            else {
                 return false
             }
             s.audio = child
@@ -192,8 +201,8 @@ public final class QUICLink: @unchecked Sendable {
         return child
     }
     public func openAudio() throws -> QUICLink {
-        guard !server, let audioConnection else { throw Fault.transport }
-        return try audioStream(audioConnection())
+        guard !server, let companionConnection else { throw Fault.transport }
+        return try audioStream(companionConnection())
     }
     fileprivate func acceptAudio(_ connection: NWConnection) {
         guard let child = try? audioStream(connection) else {
@@ -206,6 +215,77 @@ public final class QUICLink: @unchecked Sendable {
                 return
             }
             onAudioStream(child)
+        }
+    }
+    /// A dedicated, mutually pinned connection carries probe feedback and
+    /// controller traffic. The client opens audio only after the join echo,
+    /// so the listener never has to infer a role from arrival timing.
+    public func enableFeedback(
+        session: UInt64, receive: @escaping (Packet) throws -> Void,
+        ready: @escaping () -> Void
+    ) throws {
+        let hello = try Packet(.feedbackJoin, session: session, id: 1)
+        try state.withLock { s in
+            guard !audioOnly, !feedbackOnly, !s.closed, s.ready, s.revision == .current, !s.expectsFeedback else {
+                throw Fault.state
+            }
+            s.expectsFeedback = true
+        }
+        let establish: (QUICLink) -> Void = { [weak self] channel in
+            guard let self, !self.isClosed else {
+                channel.close()
+                return
+            }
+            if !self.server {
+                channel.onReady = { [weak channel] in
+                    guard channel?.send(hello) == true else {
+                        channel?.close()
+                        return
+                    }
+                }
+            }
+            channel.onPacket = { [weak self, weak channel] packet in
+                guard let self, let channel, !self.isClosed, packet.session == session else { throw Fault.stale }
+                if !self.feedbackReady {
+                    guard packet == hello else { throw Fault.unauthorized }
+                    if self.server && !channel.send(hello) { throw Fault.transport }
+                    self.state.withLock { $0.joined = true }
+                    ready()
+                    return
+                }
+                guard packet.kind.usesFeedback else { throw Fault.unauthorized }
+                try receive(packet)
+            }
+            channel.onClose = { [weak self] why in self?.close(why) }
+            channel.start()
+        }
+        if server {
+            onFeedbackStream = establish
+        } else {
+            guard let connection = try companionConnection?() else { throw Fault.transport }
+            establish(try feedbackStream(connection))
+        }
+        queue.asyncAfter(deadline: .now() + 4) { [weak self] in
+            guard let self, !self.feedbackReady else { return }
+            self.close(.timeout)
+        }
+    }
+    private func feedbackStream(_ connection: NWConnection) throws -> QUICLink {
+        let child = QUICLink(connection: connection, lan: lan, peer: peer, server: server, feedbackOnly: true)
+        try state.withLock { s in
+            guard s.expectsFeedback, !s.closed, !s.releasing, s.feedback == nil else { throw Fault.unauthorized }
+            s.feedback = child
+        }
+        return child
+    }
+    fileprivate func acceptFeedback(_ connection: NWConnection) {
+        queue.async { [weak self] in
+            guard let self, let establish = self.onFeedbackStream, let child = try? self.feedbackStream(connection)
+            else {
+                connection.cancel()
+                return
+            }
+            establish(child)
         }
     }
     public func start() {
@@ -229,22 +309,22 @@ public final class QUICLink: @unchecked Sendable {
                     let metadata = connection.metadata(definition: NWProtocolQUIC.definition)
                         as? NWProtocolQUIC.Metadata,
                     let alpn = metadata.negotiatedALPN, let revision = WireRevision(rawValue: alpn),
-                    !audioOnly || revision == .current,
+                    !(audioOnly || feedbackOnly) || revision == .current,
                     metadata.streamIdentifier == 0
                 else {
                     terminate(.unauthorized)
                     return
                 }
-                // ScreenCaptureKit may stop delivering blocks while sound is
-                // quiet. The primary probes cannot keep this connection alive.
-                if audioOnly && !server { metadata.keepAlive = .seconds(2) }
+                // Stationary capture and silence both stop sending media.
+                // A probe on another connection cannot keep them alive.
+                if !server && !feedbackOnly { metadata.keepAlive = .seconds(2) }
                 state.withLock {
                     $0.revision = revision
                     $0.ready = true
                 }
                 onReady?()
                 receive()
-                if server && !audioOnly { observePath() }
+                if server && !audioOnly && !feedbackOnly { observePath() }
             case .failed, .waiting:
                 // A denied Local Network path needs owner consent, never a fallback route.
                 let denied = connection.currentPath?.unsatisfiedReason == .localNetworkDenied
@@ -272,6 +352,7 @@ public final class QUICLink: @unchecked Sendable {
                         guard !self.isClosed, self.server ? p.kind.fromClient : p.kind.fromHost else {
                             throw Fault.unauthorized
                         }
+                        if p.kind.usesFeedback && self.state.snapshot.expectsFeedback { throw Fault.unauthorized }
                         try self.onPacket?(p)
                     }
                 }
@@ -285,14 +366,21 @@ public final class QUICLink: @unchecked Sendable {
         }
     }
     @discardableResult
-    public func send(_ packet: Packet, completion: (() -> Void)? = nil) -> Bool {
+    public func send(_ packet: Packet, budget: WANBudget? = nil, completion: (() -> Void)? = nil) -> Bool {
+        if packet.kind.usesFeedback, let route = state.withLock({ s -> State? in s.expectsFeedback ? s : nil }) {
+            guard !route.closed, !route.releasing, route.joined, let child = route.feedback else { return false }
+            return child.send(packet, completion: completion)
+        }
+        if feedbackOnly && !packet.kind.usesFeedback && packet.kind != .feedbackJoin { return false }
+        if !feedbackOnly && packet.kind == .feedbackJoin { return false }
+        if budget != nil && packet.kind != .picture && packet.kind != .timedPicture { return false }
         guard (packet.kind == .opus || packet.kind == .audioJoin) == audioOnly,
             server ? packet.kind.fromHost : packet.kind.fromClient
         else { return false }
         let admission = state.withLock { s -> OutboundMessages.Admission? in
             guard s.ready, !s.closed, !s.releasing else { return nil }
             if audioOnly && s.outbound.count >= 4 { return nil }
-            return s.outbound.enqueue(packet, completion: completion)
+            return s.outbound.enqueue(packet, budget: budget, completion: completion)
         }
         switch admission {
         case .schedule: queue.async { [weak self] in self?.drain() }
@@ -305,10 +393,16 @@ public final class QUICLink: @unchecked Sendable {
         return true
     }
     private func drain() {
+        guard !pacing else { return }
         while let item = state.withLock({ s -> OutboundMessages.Item? in
             guard !s.closed, !s.releasing else { return nil }
             return s.outbound.next()
         }) {
+            if let budget = item.budget, item.size > budget.quantum {
+                pacing = true
+                writeVideo(item.packet.encoded, offset: 0, budget: budget, completion: item.completion)
+                return
+            }
             let bytes = item.size
             let completion = item.completion
             connection.send(
@@ -325,6 +419,34 @@ public final class QUICLink: @unchecked Sendable {
                 })
         }
     }
+    /// One write at a time. Neither a timer nor contentProcessed can accumulate
+    /// a batch of future sends. Cancelling a session discards the unsent suffix.
+    private func writeVideo(_ data: Data, offset: Int, budget: WANBudget, completion: (() -> Void)?) {
+        guard !isClosed else { return }
+        let end = min(data.count, offset + budget.quantum)
+        let deadline = DispatchTime.now() + .nanoseconds(Int(budget.durationNS(bytes: end - offset)))
+        connection.send(
+            content: data.subdata(in: offset..<end),
+            completion: .contentProcessed { [weak self] error in
+                guard let self, !self.isClosed else { return }
+                if error != nil {
+                    self.terminate(.transport)
+                    return
+                }
+                if end < data.count {
+                    self.queue.asyncAfter(deadline: deadline) { [weak self] in
+                        self?.writeVideo(data, offset: end, budget: budget, completion: completion)
+                    }
+                } else {
+                    self.state.withLock { s in
+                        if !s.closed { s.outbound.completed(bytes: data.count) }
+                    }
+                    self.pacing = false
+                    completion?()
+                    self.drain()
+                }
+            })
+    }
     /// Best effort before background suspension. The host also revokes on link loss or lease expiry.
     public func releaseAndClose(_ packet: Packet) {
         guard !server, packet.kind == .release,
@@ -336,6 +458,11 @@ public final class QUICLink: @unchecked Sendable {
             })
         else {
             close()
+            return
+        }
+        if let child = state.snapshot.feedback {
+            child.releaseAndClose(packet)
+            DispatchQueue.global(qos: .userInitiated).asyncAfter(deadline: .now() + 0.08) { [self] in close() }
             return
         }
         let data = packet.encoded
@@ -356,6 +483,7 @@ public final class QUICLink: @unchecked Sendable {
             return true
         }
         guard first else { return }
+        state.snapshot.feedback?.close()
         state.snapshot.audio?.close()
         connection.cancel()
         queue.async { [self] in
@@ -363,6 +491,7 @@ public final class QUICLink: @unchecked Sendable {
             let callback = onClose
             onReady = nil
             onAudioStream = nil
+            onFeedbackStream = nil
             onClose = nil
             onPacket = nil
             callback?(reason)
@@ -381,6 +510,9 @@ public final class QUICHost: @unchecked Sendable {
     private let admitted = Locked<NWConnectionGroup?>(nil)
     private let companion = Locked<NWConnectionGroup?>(nil)
     private let allowAudio = Locked(false)
+    private let controlGroup = Locked<NWConnectionGroup?>(nil)
+    private let allowFeedback = Locked(false)
+    public func enableFeedback() { allowFeedback.withLock { $0 = true } }
     /// A second, independently flow-controlled QUIC connection to the same
     /// listener is admitted only after an audio-capable authenticated hello.
     public func enableAudio() { allowAudio.withLock { $0 = true } }
@@ -420,6 +552,28 @@ public final class QUICHost: @unchecked Sendable {
                 guard existing == nil else { return false }
                 existing = group
                 return true
+            }
+            if !first && self.allowFeedback.snapshot
+                && self.controlGroup.withLock({ groupSlot in
+                    guard groupSlot == nil else { return false }
+                    groupSlot = group
+                    return true
+                })
+            {
+                guard let main = self.active.snapshot, !main.isClosed, !self.stopped.snapshot else {
+                    group.cancel()
+                    return
+                }
+                group.newConnectionHandler = { [weak self, weak main] connection in
+                    guard let self, let main, !self.stopped.snapshot, self.lan.accepts(connection.endpoint)
+                    else {
+                        connection.cancel()
+                        return
+                    }
+                    main.acceptFeedback(connection)
+                }
+                group.start(queue: self.queue)
+                return
             }
             if !first {
                 guard self.allowAudio.snapshot, let main = self.active.snapshot, !main.isClosed,
@@ -482,6 +636,7 @@ public final class QUICHost: @unchecked Sendable {
     public func stop() {
         stopped.withLock { $0 = true }
         listener.cancel()
+        controlGroup.snapshot?.cancel()
         companion.snapshot?.cancel()
         admitted.snapshot?.cancel()
         let link = active.withLock { s -> QUICLink? in

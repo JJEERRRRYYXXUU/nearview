@@ -36,6 +36,7 @@ public struct Continuity {
 public struct OutboundMessages {
     public struct Item {
         public let packet: Packet
+        public let budget: WANBudget?
         public let completion: (() -> Void)?
         public var size: Int { Packet.header + packet.body.count }
     }
@@ -44,8 +45,10 @@ public struct OutboundMessages {
     public private(set) var bytes = 0, count = 0
     public var queued: Int { waiting.count }
     public init() {}
-    public mutating func enqueue(_ packet: Packet, completion: (() -> Void)? = nil) -> Admission {
-        let item = Item(packet: packet, completion: completion)
+    public mutating func enqueue(_ packet: Packet, budget: WANBudget? = nil, completion: (() -> Void)? = nil)
+        -> Admission
+    {
+        let item = Item(packet: packet, budget: budget, completion: completion)
         if let previous = waiting.last, completion == nil, previous.completion == nil,
             packet.canReplaceMotion(previous.packet)
         {

@@ -211,6 +211,7 @@ def main():
             "vsync.json",
             "wifi.json",
             "companion.json",
+            "wan.json",
             "ios-simulator-v02.json",
         ]:
             if (folder / name).exists():

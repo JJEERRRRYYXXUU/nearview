@@ -11,6 +11,13 @@ public final class AudioJitterBuffer: @unchecked Sendable {
     private var ring = [Float](repeating: 0, count: capacity * 2)
     private var stamps = [UInt64](repeating: 0, count: capacity / OpusPacket.frames)
     private var head = 0, count = 0
+    private var highWater = capacity
+    public func constrainForWAN() {
+        lock.withLock {
+            highWater = OpusPacket.frames * 4
+            if count > highWater { clear() }
+        }
+    }
     private var playing = false, muted = false, closed = false
     private var volume: Float = 1
     private var played: UInt64 = 0
@@ -42,7 +49,7 @@ public final class AudioJitterBuffer: @unchecked Sendable {
         lock.withLock {
             guard !muted, volume > 0, !closed else { return 0 }
             var dropped = 0
-            if count + OpusPacket.frames > Self.capacity {
+            if count + OpusPacket.frames > highWater {
                 let discard = count - (Self.target - OpusPacket.frames)
                 dropped = (discard + OpusPacket.frames - 1) / OpusPacket.frames
                 head = (head + discard) % Self.capacity

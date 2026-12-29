@@ -51,6 +51,9 @@ public struct LAN: Equatable, Sendable {
                 && label.utf8.allSatisfy { (97...122).contains($0) || (48...57).contains($0) || $0 == 45 }
         }
     }
+    public static func overlayDestination(_ value: String) -> Bool {
+        isCGNAT(value) || ula(value) != nil || (isPrivateName(value) && value.lowercased().hasSuffix(".ts.net"))
+    }
     public static func validCandidate(_ s: String) -> Bool { numeric(s) != nil || isPrivateName(s) }
 
     private static func bytes(_ address: String) -> Data? {

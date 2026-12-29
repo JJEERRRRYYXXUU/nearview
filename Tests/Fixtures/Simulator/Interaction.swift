@@ -34,6 +34,13 @@ private final class TouchSink: InputInjector {
         inbox.submit(try video.frame(id: 3))
         let clipboard = ClipboardChannel(trace: trace)
         clipboard.bind(session: 11, negotiated: .clipboardTextV1) { $0.kind == .textConsent }
+        trace.features.path.receive(
+            try PathStatistics(
+                link: .wan, targetKbps: 2800, latestUS: 98_000, minimumUS: 81_000,
+                smoothedUS: 95_000, jitterUS: 8400, freshnessDrops: 52))
+        model.highRTT = true
+        model.info = "HW · WAN · 98.0 ms RTT"
+        model.shortInfo = "WAN · 98.0 ms"
         model.tools.attach(
             clipboard, audio: try AudioPlayback(trace: trace, useDevice: false),
             statistics: trace.features)

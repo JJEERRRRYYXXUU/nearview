@@ -482,6 +482,10 @@ def report(data, folder):
             simulator_report(json.loads((folder / "ios-simulator-v02.json").read_text())),
             "## v0.1 measurements",
         ]
+    if (folder / "wan.json").is_file():
+        from wan import report as wan_report
+
+        lines.insert(1, wan_report(json.loads((folder / "wan.json").read_text())))
     (folder.parent / "BENCHMARKS.md").write_text("\n\n".join(lines) + "\n")
 
 

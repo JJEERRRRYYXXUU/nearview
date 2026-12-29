@@ -19,6 +19,7 @@ import Verification
               [--paced | --metal-link] [--double | --triple] [--sync | --nosync] [--low-latency] [--zero-delay] [--speed] [--on-change] [--refresh] [--after-first-frame] [--session-metrics] [--toggle-sync]
               [--cover | --pressure]   intentional interruptions, excluded from timing results
           bench [frames] [--smoke] [--resume]   encoder and transport comparison
+          wan                          deterministic cellular and step response
           faults [seconds]             deterministic accelerated replay
           impaired [frames] [--protected]      real loopback with modeled loss
           soak [seconds]               real-time hardware and offscreen Metal endurance
@@ -68,6 +69,7 @@ import Verification
             case "revoke": try InteractiveLab(trace: Trace()).exercise(events: 9, revokeDevice: true)
             case "impaired":
                 try ImpairedLoop.run(frames: number(600), save: true, protected: options.contains("--protected"))
+            case "wan": try WANChecks.save()
             case "faults": try ImpairmentChecks.run(seconds: number(600), save: true)
             case "quality":
                 let result = try QualityChecks.test()

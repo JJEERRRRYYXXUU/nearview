@@ -18,6 +18,11 @@ public final class AudioPlayback: @unchecked Sendable {
     private var engine: AVAudioEngine?
     private var last: UInt64 = 0, lastTime: UInt64 = 0
     private var minimumTransit: Double?
+    private let maximumLatenessMS = Locked(80)
+    public func constrainDelay() {
+        maximumLatenessMS.withLock { $0 = 55 }
+        buffer.constrainForWAN()
+    }
     private var lastArrival: UInt64 = 0, stableLate = 0
     private let channel = Locked<QUICLink?>(nil)
     public var onDecoded: ((OpusPacket, StereoBlock) -> Void)?
@@ -74,7 +79,7 @@ public final class AudioPlayback: @unchecked Sendable {
         let transit = Double(now) - Double(packet.timestamp)
         let baseline = min(transit, (minimumTransit ?? transit) + 20_000)
         minimumTransit = baseline
-        if transit - baseline > 80_000_000 {
+        if transit - baseline > Double(maximumLatenessMS.snapshot) * 1e6 {
             // Ignore a burst of delayed reliable packets. A sustained, paced
             // stream at a new path delay should recover without seconds of silence.
             let paced = (5_000_000...18_000_000).contains(gap) && (5_000_000...18_000_000).contains(sourceGap)

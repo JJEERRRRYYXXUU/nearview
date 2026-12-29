@@ -18,7 +18,35 @@ Find the report in `.build/reports/nearview-session-<UTC timestamp>.md` with `op
 
 The Swift suite negotiates each wire revision, round-trips QR data, verifies a one-use enrollment proof and exercises approval, refusal, expiry and route switches. It tests native planar and packed PCM assembly, multi-block capture bursts, stereo Opus, a bounded jitter buffer, independent 120 ms media stalls, silence beyond the QUIC idle timeout and AVAudioEngine offline rendering. The quiet-screen test requests one recovery IDR without a new capture. Clipboard cases use two uniquely named, disposable AppKit boards or in-memory channels. No test needs the general pasteboard.
 
-To test the actual v0.1.0 release in both directions, run `python3 -B Scripts/check-compatibility.py` in a checkout with that local tag. The driver verifies the tag, extracts its libraries under `.build/` and compiles one fixture against each version. Four hardware loopbacks each require 60 decoded frames with v1 counters, no control grant and no selected v2 extensions. This test does not fetch or switch branches.
+Run `python3 -B Scripts/check-compatibility.py` with the local v0.1.0 tag and the v0.2 baseline at `10cd86c0b9e1`. The driver builds unmodified historical libraries and the working sources in separate temporary directories. Eight hardware loopbacks exercise each codec in each direction against each peer. Each requires 60 decoded frames, View Only and the expected legacy capabilities. No branch switch or fetch occurs.
+
+## WAN and LAN comparison
+
+The [WAN tests](Tests/NearviewTests/WANTests.swift) replay direct cellular, bursty high-RTT and stepped links with a fixed seed and nine additional deterministic sequences. They also hold a real QUIC video callback during synthetic input, Opus and lease cleanup. The hardware check inspects both codecs, rejects oversized refinements and verifies that the next motion has room. A separate presentation test withholds a drawable callback and replaces 99 obsolete frames.
+
+For a model-only replay, run `swift run -c release nearview-lab wan` and read `.build/wan.json`. To repeat the [paired comparison](BENCHMARKS.md#wan-control-and-lan-parity), run the following in the project root without concurrent hardware tests. Use a fresh output folder on each run. These commands leave previous measurements alone.
+
+~~~sh
+set -e
+repo="$PWD"
+mkdir -p .build
+out="$(mktemp -d "$repo/.build/wan-compare.XXXXXX")"
+mkdir "$out/reference"
+git archive 10cd86c0b9e1 | tar -xf - -C "$out/reference"
+(
+  cd "$out/reference"
+  swift build -c release --product nearview-lab
+)
+swift build -c release --product nearview-lab --scratch-path "$out/current"
+(
+  cd "$out"
+  python3 -B "$repo/Scripts/wan.py" \
+    --baseline "$out/reference/.build/release/nearview-lab" \
+    --candidate "$out/current/release/nearview-lab"
+)
+~~~
+
+The [comparison driver](Scripts/wan.py) validates both trace streams, balances trial order and emits numeric aggregates at `$out/.build/wan-report.json`. The saved [WAN aggregate](Benchmarks/wan.json) feeds `python3 -B Scripts/results.py --rebuild`. Run `python3 -B Scripts/verify-report.py` to verify the generated tables. A passing loopback result does not rule out regressions on a particular radio or display.
 
 For repeatable one-clock measurements using generated pixels and tones, run
 
