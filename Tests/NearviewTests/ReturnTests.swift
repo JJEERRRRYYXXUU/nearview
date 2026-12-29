@@ -6,7 +6,7 @@ import InputCore
 import MediaCore
 import SharedProtocol
 import Testing
-import TransportCore
+@testable import TransportCore
 import Verification
 
 private final class TrackedCapture: AudioFrameSource, @unchecked Sendable {
@@ -50,6 +50,26 @@ extension VerificationTests {
             guard Mono.ns < timeout else { throw CheckError("Reconnect timeout: \(label)") }
             try await Task.sleep(for: .milliseconds(5))
         }
+    }
+
+    @Test func interruptedPictureRequiresFreshConnection() throws {
+        let image = try Packet(.picture, session: 7, id: 11, body: Data(repeating: 0, count: 512))
+        let complete = image.encoded
+        for split in [1, Packet.header - 1, Packet.header, complete.count - 1] {
+            var framer = Framer(audioOnly: false)
+            #expect(try framer.push(complete.prefix(split)).isEmpty)
+            #expect(try QUICLink.receiveEnd(framer, final: false, failed: false) == nil)
+            for final in [false, true] {
+                #expect(try QUICLink.receiveEnd(framer, final: final, failed: true) == .transport)
+            }
+            #expect(throws: Fault.malformed) { try QUICLink.receiveEnd(framer, final: true, failed: false) }
+        }
+        var fresh = Framer(audioOnly: false)
+        #expect(try fresh.push(complete) == [image])
+        #expect(try QUICLink.receiveEnd(fresh, final: true, failed: false) == .closed)
+        var invalid = complete
+        invalid[6] = 1
+        #expect(throws: Fault.malformed) { try fresh.push(invalid) }
     }
 
     @Test func viewerIntentCutoffs() throws {
@@ -125,7 +145,10 @@ extension VerificationTests {
                 viewer?.send(p.kind, id: p.id, body: p.body) ?? false
             }
             let cutoff = Locked<Fault?>(nil)
-            viewer.onStop = { fault in cutoff.withLock { $0 = fault } }
+            viewer.onStop = { fault in
+                remote.invalidate()
+                cutoff.withLock { $0 = fault }
+            }
             viewer.onView = { remote.setGeometry($0.generation) }
             viewer.onControl = { try remote.receive($0) }
             viewer.start()
@@ -163,7 +186,6 @@ extension VerificationTests {
                 #expect(intent.resume() == nil)
                 break
             }
-            remote.invalidate()
             if cycle == 5 {
                 // No release packet from the viewer. The host must clear the
                 // ledger as soon as its watchdog declares a transport timeout.
@@ -172,8 +194,10 @@ extension VerificationTests {
                 try await until("timeout propagated") { cutoff.snapshot != nil }
                 let failure = try #require(cutoff.snapshot)
                 let delay = intent.retryDelayMS(for: failure)
-                #expect(delay == 0 && intent.endpoint == endpoint)
+                #expect(delay == 0 && intent.endpoint == endpoint, "Host timeout surfaced as \(failure)")
+                #expect(!remote.interactive)
             } else {
+                remote.invalidate()
                 if cycle == 6 { intent.cancel() }
                 intent.suspend()
                 viewer.stop()

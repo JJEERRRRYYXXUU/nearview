@@ -342,6 +342,15 @@ public final class QUICLink: @unchecked Sendable {
         }
         connection.start(queue: queue)
     }
+    // A cancelled transport can lose the suffix of a paced picture. Discard
+    // the entire framer on either kind of termination. Only an orderly FIN
+    // asserts that the peer has finished sending complete messages.
+    static func receiveEnd(_ framer: SharedProtocol.Framer, final: Bool, failed: Bool) throws -> Fault? {
+        if failed { return .transport }
+        guard final else { return nil }
+        try framer.finish()
+        return .closed
+    }
     private func receive() {
         guard !isClosed else { return }
         connection.receive(minimumIncompleteLength: 1, maximumLength: 65536) { [weak self] data, _, last, error in
@@ -356,9 +365,10 @@ public final class QUICLink: @unchecked Sendable {
                         try self.onPacket?(p)
                     }
                 }
-                if last || error != nil {
-                    try self.framer.finish()
-                    self.terminate(.closed)
+                // Parse received bytes first. A complete, invalid header or
+                // payload remains terminal even when an error accompanies it.
+                if let reason = try Self.receiveEnd(self.framer, final: last, failed: error != nil) {
+                    self.terminate(reason)
                     return
                 }
                 self.receive()

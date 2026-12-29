@@ -52,7 +52,7 @@ For example, a view-only hello using session 1 and ID 1 is 30 bytes. Test vector
 00 00 00 00 00 00 00 01 00 00 00 02 00 0f
 ```
 
-The incremental [framer](Sources/SharedProtocol/Wire.swift) validates the header before accepting the body and caps each receive increment at 65,536 bytes. Reject a wrong magic, version, reserved field, zero ID, invalid length, unauthorized direction or incomplete final frame. Framing, session and negotiation failures close the stream. Invalid or stale input actions have no effect. There is no scan-ahead to resume after malformed framing.
+The incremental [framer](Sources/SharedProtocol/Wire.swift) validates the header before accepting the body and caps each receive increment at 65,536 bytes. Reject a wrong magic, version, reserved field, zero ID, invalid length, unauthorized direction or incomplete final frame. Framing, session and negotiation failures close the stream. Invalid or stale input actions have no effect. There is no scan-ahead to resume after malformed framing. An orderly FIN with partial bytes is malformed. A transport error discards any unfinished suffix, including a partially paced picture. It can trigger a new authenticated View Only connection for the same attended share. A complete invalid message remains terminal even when accompanied by a transport error.
 
 ## Channel map
 
