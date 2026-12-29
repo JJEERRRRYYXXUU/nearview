@@ -1,0 +1,114 @@
+#if os(iOS) && targetEnvironment(simulator)
+@testable import ClientCore
+import Foundation
+import MediaCore
+import NativePeer
+import SharedProtocol
+import SwiftUI
+import TransportCore
+import UIKit
+
+/// Disposable Simulator only. Drive the production phone scene with in-memory
+/// enrollment, and observe the real lifecycle callbacks without invoking them.
+@main struct PeerStreamProbeApp: App {
+    @StateObject var test = DirectCheck()
+    var body: some Scene {
+        WindowGroup {
+            PhoneScene(model: test.phone, pairing: test.pairing)
+                .task { await test.run() }
+                .onReceive(NotificationCenter.default.publisher(for: UIApplication.didEnterBackgroundNotification)) {
+                    _ in
+                    test.background()
+                }
+        }
+    }
+}
+
+@MainActor final class DirectCheck: ObservableObject {
+    let phone = PhoneModel()
+    let pairing = Pairing(.phone, vault: .inMemory(), engine: NativePeers.engine)
+    private var once = false
+    var pauses = 0
+    var stage = "start"
+    func url(_ name: String) -> URL { FileManager.default.temporaryDirectory.appendingPathComponent("nvcheck-" + name) }
+    func send(_ name: String, _ value: String = "ok") {
+        do { try Data(value.utf8).write(to: url(name), options: .atomic) } catch {
+            fatalError("Could not signal test driver")
+        }
+    }
+    func wait(_ name: String, _ ready: () -> Bool) async throws {
+        stage = name
+        for _ in 0..<650 {
+            if ready() { return }
+            try await Task.sleep(for: .milliseconds(60))
+        }
+        throw Fault.timeout
+    }
+    func file(_ name: String) async throws -> String {
+        try await wait(name) { FileManager.default.fileExists(atPath: url(name).path) }
+        let path = url(name)
+        let value = try String(contentsOf: path, encoding: .utf8)
+        try FileManager.default.removeItem(at: path)
+        return value
+    }
+    func background() {
+        pauses += 1
+        send(
+            "covered-\(pauses)",
+            (phone.veiled && phone.receiver == nil && phone.geometry == nil && !phone.interactive) ? "ok" : "failed")
+    }
+    func run() async {
+        guard !once else { return }
+        once = true
+        do {
+            try await wait("renderer") { phone.rendererReady && !phone.veiled && pairing.supportsDirect }
+            send("ready")
+            let code = try await file("code")
+            pairing.review(code)
+            pairing.relay = .direct
+            guard let host = pairing.directOffer?.pin, let pin = pairing.localPin, pairing.direct,
+                pairing.directOffer?.hasLAN == true, pairing.validPolicy
+            else { throw Fault.state }
+            send("host", host.display)
+            send("viewer", pin.display)
+            guard try await file("review") == "match" else { throw Fault.unauthorized }
+            pairing.joinDirect()
+            try await wait("pair") { !pairing.busy && pairing.saved == host }
+            send("paired")
+            guard try await file("armed") == "ok" else { throw Fault.state }
+            phone.connect(pairing)
+            var sharing: UInt64?
+            weak var previous: Receiver?
+            for cycle in 0...5 {
+                try await wait("connect-\(cycle)") {
+                    guard let rx = self.phone.receiver, rx !== previous else { return false }
+                    return rx.active && rx.isDirect && self.phone.geometry != nil && !self.phone.veiled
+                        && rx.sharingGeneration != nil && rx.clock != nil
+                }
+                guard let rx = phone.receiver, let generation = rx.sharingGeneration, generation > 0,
+                    sharing == nil || generation == sharing
+                else { throw Fault.unauthorized }
+                sharing = generation
+                previous = rx
+                try await wait("media-\(cycle)") {
+                    guard let path = rx.trace.features.path.transport else { return false }
+                    return path.route != .relay && rx.trace.total(.gpuDone) > 20 && rx.trace.total(.audioDecode) > 15
+                        && self.phone.info.contains(path.route.rawValue)
+                }
+                guard !phone.interactive && rx.trace.total(.failure) == 0 && phone.receiver === rx && !phone.veiled
+                else { throw Fault.state }
+                send(
+                    "view-\(cycle)",
+                    "\(rx.trace.total(.gpuDone)) \(rx.trace.total(.audioDecode)) \(phone.info.contains("LAN") ? "LAN":"direct")"
+                )
+                if cycle < 5 { try await wait("background-\(cycle)") { self.pauses > cycle } }
+            }
+            try await wait("final-stop") {
+                phone.receiver == nil && !phone.reconnecting && !phone.interactive && phone.geometry == nil
+                    && phone.message == "Sharing ended on the Mac."
+            }
+            send("stopped")
+        } catch { send("error", stage) }
+    }
+}
+#endif

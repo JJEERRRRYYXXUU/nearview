@@ -109,7 +109,17 @@ def read_ipa(ipa, tag):
             libraries = subprocess.check_output(["xcrun", "otool", "-L", path])
             require(b"PrivateFrameworks" not in libraries and b"VideoToolbox.framework" in libraries,
                     "Unexpected linkage")
+            if tuple(map(int, TAG.fullmatch(tag).groups())) >= (0, 3, 0):
+                require_v3(binary, libraries)
     return info
+
+
+def require_v3(binary, libraries):
+    # The Swift package can also build without its optional native dependency.
+    # Never accept such a fallback in a v3 Host or Phone release.
+    require(all(value in binary for value in (b"nearview/pair/3", b"nearview/3", b"nearview://pair/3/",
+                                              b"Direct P2P", b"notify_network_change", b"iroh"))
+            and b"libresolv" in libraries, "Missing native v3 peer transport")
 
 
 def parse_date(value):
@@ -169,7 +179,7 @@ def generate(prior, info, size, date, description):
     versions.sort(key=version_key, reverse=True)
     icon = f"{RELEASES}/v{versions[0]['version']}/Nearview.png"
     app = dict(name="Nearview", bundleIdentifier=info["CFBundleIdentifier"], developerName="Nearview Contributors",
-               localizedDescription="View one Mac window or display over a private network. Control requires local approval.",
+               localizedDescription="View one Mac window or display over Wi-Fi or cellular with encrypted QUIC and stereo audio. Control requires local approval.",
                iconURL=icon, versions=versions, appPermissions=permissions(info))
     source = dict(name="Nearview", identifier="local.nearview.source", sourceURL=SOURCE, apps=[app], news=[])
     validate(source)

@@ -1,0 +1,322 @@
+//! Ordered, grant-scoped input. Keys and pointer buttons share a single LIFO
+//! release order. Sticky state is just a held USB modifier, never a UI-only flag.
+use crate::{
+    wire::{Kind, Packet, Reader},
+    Error, Result,
+};
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum Control {
+    Key(u16),
+    Button(u8),
+}
+
+impl Control {
+    pub fn valid(self) -> bool {
+        matches!(self, Self::Key(4..=56|58..=69|73..=82|224..=231)|Self::Button(1|2))
+    }
+    pub fn modifier(self) -> bool {
+        matches!(self, Self::Key(224..=231))
+    }
+}
+
+#[derive(Clone, Eq, PartialEq)]
+pub enum Action {
+    Change(Control, bool),
+    Text(String),
+    Absolute(u32, u32),
+    Relative(i64, i64),
+    Scroll(i64, i64),
+}
+
+impl Action {
+    pub fn kind(&self) -> Kind {
+        match self {
+            Self::Change(..) | Self::Text(_) => Kind::Input,
+            _ => Kind::Motion,
+        }
+    }
+    fn valid(&self) -> bool {
+        match self {
+            Self::Change(control, _) => control.valid(),
+            Self::Text(value) => {
+                !value.is_empty() && value.len() <= 1024 && !value.chars().any(char::is_control)
+            }
+            Self::Absolute(x, y) => *x <= 1_000_000 && *y <= 1_000_000,
+            Self::Relative(x, y) | Self::Scroll(x, y) => {
+                x.unsigned_abs() <= 1 << 42 && y.unsigned_abs() <= 1 << 42
+            }
+        }
+    }
+    pub fn packet(&self, session: u64, grant: u64, geometry: u64, id: u64) -> Result<Packet> {
+        if grant == 0 || geometry == 0 || !self.valid() {
+            return Err(Error::Malformed);
+        }
+        let mut body = grant.to_be_bytes().to_vec();
+        body.extend_from_slice(&geometry.to_be_bytes());
+        match self {
+            Self::Change(Control::Key(k), down) => {
+                body.push(1);
+                body.extend_from_slice(&k.to_be_bytes());
+                body.push(*down as u8);
+            }
+            Self::Change(Control::Button(b), down) => body.extend_from_slice(&[2, *b, *down as u8]),
+            Self::Text(value) => {
+                body.push(3);
+                body.extend_from_slice(&(value.len() as u16).to_be_bytes());
+                body.extend_from_slice(value.as_bytes());
+            }
+            Self::Absolute(x, y) => {
+                body.push(4);
+                body.extend_from_slice(&x.to_be_bytes());
+                body.extend_from_slice(&y.to_be_bytes());
+            }
+            Self::Relative(x, y) | Self::Scroll(x, y) => {
+                body.push(if matches!(self, Self::Relative(..)) {
+                    5
+                } else {
+                    6
+                });
+                body.extend_from_slice(&x.to_be_bytes());
+                body.extend_from_slice(&y.to_be_bytes());
+            }
+        }
+        Packet::new(self.kind(), session, id, body)
+    }
+    pub fn decode(packet: &Packet, grant: u64, geometry: u64) -> Result<Self> {
+        let mut r = Reader(&packet.body);
+        if r.id()? != grant || r.id()? != geometry {
+            return Err(Error::ViewOnly);
+        }
+        let action = match r.u8()? {
+            1 => Self::Change(Control::Key(r.u16()?), r.bit()?),
+            2 => Self::Change(Control::Button(r.u8()?), r.bit()?),
+            3 => {
+                let n = r.u16()?;
+                Self::Text(
+                    std::str::from_utf8(r.take(n.into())?)
+                        .map_err(|_| Error::Malformed)?
+                        .into(),
+                )
+            }
+            4 => Self::Absolute(r.u32()?, r.u32()?),
+            5 => Self::Relative(
+                i64::from_be_bytes(r.array()?),
+                i64::from_be_bytes(r.array()?),
+            ),
+            6 => Self::Scroll(
+                i64::from_be_bytes(r.array()?),
+                i64::from_be_bytes(r.array()?),
+            ),
+            _ => return Err(Error::Malformed),
+        };
+        r.finish()?;
+        if !action.valid() || action.kind() != packet.kind {
+            return Err(Error::Malformed);
+        }
+        Ok(action)
+    }
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum Cutoff {
+    Disconnect,
+    Background,
+    HostStop,
+    ScreenLock,
+    Revoke,
+    Geometry,
+    SendFailed,
+}
+
+#[derive(Clone, Default)]
+pub struct Ledger {
+    held: Vec<Control>,
+    totals: [(i64, i64); 2],
+}
+impl Ledger {
+    pub fn held(&self) -> &[Control] {
+        &self.held
+    }
+    pub fn apply(&mut self, action: &Action) -> Result<()> {
+        if !action.valid() {
+            return Err(Error::Malformed);
+        }
+        match action {
+            Action::Change(key, true) => {
+                if self.held.contains(key) || self.held.len() >= 32 {
+                    return Err(Error::State);
+                }
+                self.held.push(*key);
+            }
+            Action::Change(key, false) => {
+                let pos = self
+                    .held
+                    .iter()
+                    .position(|held| held == key)
+                    .ok_or(Error::State)?;
+                self.held.remove(pos);
+            }
+            Action::Text(_) if !self.held.is_empty() => return Err(Error::State),
+            Action::Relative(x, y) | Action::Scroll(x, y) => {
+                let index = usize::from(matches!(action, Action::Scroll(..)));
+                let (px, py) = self.totals[index];
+                if x.abs_diff(px) > 1 << 20 || y.abs_diff(py) > 1 << 20 {
+                    return Err(Error::Malformed);
+                }
+                self.totals[index] = (*x, *y);
+            }
+            _ => {}
+        }
+        Ok(())
+    }
+    pub fn cutoff(&mut self, _why: Cutoff) -> Vec<Control> {
+        self.totals = Default::default();
+        self.held.drain(..).rev().collect()
+    }
+}
+
+/// No external UI can grant a session. Only a validated host grant on its
+/// authenticated channel can feed this sender. An epoch fences delayed UI jobs.
+#[derive(Default)]
+pub struct Sender {
+    session: u64,
+    geometry: u64,
+    grant: u64,
+    last: u64,
+    ledger: Ledger,
+    challenge: u64,
+}
+impl Sender {
+    pub fn new(session: u64, geometry: u64) -> Result<Self> {
+        if session == 0 || geometry == 0 {
+            return Err(Error::State);
+        }
+        Ok(Self {
+            session,
+            geometry,
+            ..Self::default()
+        })
+    }
+    pub fn change_geometry(&mut self, next: u64) -> Result<Vec<Control>> {
+        if next == 0 || next == self.geometry {
+            return Err(Error::State);
+        }
+        self.geometry = next;
+        Ok(self.cutoff(Cutoff::Geometry))
+    }
+    pub fn interactive(&self) -> bool {
+        self.grant != 0
+    }
+    pub fn held(&self) -> &[Control] {
+        self.ledger.held()
+    }
+    pub fn receive(&mut self, packet: &Packet) -> Result<Option<Packet>> {
+        if packet.session != self.session {
+            return Err(Error::State);
+        }
+        let mut r = Reader(&packet.body);
+        let value = r.id()?;
+        match packet.kind {
+            Kind::Grant => {
+                if self.interactive() || r.id()? != self.geometry {
+                    return Err(Error::State);
+                }
+                r.finish()?;
+                self.grant = value;
+                self.challenge = 0;
+            }
+            Kind::Revoke => {
+                r.finish()?;
+                if self.grant == value {
+                    self.cutoff(Cutoff::Revoke);
+                }
+            }
+            Kind::Challenge => {
+                r.finish()?;
+                if self.interactive() && packet.id > self.challenge {
+                    self.challenge = packet.id;
+                    return Packet::new(
+                        Kind::Heartbeat,
+                        self.session,
+                        packet.id,
+                        packet.body.clone(),
+                    )
+                    .map(Some);
+                }
+            }
+            _ => return Err(Error::Unsupported),
+        }
+        Ok(None)
+    }
+    /// Validate the complete shortcut before transmitting any edge. The owner
+    /// must call cutoff(SendFailed) and close the link on a partial write.
+    pub fn batch(&mut self, actions: &[Action]) -> Result<Vec<Packet>> {
+        if !self.interactive() {
+            return Err(Error::ViewOnly);
+        }
+        if actions.is_empty() || actions.len() > 64 {
+            return Err(Error::Malformed);
+        }
+        let mut ledger = self.ledger.clone();
+        let mut id = self.last;
+        let mut out = Vec::with_capacity(actions.len());
+        for action in actions {
+            ledger.apply(action)?;
+            id = id.checked_add(1).ok_or(Error::State)?;
+            out.push(action.packet(self.session, self.grant, self.geometry, id)?);
+        }
+        self.ledger = ledger;
+        self.last = id;
+        Ok(out)
+    }
+    pub fn chord(&mut self, keys: &[u16]) -> Result<Vec<Packet>> {
+        if keys.is_empty() || keys.len() > 5 {
+            return Err(Error::State);
+        }
+        let (last, modifiers) = keys.split_last().ok_or(Error::Malformed)?;
+        if Control::Key(*last).modifier() || modifiers.iter().any(|k| !Control::Key(*k).modifier())
+        {
+            return Err(Error::Malformed);
+        }
+        if self
+            .held()
+            .iter()
+            .any(|held| !matches!(held,Control::Key(n) if modifiers.contains(n)))
+            || modifiers
+                .iter()
+                .enumerate()
+                .any(|(i, k)| modifiers[..i].contains(k))
+        {
+            return Err(Error::State);
+        }
+        let temporary: Vec<_> = keys
+            .iter()
+            .map(|k| Control::Key(*k))
+            .filter(|k| !self.held().contains(k))
+            .collect();
+        let actions: Vec<_> = temporary
+            .iter()
+            .map(|k| Action::Change(*k, true))
+            .chain(temporary.iter().rev().map(|k| Action::Change(*k, false)))
+            .collect();
+        self.batch(&actions)
+    }
+    pub fn release_held(&mut self) -> Result<Vec<Packet>> {
+        let actions: Vec<_> = self
+            .held()
+            .iter()
+            .rev()
+            .map(|k| Action::Change(*k, false))
+            .collect();
+        if actions.is_empty() {
+            return Ok(Vec::new());
+        }
+        self.batch(&actions)
+    }
+    pub fn cutoff(&mut self, why: Cutoff) -> Vec<Control> {
+        self.grant = 0;
+        self.challenge = 0;
+        self.ledger.cutoff(why)
+    }
+}

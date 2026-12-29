@@ -58,7 +58,7 @@ for tid in project["targets"]:
         name,
     )
     libs = {objects[r]["productName"] for r in target["packageProductDependencies"]}
-    check(libs == shared | ({"HostCore"} if host else set()), "Framework membership " + name)
+    check(libs == shared | ({"HostCore"} if host else set()) | ({"NativePeer"} if host or ios else set()), "Framework membership " + name)
     phases = {objects[t]["isa"]: objects[t]["files"] for t in target["buildPhases"]}
     sources = [files[objects[r]["fileRef"]] for r in phases["PBXSourcesBuildPhase"]]
     check(sorted(sources) == sorted(root.glob("*.swift")), "Wrong source membership " + name)
@@ -76,7 +76,7 @@ for tid in project["targets"]:
         check(
             s["SDKROOT"] == ("iphoneos" if ios else "macosx") and s["GENERATE_INFOPLIST_FILE"] == "YES", name
         )
-        check(s.get("MARKETING_VERSION") == "0.2.0", "Unexpected version " + name)
+        check(s.get("MARKETING_VERSION") == "0.3.0", "Unexpected version " + name)
         if host or ios:
             plist = root / "Info.plist"
             check(

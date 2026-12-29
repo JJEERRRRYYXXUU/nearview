@@ -17,19 +17,228 @@ import TransportCore
     @Published private(set) var invite: Invitation?
     @Published private(set) var candidate: Fingerprint?
     @Published private(set) var waiting = false
+    private let engine: (any PeerEngine)?
+    private let preferences: UserDefaults?
+    private var routeKey: String { "nearview.lastDirect." + role.rawValue }
+    @Published public private(set) var direct = false
+    @Published public var relay = RelayChoice.automatic
+    @Published public var customRelay = ""
+    @Published private(set) var directOffer: PeerOffer?
+    private var provisional = false
+    private var approval: (any PeerApproval)?
+    private var service: (any PairingEndpoint)?
+    private var key: (any PeerSecret)?
+    private var target: PeerTarget?
+    public var supportsDirect: Bool { engine != nil && role != .mac }
+    public var localPin: Fingerprint? { direct ? key?.pin : identity?.pin }
+    public var destination: String? { target?.record }
+    private var peerPolicy: String {
+        switch relay {
+        case .automatic: return "auto"
+        case .direct: return "direct_only"
+        case .custom: return customRelay.trimmingCharacters(in: .whitespacesAndNewlines)
+        }
+    }
+    var missingHint: Bool { direct && relay == .direct && directOffer?.hasLAN == false }
+    public var validPolicy: Bool {
+        !direct
+            || (!missingHint && (relay != .custom || peerPolicy.hasPrefix("https://"))
+                && engine?.valid(policy: peerPolicy) == true)
+    }
+    public func selectDirect(_ selected: Bool) {
+        guard supportsDirect, !busy, !removalFailed, direct != selected else { return }
+        // Only remember the selected mode. Never persist a code or endpoint here.
+        preferences?.set(selected, forKey: routeKey)
+        direct = selected
+        identity = nil
+        key = nil
+        target = nil
+        peerText = ""
+        invitationText = ""
+        saved = nil
+        code = ""
+        notice = ""
+        load()
+    }
+    private func loadDirect() throws {
+        guard let engine else { throw Fault.unsupported }
+        let local = try vault.peerKey(using: engine)
+        relay = .automatic
+        customRelay = ""
+        let remote = try vault.savedTarget(using: engine)
+        if let policy = try vault.relayPolicy() {
+            guard engine.valid(policy: policy) else { throw Fault.unauthorized }
+            switch policy {
+            case "auto": relay = .automatic
+            case "direct_only": relay = .direct
+            default:
+                customRelay = policy
+                relay = .custom
+            }
+        } else if remote != nil {
+            throw Fault.unauthorized
+        }
+        key = local
+        code = local.pin.display
+        target = remote
+        saved = remote?.pin
+        notice = ""
+        loadFailed = false
+        removalFailed = false
+    }
+    public func preparePeer() throws -> PreparedPeer {
+        guard direct, let key, let target, let engine, saved == target.pin, !busy, !removalFailed,
+            validPolicy, try vault.savedTarget(using: engine) == target
+        else { throw Fault.unauthorized }
+        try vault.rememberPolicy(peerPolicy)
+        return PreparedPeer(key: key, target: target, policy: peerPolicy)
+    }
+
+    private func expire(_ offer: PeerOffer) {
+        directOffer = offer
+        reviewExpiry?.cancel()
+        let delay = max(0, Double(offer.expires) - Date().timeIntervalSince1970)
+        reviewExpiry = Task { [weak self] in
+            try? await Task.sleep(for: .seconds(delay))
+            guard let self, !Task.isCancelled else { return }
+            self.cancelInvitation()
+            self.notice = "Code expired. Create a new one on the Mac."
+        }
+    }
+
+    func startDirectPairing() {
+        guard direct, !busy, saved == nil, !removalFailed, validPolicy, let key, role == .host else { return }
+        waiting = true
+        notice = ""
+        let policy = peerPolicy
+        resolution = Task { [weak self] in
+            do {
+                let node = try await peerWork { try key.pairing(host: true, policy: policy) }
+                guard let self, !Task.isCancelled else {
+                    DispatchQueue.global().async { node.shutdown() }
+                    return
+                }
+                self.service = node
+                let offer = try await peerWork { try node.issue() }
+                guard !Task.isCancelled, offer.pin == key.pin else { throw Fault.unauthorized }
+                self.expire(offer)
+                self.waiting = false
+                let request = try await peerWork { try node.request() }
+                guard !Task.isCancelled, offer.valid, request.current else {
+                    request.deny()
+                    throw Fault.unauthorized
+                }
+                self.approval = request
+                self.candidate = request.candidate.pin
+            } catch {
+                guard let self, !Task.isCancelled else { return }
+                self.cancelInvitation()
+                self.notice = "Couldn’t open the pairing channel. Check the route, then create a new code."
+            }
+        }
+    }
+
+    private func approveDirect() {
+        guard role == .host, direct, let engine, let approval, approval.current, directOffer?.valid == true,
+            !provisional, saved == nil, candidate == approval.candidate.pin, !removalFailed
+        else {
+            cancelInvitation()
+            notice = "Pairing ended. Create a new code."
+            return
+        }
+        do {
+            guard let node = service else { throw Fault.closed }
+            try vault.rememberPolicy(peerPolicy)
+            try vault.pair(approval.candidate, using: engine)
+            provisional = true
+            waiting = true
+            candidate = nil
+            resolution = Task { [weak self] in
+                do {
+                    try await peerWork {
+                        try approval.approve()
+                        // Free the stable port before enabling Start Sharing.
+                        node.shutdown()
+                    }
+                    guard let self, !Task.isCancelled else { return }
+                    self.service = nil
+                    self.provisional = false
+                    self.target = approval.candidate
+                    self.saved = approval.candidate.pin
+                    self.cancelInvitation()
+                    self.notice = "Paired. Choose a source and start sharing."
+                } catch {
+                    guard let self, !Task.isCancelled else { return }
+                    self.cancelInvitation()
+                    self.notice = "The viewer didn’t confirm. Create a new code."
+                }
+            }
+        } catch {
+            cancelInvitation()
+            notice = "Couldn’t save the viewer. Check the Keychain and pair again."
+        }
+    }
+
+    func joinDirect() {
+        guard !waiting, role == .phone, direct, let offer = directOffer, offer.valid,
+            let engine, let key, saved == nil, validPolicy, !removalFailed
+        else { return }
+        waiting = true
+        let policy = peerPolicy
+        resolution = Task { [weak self] in
+            do {
+                let node = try await peerWork { try key.pairing(host: false, policy: policy) }
+                guard let self, !Task.isCancelled else {
+                    DispatchQueue.global().async { node.shutdown() }
+                    return
+                }
+                self.service = node
+                let peer = try await peerWork { try node.enroll(offer) }
+                guard !Task.isCancelled, offer.valid, self.saved == nil, peer.pin == offer.pin else {
+                    throw Fault.unauthorized
+                }
+                try self.vault.rememberPolicy(policy)
+                try self.vault.pair(peer, using: engine)
+                self.target = peer
+                self.saved = peer.pin
+                self.cancelInvitation()
+                self.notice = "Paired. Connect when sharing starts on the Mac."
+            } catch {
+                guard let self, !Task.isCancelled else { return }
+                self.cancelInvitation()
+                self.notice = "Couldn’t pair. Check the relay policy and both codes, then try again."
+            }
+        }
+    }
+
     private var exchange: InvitationExchange?
     private var resolution: Task<Void, Never>?
     private var reviewExpiry: Task<Void, Never>?
-    public var busy: Bool { exchange != nil || waiting || invite != nil }
+    public var busy: Bool { exchange != nil || service != nil || waiting || invite != nil || directOffer != nil }
     public var canPair: Bool {
-        !busy && !code.isEmpty && (try? Fingerprint(peerText)) != nil && (try? Fingerprint(peerText).display) != code
+        !direct && !busy && !code.isEmpty && (try? Fingerprint(peerText)) != nil
+            && (try? Fingerprint(peerText).display) != code
     }
-    public init(_ role: Enrollment.Role, vault: Enrollment? = nil) {
+    public init(
+        _ role: Enrollment.Role, vault: Enrollment? = nil, engine: (any PeerEngine)? = nil,
+        preferences: UserDefaults? = nil
+    ) {
+        self.preferences = preferences
+        self.engine = engine
         self.role = role
         self.vault = vault ?? Enrollment(role)
+        if supportsDirect && preferences?.bool(forKey: routeKey) == true {
+            direct = true
+            load()
+        }
     }
     public func load() {
+        guard !busy else { return }
         do {
+            if direct {
+                try loadDirect()
+                return
+            }
             let local = try vault.identity()
             let peer = try vault.savedPeer()
             identity = local
@@ -40,6 +249,8 @@ import TransportCore
             removalFailed = false
         } catch {
             identity = nil
+            key = nil
+            target = nil
             code = ""
             saved = nil
             loadFailed = true
@@ -49,7 +260,7 @@ import TransportCore
     public func resetFailedIdentity() {
         guard loadFailed, identity == nil, saved == nil else { return }
         do {
-            try vault.resetLocalIdentity()
+            if direct { try vault.resetPeerKey() } else { try vault.resetLocalIdentity() }
             peerText = ""
             load()
         } catch { notice = "Couldn’t reset the device code. Unlock the Keychain and try again." }
@@ -73,13 +284,22 @@ import TransportCore
         resolution?.cancel()
         resolution = nil
         old?.cancel()
+        if let service { DispatchQueue.global(qos: .userInitiated).async { service.shutdown() } }
+        service = nil
+        approval?.deny()
+        approval = nil
+        directOffer = nil
+        if provisional {
+            do { try vault.forgetTarget() } catch { removalFailed = true }
+            provisional = false
+        }
         invite = nil
         candidate = nil
         invitationText = ""
         waiting = false
     }
     func createInvitation(on route: LAN) {
-        guard role == .host, !route.loopback, !busy, !removalFailed else { return }
+        guard !direct, role == .host, !route.loopback, !busy, !removalFailed else { return }
         if identity == nil { load() }
         guard let identity, saved == nil else { return }
         do {
@@ -113,6 +333,10 @@ import TransportCore
         } catch { notice = "Check the selected address and try creating a new code." }
     }
     func approveCandidate() {
+        if direct {
+            approveDirect()
+            return
+        }
         guard role == .host, saved == nil, !removalFailed, let candidate, let exchange,
             invite?.valid == true
         else { return }
@@ -127,9 +351,22 @@ import TransportCore
     }
     public func review(_ raw: String) {
         guard role != .host, !busy, !removalFailed else { return }
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
         invitationText = ""
         do {
-            let offer = try Invitation(raw.trimmingCharacters(in: .whitespacesAndNewlines))
+            if trimmed.hasPrefix("nearview://pair/3/"), let engine, supportsDirect {
+                let offer = try engine.preview(trimmed)
+                if !direct { selectDirect(true) }
+                guard let key, key.pin != offer.pin, saved == nil else {
+                    notice = "Check the saved pairing before adding a Mac."
+                    return
+                }
+                notice = ""
+                expire(offer)
+                return
+            }
+            let offer = try Invitation(trimmed)
+            if direct { selectDirect(false) }
             if identity == nil { load() }
             guard let identity, saved == nil else { return }
             guard identity.pin != offer.host else { throw Fault.unauthorized }
@@ -184,7 +421,12 @@ import TransportCore
         saved = nil
         peerText = ""
         do {
-            try vault.forget()
+            if direct {
+                target = nil
+                try vault.forgetTarget()
+            } else {
+                try vault.forget()
+            }
             removalFailed = false
             notice = "Device removed. Pair again before connecting."
         } catch {
@@ -214,17 +456,22 @@ public struct DevicePairing: View {
     private var peer: String { model.role == .host ? "viewer" : "host" }
     public var body: some View {
         VStack(alignment: .leading, spacing: 12) {
-            HStack {
-                Label(
-                    model.saved == nil ? "Device pairing" : "Paired \(peer)",
-                    systemImage: model.saved == nil ? "lock" : "lock.fill"
-                )
-                .font(.headline)
-                Spacer()
-                if model.saved != nil {
-                    Button("Remove device", role: .destructive, action: revoke)
-                        .accessibilityHint("Ends the session and removes this pairing")
+            let heading = model.saved == nil ? "Device pairing" : "Paired \(peer)"
+            ViewThatFits(in: .horizontal) {
+                HStack(spacing: 12) {
+                    pairingTitle(heading).fixedSize()
+                    Spacer(minLength: 0)
+                    removeButton.fixedSize()
                 }
+                VStack(alignment: .leading, spacing: 8) {
+                    pairingTitle(heading)
+                    removeButton
+                }.frame(maxWidth: .infinity, alignment: .leading)
+            }
+            if model.direct && !active
+                && (!model.busy || (model.role == .phone && model.directOffer != nil && !model.waiting))
+            {
+                RelayPicker(model: model)
             }
             if !active && !model.removalFailed && model.saved == nil {
                 InvitationPanel(model: model, route: route, setEndpoint: setEndpoint)
@@ -233,6 +480,11 @@ public struct DevicePairing: View {
                 if model.role != .host { CodeLine(name: "This device", code: model.code) }
             } else if model.removalFailed {
                 Button("Retry removing device", role: .destructive, action: revoke)
+            } else if model.direct && !model.code.isEmpty && model.saved == nil {
+                #if os(macOS)
+                Text("Scan the code once to pair your phone for Wi-Fi and cellular.")
+                    .font(.callout).foregroundStyle(Color.nearviewDetail).fixedSize(horizontal: false, vertical: true)
+                #endif
             } else if model.code.isEmpty {
                 Text("Already paired or using manual codes? Open this device’s code.")
                     .foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
@@ -283,8 +535,28 @@ public struct DevicePairing: View {
                 }
             }
             if !model.notice.isEmpty {
-                Text(model.notice).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                Text(model.notice).foregroundStyle(Color.nearviewDetail).fixedSize(horizontal: false, vertical: true)
             }
+        }
+    }
+    private func pairingTitle(_ title: String) -> some View {
+        HStack(spacing: 10) {
+            Image(systemName: model.saved == nil ? "lock" : "lock.fill")
+                .accessibilityHidden(true)
+                #if os(iOS)
+            .foregroundStyle(Color.nearviewAction)
+                #else
+            .foregroundStyle(.tint)
+                #endif
+            Text(title)
+                .fixedSize(horizontal: false, vertical: true)
+                .accessibilityAddTraits(.isHeader)
+        }.font(.headline)
+    }
+    @ViewBuilder private var removeButton: some View {
+        if model.saved != nil {
+            Button("Remove device", role: .destructive, action: revoke)
+                .accessibilityHint("Ends the session and removes this pairing")
         }
     }
     private struct CodeLine: View {

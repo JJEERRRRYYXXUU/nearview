@@ -96,6 +96,7 @@ public protocol EnrollmentStore {
     func read(_ name: String) throws -> Data?
     func save(_ data: Data, to name: String) throws
     func delete(_ name: String) throws
+    func update(_ data: Data, at name: String) throws
 }
 
 private struct KeychainRecords: EnrollmentStore {
@@ -123,6 +124,10 @@ private struct KeychainRecords: EnrollmentStore {
         // Replacing a pin requires a separate local removal, even if another instance paired first.
         guard SecItemAdd(q as CFDictionary, nil) == errSecSuccess else { throw Fault.unauthorized }
     }
+    func update(_ data: Data, at name: String) throws {
+        let attributes = [kSecValueData: data] as CFDictionary
+        guard SecItemUpdate(query(name) as CFDictionary, attributes) == errSecSuccess else { throw Fault.unauthorized }
+    }
     func delete(_ name: String) throws {
         let code = SecItemDelete(query(name) as CFDictionary)
         guard code == errSecSuccess || code == errSecItemNotFound else { throw Fault.unauthorized }
@@ -139,6 +144,51 @@ public struct Enrollment {
     fileprivate func read(_ name: String) throws -> Data? { try store.read(name) }
     fileprivate func save(_ data: Data, to name: String) throws { try store.save(data, to: name) }
     private func delete(_ name: String) throws { try store.delete(name) }
+    /// A separate Keychain namespace keeps classic certificate pairings usable.
+    public func peerKey(using engine: any PeerEngine) throws -> any PeerSecret {
+        var seed = try read("identity.v3") ?? Data()
+        let creating = seed.isEmpty
+        if creating {
+            // A partial Keychain restore must never rotate a trusted endpoint.
+            guard try read("peer.v3") == nil, try read("identity.v3") == nil else { throw Fault.unauthorized }
+            seed = engine.generate()
+        }
+        defer { seed.resetBytes(in: 0..<seed.count) }
+        let key = try engine.restore(seed)
+        if creating { try save(seed, to: "identity.v3") }
+        return key
+    }
+    public func savedTarget(using engine: any PeerEngine) throws -> PeerTarget? {
+        guard let data = try read("peer.v3") else { return nil }
+        guard let value = String(data: data, encoding: .utf8) else { throw Fault.format }
+        return try engine.target(value)
+    }
+    public func pair(_ peer: PeerTarget, using engine: any PeerEngine) throws {
+        guard try engine.target(peer.record) == peer else { throw Fault.unauthorized }
+        try save(Data(peer.record.utf8), to: "peer.v3")
+    }
+    public func forgetTarget() throws { try delete("peer.v3") }
+    public func relayPolicy() throws -> String? {
+        guard let data = try read("policy.v3") else { return nil }
+        guard let policy = String(data: data, encoding: .utf8) else { throw Fault.format }
+        return policy
+    }
+    public func rememberPolicy(_ policy: String) throws {
+        let current = try relayPolicy()
+        guard current != policy else { return }
+        let data = Data(policy.utf8)
+        if current == nil {
+            try save(data, to: "policy.v3")
+        } else {
+            // A failed update must not change Direct only back to Auto.
+            try store.update(data, at: "policy.v3")
+        }
+    }
+    public func resetPeerKey() throws {
+        try delete("policy.v3")
+        try forgetTarget()
+        try delete("identity.v3")
+    }
     public func identity() throws -> DeviceIdentity { try DeviceIdentity.loadOrCreate(self) }
     public func savedPeer() throws -> Fingerprint? {
         guard let data = try read("peer.v1") else { return nil }

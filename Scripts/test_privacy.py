@@ -11,6 +11,9 @@ class PrivacyTests(unittest.TestCase):
         values = [
             "/Use" + "rs/example",
             "a" + "@example.org",
+            ".".join(["8", "8", "8", "8"]),
+            ":".join(["2606", "4700", "4700", "", "1111"]),
+            "[" + ":".join(["2001", "4860", "4860", "", "8888"]) + "]:443",
             "12AB" + "CDE345",
             "A" * 8 + "-" + "1" * 16,
             "b" * 8 + "-" + "-".join(["2" * 4] * 3) + "-" + "4" * 12,
@@ -21,9 +24,13 @@ class PrivacyTests(unittest.TestCase):
             "-----BEGIN " + "PRIVATE KEY-----",
         ]
         for value in values:
-            for encoding in ("utf-8", "utf-16le"):
+            for encoding in ("utf-8", "utf-16le", "utf-16be"):
                 with self.assertRaises(ValueError):
                     inspect("fixture", value.encode(encoding))
+
+    def test_ipv6_examples_and_language_syntax_are_not_personal(self):
+        for example in [b"2001:db8::1", b"ffff:ffff:ffff:ffff::", b"x[::2]", b"::ffff:10.1.2.3"]:
+            inspect("fixture", example)
 
     def test_source_and_permission_metadata(self):
         inspect("fixture", b"method@0:8Q16" + b"Q24Q32")
@@ -34,6 +41,15 @@ class PrivacyTests(unittest.TestCase):
         for path in ("../foo", "Payload/Test.app/embedded.mobileprovision", ".build/test", "a.local.xcconfig"):
             with self.assertRaises(ValueError):
                 validate_path(path, "test")
+
+    def test_compressed_wrapper_and_android_members_scanned(self):
+        with tempfile.TemporaryDirectory() as directory:
+            for extension in ("jar", "apk", "aab"):
+                path = Path(directory) / ("fixture." + extension)
+                with zipfile.ZipFile(path, "w", compression=zipfile.ZIP_DEFLATED) as package:
+                    package.writestr("classes.dex", b"/Use" + b"rs/private")
+                with self.assertRaisesRegex(ValueError, "home directory"):
+                    artifact(path)
 
     def test_compressed_executable_scanned(self):
         with tempfile.TemporaryDirectory() as directory:

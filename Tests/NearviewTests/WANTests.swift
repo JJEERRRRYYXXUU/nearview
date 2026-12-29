@@ -84,7 +84,7 @@ extension VerificationTests {
     @Test func wanEndpointAndDelay() {
         #expect(LAN.overlayDestination(sharedAddress(64, 0, 1)) && LAN.overlayDestination(sharedAddress(127, 255, 254)))
         #expect(LAN.overlayDestination("studio.test" + overlaySuffix) && !LAN.overlayDestination("host.lan"))
-        #expect(!LAN.overlayDestination("192.168.10.2") && !LAN.overlayDestination("100.128.0.1"))
+        #expect(!LAN.overlayDestination("192.168.10.2") && !LAN.overlayDestination(sharedAddress(128, 0, 1)))
         var policy = PathController(ceilingMbps: 15, overlay: false)
         policy.sample(4, at: 0)
         policy.sample(45, at: 10_000_000)
@@ -153,6 +153,49 @@ extension VerificationTests {
             #expect(pacer.remaining(b, at: 120_000_000) == b.windowBytes)
         }
     }
+    @Test func irohRouteDelayLossAndTelemetry() throws {
+        func sample(_ route: TransportRoute, _ floor: Double, queue: Double = 0, loss: Double = 0) throws -> TransportSample {
+            try #require(TransportSample(
+                route: route, rttMS: floor + queue, minimumMS: floor, queueMS: queue, loss: loss))
+        }
+        #expect(TransportSample(route: .direct, rttMS: 4, minimumMS: 5, queueMS: 0, loss: 0) == nil)
+        #expect(TransportSample(route: .relay, rttMS: .infinity, minimumMS: 2, queueMS: 1, loss: 0) == nil)
+        var policy = PathController(ceilingMbps: 15, overlay: false)
+        policy.sample(try sample(.direct, 112), at: 1)
+        let startup = policy.targetKbps
+        #expect(policy.budget != nil && policy.allowsRefinement)
+        policy.sample(try sample(.direct, 112, queue: 26), at: 200_000_000)
+        let lowered = policy.targetKbps
+        #expect(lowered < startup && !policy.allowsRefinement && policy.statistics.queueUS == 26_000)
+        policy.sample(try sample(.direct, 112, queue: 30, loss: 0.1), at: 201_000_000)
+        #expect(policy.targetKbps == lowered)
+        policy.sample(try sample(.relay, 43), at: 400_000_000)
+        #expect(policy.statistics.minimumUS == 43_000 && policy.statistics.queueUS == 0 && policy.targetKbps == startup)
+        policy.sample(try sample(.relay, 43, loss: 0.09), at: 600_000_000)
+        #expect(policy.targetKbps < lowered)
+        policy.sample(try sample(.lan, 3), at: 800_000_000)
+        #expect(policy.budget == nil && policy.targetKbps == 15_000 && policy.allowsRefinement)
+        let environment = ReportEnvironment(
+            version: .init(majorVersion: 14, minorVersion: 0, patchVersion: 0),
+            brand: "unlisted", screenRecording: false, accessibility: false, thermal: .nominal)
+        for route in [TransportRoute.lan, .direct, .relay] {
+            let metrics = SessionMetrics()
+            let observed = try sample(route, 90, queue: 12)
+            policy.sample(observed, at: 1_000_000_000)
+            metrics.features.path.observe(observed)
+            metrics.features.path.update(policy.rtt.statistics())
+            metrics.features.path.receive(try PathStatistics(link: .wan, targetKbps: 2400, freshnessDrops: 7))
+            metrics.features.path.drop()
+            let report = SessionReport.markdown(metrics.snapshot(for: .viewer), environment: environment)
+            for term in [route.rawValue, "RTT 102.0 ms", "Min 90.0 ms", "Queue 12.0 ms", "Target 2400 kb/s", "Dropped for freshness 8"] {
+                #expect(report.contains(term))
+            }
+            for secret in ["Possible Relay", "https://", "nv3.", "nearview://", "unlisted"] {
+                #expect(!report.contains(secret))
+            }
+        }
+    }
+
     @Test func wanTelemetryWire() throws {
         let host = try PathStatistics(
             link: .wan, targetKbps: 4800, latestUS: 110000, minimumUS: 75000,

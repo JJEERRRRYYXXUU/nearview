@@ -78,7 +78,7 @@ public final class Publisher: @unchecked Sendable {
     public var path: PathStatistics { state.withLock { $0.policy.statistics } }
     public var dropped: Int { worker.replaced + trace.total(.dropped) }
     public init(
-        source: FrameSource, spec: VideoSpec, lan: LAN, port: UInt16 = QUICLink.port, identity: DeviceIdentity,
+        source: FrameSource, spec: VideoSpec, lan: LAN?, port: UInt16 = QUICLink.port, identity: DeviceIdentity?,
         peer: Fingerprint, trace: Trace, tuning: EncoderTuning = .standard, advertise: Bool = false,
         audioEnabled: Bool = true, profile: QualityProfile = .balanced, features: Capabilities = .extensionsV2,
         preferHEVC: Bool = false, revisions: [WireRevision] = WireRevision.allCases, sharing: ArmedHost? = nil
@@ -97,10 +97,12 @@ public final class Publisher: @unchecked Sendable {
         self.trace = trace
         geometry = try Geometry(nonce(), width: spec.width, height: spec.height)
         var options = tuning
-        options.limitNetworkBursts = !lan.loopback
+        let localOnly = lan?.loopback == true
+        options.limitNetworkBursts = !localOnly
         self.preferHEVC = preferHEVC
-        loopback = lan.loopback
-        let policy = PathController(ceilingMbps: spec.mbps, overlay: lan.overlay, fps: spec.fps, loopback: lan.loopback)
+        loopback = localOnly
+        let policy = PathController(
+            ceilingMbps: spec.mbps, overlay: lan?.overlay ?? true, fps: spec.fps, loopback: localOnly)
         options.wanBudget = policy.budget
         requested = spec
         self.tuning = options
@@ -114,6 +116,7 @@ public final class Publisher: @unchecked Sendable {
             guard sharing.lan == lan, sharing.peer == peer else { throw Fault.unauthorized }
             listener = sharing.listener
         } else {
+            guard let lan, let identity else { throw Fault.unauthorized }
             listener = try QUICHost(
                 lan: lan, port: port, identity: identity, peer: peer, advertise: advertise, revisions: revisions)
         }
@@ -176,7 +179,16 @@ public final class Publisher: @unchecked Sendable {
         let s = state.snapshot
         let now = Mono.ns
         guard !s.closed, s.active else { return }
-        if s.link != nil {
+        if let link = s.link {
+            if now - min(now, s.lastRTT) >= 100_000_000, let sample = link.activePath {
+                state.withLock { current in
+                    guard !current.closed else { return }
+                    current.policy.sample(sample, at: now, active: !current.cadence.idle)
+                    current.lastRTT = now
+                    trace.features.path.observe(sample)
+                    trace.features.path.update(current.policy.statistics)
+                }
+            }
             let last = max(s.firstAuth, s.lastContact)
             if now >= last && now - last > 4_000_000_000 {
                 stop(.timeout)
@@ -236,6 +248,11 @@ public final class Publisher: @unchecked Sendable {
             if p.kind == .hello {
                 guard state.snapshot.challenge == nil else { throw Fault.state }
                 capabilities = link.revision.offer(try Capabilities(wire: p.body))
+                if link.isDirect {
+                    guard sharingGeneration != nil, capabilities.contains([.feedbackStreamV1, .sessionStateV1]),
+                        supported.contains([.feedbackStreamV1, .sessionStateV1])
+                    else { throw Fault.unsupported }
+                }
                 if let sharingGeneration, capabilities.contains(.sessionStateV1), supported.contains(.sessionStateV1) {
                     state.withLock { $0.challenge = (p.session, capabilities) }
                     let challenge = try Packet(.sharing, session: p.session, id: 1, body: words(sharingGeneration))
@@ -250,7 +267,13 @@ public final class Publisher: @unchecked Sendable {
             }
             // A route hint never changes address checks, TLS pins or the control lease.
             let budget = state.withLock { s in
-                if capabilities.contains(.viaOverlay) && supported.contains(.viaOverlay) { s.policy.requireOverlay() }
+                if let sample = link.activePath {
+                    s.policy.sample(sample, at: now)
+                    s.lastRTT = now
+                    trace.features.path.observe(sample)
+                } else if !link.isDirect && capabilities.contains(.viaOverlay) && supported.contains(.viaOverlay) {
+                    s.policy.requireOverlay()
+                }
                 return s.policy.budget
             }
             try selectEncoder(for: capabilities, budget: budget)
@@ -272,6 +295,7 @@ public final class Publisher: @unchecked Sendable {
             // Even without idle counters, unchanged callbacks must not keep
             // pushing a negotiated text refinement's dwell into the future.
             source.cursor.suppressUnchanged(cadence.caches)
+            if capability.contains(.clipboardTextV1) { try link.enableClipboard() }
             clipboard.bind(session: p.session, negotiated: capability) { [weak link] in link?.send($0) ?? false }
             if capability.contains(.audioOpusV1), let audio, let audioSource = source as? AudioFrameSource {
                 trace.features.audio.connected(false)
@@ -318,7 +342,7 @@ public final class Publisher: @unchecked Sendable {
                 let elapsed = now - sent.started
                 s.ackMS = Double(elapsed - min(elapsed, sent.pacingNS)) / 1e6
                 // A cold decoder and a large intra picture are poor RTT probes.
-                if !sent.sync && (!loopback || s.negotiated.contains(.viaOverlay)) {
+                if s.link?.isDirect != true && !sent.sync && (!loopback || s.negotiated.contains(.viaOverlay)) {
                     s.policy.sample(s.ackMS, at: now)
                     s.lastRTT = now
                     trace.features.path.update(s.policy.statistics)
@@ -345,7 +369,9 @@ public final class Publisher: @unchecked Sendable {
                 try send(.audioStats, id: p.id, body: report.wire)
             }
             state.withLock { s in
-                if now - min(s.lastRTT, now) > 500_000_000, let ms = s.link?.qualitySample.rtt, ms > 0 {
+                if s.link?.isDirect != true, now - min(s.lastRTT, now) > 500_000_000,
+                    let ms = s.link?.qualitySample.rtt, ms > 0
+                {
                     s.policy.sample(ms, at: now, active: !s.cadence.idle)
                     s.lastRTT = now
                 }
@@ -362,7 +388,7 @@ public final class Publisher: @unchecked Sendable {
             guard negotiated.contains(.pathStatsV1) else { throw Fault.unsupported }
             let report = try PathStatistics(wire: p.body, from: .viewer)
             trace.features.path.receive(report)
-            if report.measured {
+            if report.measured && state.snapshot.link?.isDirect != true {
                 state.withLock { s in
                     s.policy.sample(Double(report.latestUS) / 1000, at: now, active: !s.cadence.idle)
                     s.lastRTT = now

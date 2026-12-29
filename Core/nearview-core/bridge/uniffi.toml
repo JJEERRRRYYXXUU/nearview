@@ -1,0 +1,13 @@
+[bindings.kotlin]
+package_name = "local.nearview.core"
+cdylib_name = "nearview_bridge"
+kotlin_target_version = "2.0"
+generate_immutable_records = true
+java_8_compatible = true
+# Use JNA's cleaner on the desktop JVM and Android, including API 28.
+android_cleaner = false
+
+[bindings.swift]
+module_name = "NearviewCore"
+ffi_module_name = "NearviewCoreFFI"
+generate_module_map = true

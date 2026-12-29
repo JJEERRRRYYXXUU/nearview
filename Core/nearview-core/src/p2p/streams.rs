@@ -1,0 +1,249 @@
+//! One identity-pinned QUIC connection, independent bidirectional streams.
+//! Only the viewer opens streams, in lane order. A single final acknowledgement
+//! means an unpaired viewer cannot mistake a TLS handshake for admission.
+use super::*;
+use crate::{
+    abr::{Budget, PathEstimator},
+    wire::{Header, Kind, Packet, Sender, HEADER},
+};
+use std::sync::Mutex;
+use tokio::sync::Mutex as AsyncMutex;
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[repr(u8)]
+pub enum Lane {
+    Primary,
+    Control,
+    Audio,
+    Clipboard,
+}
+const ORDER: [Lane; 4] = [Lane::Primary, Lane::Control, Lane::Audio, Lane::Clipboard];
+impl TryFrom<u8> for Lane {
+    type Error = Error;
+    fn try_from(n: u8) -> Result<Self> {
+        ORDER.get(usize::from(n)).copied().ok_or(Error::Unsupported)
+    }
+}
+impl Lane {
+    pub fn for_kind(kind: Kind) -> Self {
+        match kind {
+            Kind::TextConsent | Kind::TextPayload => Self::Clipboard,
+            Kind::AudioJoin | Kind::Opus => Self::Audio,
+            Kind::FeedbackJoin => Self::Control,
+            k if k.feedback() => Self::Control,
+            _ => Self::Primary,
+        }
+    }
+    fn priority(self) -> i32 {
+        match self {
+            Self::Control => 4,
+            Self::Audio => 3,
+            Self::Primary => 1,
+            Self::Clipboard => 0,
+        }
+    }
+    fn validate(self, server: bool, bytes: &[u8]) -> Result<Header> {
+        let h = Header::parse(bytes.get(..HEADER).ok_or(Error::Malformed)?)?;
+        if !h
+            .kind
+            .from(if server { Sender::Host } else { Sender::Viewer })
+            || Self::for_kind(h.kind) != self
+        {
+            return Err(Error::State);
+        }
+        Ok(h)
+    }
+}
+
+struct Duplex {
+    tx: AsyncMutex<SendStream>,
+    rx: AsyncMutex<RecvStream>,
+}
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum PathKind {
+    Lan,
+    Direct,
+    Relay,
+}
+#[derive(Clone, Copy, Debug)]
+pub struct PathSample {
+    pub kind: PathKind,
+    pub rtt_ms: f64,
+    pub minimum_ms: f64,
+    pub queue_ms: f64,
+    pub loss: f64,
+}
+struct Tracker {
+    kind: PathKind,
+    active: iroh::endpoint::PathId,
+    path: PathEstimator,
+    start: Instant,
+    previous: Instant,
+    sent: u64,
+    lost: u64,
+    loss: f64,
+}
+
+pub struct Pipes {
+    _node: Arc<Node>,
+    c: Connection,
+    server: bool,
+    lanes: [Duplex; 4],
+    tracker: Mutex<Option<Tracker>>,
+}
+impl Pipes {
+    pub(super) async fn open(node: Arc<Node>, c: Connection, server: bool) -> Result<Arc<Self>> {
+        let mut lanes = Vec::with_capacity(ORDER.len());
+        for lane in ORDER {
+            let (mut tx, mut rx) = if server {
+                c.accept_bi().await
+            } else {
+                c.open_bi().await
+            }
+            .map_err(|_| Error::Transport)?;
+            let hello = [b'N', b'V', 3, lane as u8];
+            if server {
+                let mut buf = [0; 4];
+                rx.read_exact(&mut buf)
+                    .await
+                    .map_err(|_| Error::Transport)?;
+                if buf != hello {
+                    return Err(Error::Malformed);
+                }
+            } else {
+                tx.write_all(&hello).await.map_err(|_| Error::Transport)?;
+            }
+            tx.set_priority(lane.priority())
+                .map_err(|_| Error::Transport)?;
+            if lane == Lane::Clipboard {
+                if server {
+                    tx.write_all(&[3]).await.map_err(|_| Error::Transport)?;
+                } else {
+                    let mut ack = [0];
+                    rx.read_exact(&mut ack).await.map_err(|_| Error::Trust)?;
+                    if ack != [3] {
+                        return Err(Error::Trust);
+                    }
+                }
+            }
+            lanes.push(Duplex {
+                tx: AsyncMutex::new(tx),
+                rx: AsyncMutex::new(rx),
+            });
+        }
+        Ok(Arc::new(Self {
+            _node: node,
+            c,
+            server,
+            lanes: lanes.try_into().map_err(|_| Error::State)?,
+            tracker: Mutex::new(None),
+        }))
+    }
+    pub async fn finish(&self, lane: Lane) -> Result<()> {
+        let mut tx = self.lanes[lane as usize].tx.lock().await;
+        tx.finish().map_err(|_| Error::Transport)?;
+        tx.stopped().await.map_err(|_| Error::Transport)?;
+        Ok(())
+    }
+    pub fn close(&self) {
+        self.c.close(0u32.into(), b"")
+    }
+    pub async fn send(&self, packet: &Packet) -> Result<()> {
+        self.write(Lane::for_kind(packet.kind), &packet.encode()?, 0)
+            .await
+    }
+    pub async fn write(&self, lane: Lane, bytes: &[u8], kbps: u32) -> Result<()> {
+        let h = lane.validate(self.server, bytes)?;
+        if bytes.len() != HEADER + h.length {
+            return Err(Error::Malformed);
+        }
+        let mut tx = self.lanes[lane as usize].tx.lock().await;
+        if kbps == 0 || !matches!(h.kind, Kind::Picture | Kind::TimedPicture) {
+            return tx.write_all(bytes).await.map_err(|_| Error::Transport);
+        }
+        let budget = Budget::new(kbps);
+        let mut next = Instant::now();
+        for chunk in bytes.chunks(budget.quantum() as usize) {
+            if next > Instant::now() {
+                tokio::time::sleep_until(next).await
+            }
+            next = next.max(Instant::now())
+                + Duration::from_nanos(budget.duration_ns(chunk.len() as u32));
+            tx.write_all(chunk).await.map_err(|_| Error::Transport)?;
+        }
+        Ok(())
+    }
+    pub async fn read(&self, lane: Lane) -> Result<Vec<u8>> {
+        let mut rx = self.lanes[lane as usize].rx.lock().await;
+        let mut buf = vec![0; HEADER];
+        rx.read_exact(&mut buf)
+            .await
+            .map_err(|_| Error::Transport)?;
+        let h = lane.validate(!self.server, &buf)?;
+        buf.resize(HEADER + h.length, 0);
+        rx.read_exact(&mut buf[HEADER..])
+            .await
+            .map_err(|_| Error::Transport)?;
+        Ok(buf)
+    }
+    pub async fn receive(&self, lane: Lane) -> Result<Packet> {
+        Packet::decode(&self.read(lane).await?)
+    }
+
+    /// Sample the currently selected path. Never export addresses. Discard
+    /// the old delay floor and packet counters on each path migration.
+    pub fn sample(&self) -> Option<PathSample> {
+        let paths = self.c.paths();
+        let p = paths.iter().find(|p| p.is_selected())?;
+        let kind = match p.remote_addr() {
+            iroh::TransportAddr::Ip(s) if is_lan(s.ip()) => PathKind::Lan,
+            iroh::TransportAddr::Ip(_) => PathKind::Direct,
+            iroh::TransportAddr::Relay(_) => PathKind::Relay,
+            _ => return None,
+        };
+        let stats = p.stats();
+        let now = Instant::now();
+        let mut tracker = self.tracker.lock().ok()?;
+        if tracker
+            .as_ref()
+            .is_none_or(|t| t.active != p.id() || t.kind != kind)
+        {
+            *tracker = Some(Tracker {
+                kind,
+                active: p.id(),
+                path: PathEstimator::new(kind != PathKind::Lan, false),
+                start: now,
+                previous: now,
+                sent: stats.sent_packets,
+                lost: stats.lost_packets,
+                loss: 0.,
+            });
+        }
+        let t = tracker.as_mut()?;
+        let elapsed = now.duration_since(t.start).as_nanos() as u64;
+        if t.path.latest == 0. || now.duration_since(t.previous) >= Duration::from_millis(100) {
+            t.path.record(stats.rtt.as_secs_f64() * 1000., elapsed);
+            let sent = stats.sent_packets.saturating_sub(t.sent);
+            let lost = stats.lost_packets.saturating_sub(t.lost);
+            t.loss = (lost as f64 / sent.max(1) as f64).min(1.);
+            t.sent = stats.sent_packets;
+            t.lost = stats.lost_packets;
+            t.previous = now;
+        }
+        if t.path.latest <= 0. || t.path.minimum <= 0. {
+            return None;
+        }
+        Some(PathSample {
+            kind,
+            rtt_ms: t.path.latest,
+            minimum_ms: t.path.minimum,
+            queue_ms: t.path.queue_delay(),
+            loss: t.loss,
+        })
+    }
+}
+impl Drop for Pipes {
+    fn drop(&mut self) {
+        self.close()
+    }
+}

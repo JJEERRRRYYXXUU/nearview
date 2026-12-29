@@ -1,0 +1,330 @@
+package local.nearview.viewer
+
+import android.graphics.Color
+import android.view.Gravity
+import android.view.MotionEvent
+import android.view.SurfaceView
+import android.view.View
+import android.view.accessibility.AccessibilityNodeInfo
+import android.view.inputmethod.InputMethodManager
+import android.widget.Button
+import android.widget.FrameLayout
+import android.widget.LinearLayout
+import android.widget.TextView
+import local.nearview.core.SessionEvent
+import local.nearview.core.PeerPath
+import local.nearview.core.PeerRoute
+import kotlin.math.roundToInt
+
+/** A secure display slot that never extends into the controls or system bars.
+ * The only pointer target is the aspect-fitted video rectangle. */
+internal class SessionScreen(
+    val ui: Ui,
+    private val disconnect: () -> Unit,
+    private val openSound: () -> Unit,
+    private val edit: () -> Unit,
+    private val explain: (String) -> Unit,
+) {
+    private val context = ui.context
+    private val colors = ui.colors
+    val root = FrameLayout(context).apply { setBackgroundColor(colors.base) }
+    private val column = ui.column()
+    private val stage = FrameLayout(context).apply { setBackgroundColor(Color.BLACK) }
+    val screen = object : SurfaceView(context) {
+        // Observe the location only. The framework owns taps, long presses
+        // and accessibility actions, including cancellation and click timing.
+        override fun dispatchTouchEvent(event: MotionEvent): Boolean {
+            if (event.actionMasked == MotionEvent.ACTION_DOWN && width > 0 && height > 0) {
+                point = Dimensions(width, height).point(event.x, event.y)
+            }
+            if (event.actionMasked == MotionEvent.ACTION_CANCEL) point = null
+            return super.dispatchTouchEvent(event)
+        }
+    }.apply {
+        setSecure(true)
+        keepScreenOn = true
+        contentDescription = "Shared desktop"
+    }
+    private val veil = ui.label("Connecting…", 19, true, Color.WHITE).apply {
+        gravity = Gravity.CENTER
+        setBackgroundColor(Color.BLACK)
+        accessibilityLiveRegion = View.ACCESSIBILITY_LIVE_REGION_POLITE
+    }
+    private val role = ui.label("View Only", 16, true).apply {
+        accessibilityLiveRegion = View.ACCESSIBILITY_LIVE_REGION_POLITE
+    }
+    private val detail = ui.label("Connecting", 13, color = colors.quiet)
+    private val audio = ui.button("Sound", Style.PLAIN, action = openSound)
+    private val stop = ui.button("Disconnect", Style.DANGER, action = disconnect)
+    private val dev = ui.button("Dev", Style.PLAIN, "Show developer keys") { expand(!expanded) }
+    private val editButton = ui.button("Edit", Style.PLAIN, "Edit macros") {
+        if (!input?.held.isNullOrEmpty()) release() else edit()
+    }
+    private val bar = ui.column()
+    private val keys = ui.row()
+    private val shortcuts = ui.row()
+    private var panel: View? = null
+    private var expanded = false
+    private var compact = false
+    private var size = Dimensions(16, 9)
+    private var connected = false
+    private var point: Pair<UInt, UInt>? = null
+    private val modifierButtons = mutableMapOf<Int, Button>()
+    private var input: Controls? = null
+    val editing get() = panel != null
+
+    init {
+        root.addView(column, FrameLayout.LayoutParams(MATCH, MATCH))
+        val header = ui.row().apply {
+            setPadding(ui.dp(12), ui.dp(6), ui.dp(8), ui.dp(6))
+            setBackgroundColor(colors.panel)
+            add(ui.column().apply {
+                add(role)
+                add(detail)
+            }, 0, WRAP, 1f)
+            add(audio, WRAP, start = 4)
+            add(stop, WRAP, start = 4)
+        }
+        column.add(header)
+        stage.addView(screen, FrameLayout.LayoutParams(MATCH, MATCH, Gravity.CENTER))
+        stage.addView(veil, FrameLayout.LayoutParams(MATCH, MATCH))
+        stage.addOnLayoutChangeListener { _, _, _, _, _, _, _, _, _ -> fit() }
+        column.add(stage, MATCH, 0, 1f)
+        column.add(bar)
+        bar.setBackgroundColor(colors.panel)
+        keys.setPadding(ui.dp(4), 0, ui.dp(8), 0)
+        shortcuts.setPadding(ui.dp(4), 0, ui.dp(8), 0)
+        val names = mapOf("Ctrl" to "Control", "Meta" to "Command", "Alt" to "Option", "Shift" to "Shift",
+            "Esc" to "Escape", "←" to "Left arrow", "→" to "Right arrow", "↑" to "Up arrow", "↓" to "Down arrow")
+        for ((name, key) in modifiers) {
+            val button = ui.button(name, Style.KEY, names.getValue(name)) { perform { toggle(key) } }
+            modifierButtons[key] = button
+            keys.add(button, WRAP, start = 5)
+        }
+        for ((name, key) in specialKeys) {
+            keys.add(ui.button(name, Style.KEY, names[name] ?: name) { perform { tap(key) } }, WRAP, start = 5)
+        }
+        root.addOnLayoutChangeListener { _, l, t, r, b, _, _, _, _ ->
+            val scale = context.resources.configuration.fontScale
+            val narrow = r - l < ui.dp((360 * scale.coerceAtLeast(1f)).toInt())
+            val small = b - t < ui.dp(430) || narrow
+            stop.text = if (narrow) "End" else "Disconnect"
+            audio.text = if (narrow) "♪" else "Sound"
+            detail.visibility = if (narrow && scale > 1.45f) View.GONE else View.VISIBLE
+            describeRole()
+            if (compact != small) {
+                compact = small
+                rebuildBar()
+            }
+        }
+        configurePointer()
+        access(null, 0u, emptyList())
+    }
+
+    private fun configurePointer() {
+        screen.setOnClickListener { click(false) }
+        screen.setOnLongClickListener { click(true); true }
+        screen.accessibilityDelegate = object : View.AccessibilityDelegate() {
+            override fun onInitializeAccessibilityNodeInfo(host: View, info: AccessibilityNodeInfo) {
+                super.onInitializeAccessibilityNodeInfo(host, info)
+                if (input?.interactive == true && !editing) {
+                    info.addAction(AccessibilityNodeInfo.AccessibilityAction(AccessibilityNodeInfo.ACTION_CLICK, "Primary click"))
+                    info.addAction(AccessibilityNodeInfo.AccessibilityAction(AccessibilityNodeInfo.ACTION_LONG_CLICK, "Secondary click"))
+                }
+            }
+        }
+    }
+
+    private fun click(secondary: Boolean) {
+        val location = point ?: (500000u to 500000u)
+        point = null
+        perform { click(location, secondary) }
+    }
+
+    private fun perform(action: Controls.() -> Boolean) {
+        if (editing || input?.interactive != true || !connected) return
+        if (input?.action() != true) explain("Check Mac approval and release any conflicting modifiers.")
+    }
+
+    private fun fit() {
+        if (stage.width <= 0 || stage.height <= 0) return
+        val fit = size.fit(Dimensions(stage.width, stage.height))
+        if (screen.layoutParams.width != fit.width || screen.layoutParams.height != fit.height) {
+            screen.layoutParams = FrameLayout.LayoutParams(fit.width, fit.height, Gravity.CENTER)
+        }
+    }
+
+    fun resize(width: UShort, height: UShort) {
+        size = Dimensions(width.toInt(), height.toInt())
+        fit()
+    }
+
+    fun pending(resuming: Boolean) {
+        connected = false
+        veil.visibility = View.VISIBLE
+        veil.text = if (resuming) "Reconnecting in View Only…" else "Connecting…"
+        detail.text = if (resuming) "Reconnecting" else "Connecting"
+        audio.isEnabled = false
+        access(null, 0u, emptyList())
+    }
+
+    fun attached(session: Controls, event: SessionEvent.Connected) {
+        connected = true
+        resize(event.width, event.height)
+        access(session, 0u, emptyList())
+        veil.visibility = View.GONE
+        detail.text = if (event.wan) "WAN" else "LAN"
+        audio.isEnabled = true
+        soundStatus(event.audio, false)
+    }
+
+    fun soundStatus(available: Boolean, muted: Boolean) {
+        audio.contentDescription = when {
+            !available -> "Sound unavailable"
+            muted -> "Sound muted. Open sound controls"
+            else -> "Open sound controls"
+        }
+        audio.isEnabled = connected
+    }
+
+    fun path(wan: Boolean, rttMs: UInt, active: PeerPath? = null) {
+        val ms = active?.rttMs?.roundToInt() ?: rttMs.toInt()
+        val high = ms >= 80
+        val link = when (active?.route) {
+            PeerRoute.LAN -> "LAN"
+            PeerRoute.DIRECT -> "Direct P2P"
+            PeerRoute.RELAY -> "Encrypted Relay"
+            null -> if (wan) "WAN" else "LAN"
+        }
+        val summary = (if (high) "⚠ " else "") + "$link · $ms ms"
+        detail.text = summary
+        detail.contentDescription = when {
+            active != null -> "$link, round trip $ms milliseconds, minimum " +
+                active.minimumMs.roundToInt() + ", queue delay " + active.queueMs.roundToInt() + " milliseconds"
+            high -> "High round trip time, $ms milliseconds. Possible relay."
+            else -> summary
+        }
+        detail.setTextColor(if (high) colors.warning else colors.quiet)
+        describeRole()
+    }
+
+    private fun describeRole() {
+        role.contentDescription = if (detail.visibility == View.GONE) {
+            role.text.toString() + ", " + (detail.contentDescription ?: detail.text)
+        } else role.text
+    }
+
+    fun access(changed: Controls?, epoch: ULong, held: List<UShort>) {
+        val previous = input?.interactive == true
+        if (changed !== input) input?.revoke()
+        input = changed
+        input?.reflect(epoch, held)
+        val approved = input?.interactive == true
+        role.text = if (approved) "Control" else "View Only"
+        role.setTextColor(if (approved) colors.warning else colors.ink)
+        screen.isClickable = approved
+        screen.isLongClickable = approved
+        screen.isFocusable = approved
+        if (!approved) {
+            point = null
+            expanded = false
+        }
+        describeRole()
+        updateKeys()
+        if (approved != previous || bar.childCount == 0) rebuildBar()
+    }
+
+    private fun updateKeys() {
+        // This action stays pinned even when a selected key has scrolled away.
+        val held = input?.held.orEmpty()
+        val names = modifiers.filterValues { it in held }.keys.joinToString(", ")
+        editButton.text = if (held.isEmpty()) "Edit" else "Clear"
+        editButton.contentDescription = if (held.isEmpty()) "Edit macros" else "Release held keys, $names"
+        ui.style(editButton, Style.PLAIN, held.isNotEmpty())
+        for ((code, button) in modifierButtons) {
+            val selected = input?.held?.contains(code) == true
+            ui.style(button, Style.KEY, selected)
+            val name = when (code) { 224 -> "Control"; 226 -> "Option"; 227 -> "Command"; else -> "Shift" }
+            button.contentDescription = if (selected) "$name held. Activate to release" else "Hold $name"
+        }
+    }
+
+    fun reflect(event: SessionEvent.Access) = access(input, event.epoch, event.held)
+
+    fun macros(values: List<Macro>) {
+        shortcuts.removeAllViews()
+        for (macro in values) {
+            shortcuts.add(ui.button(macro.label, Style.KEY, "Run " + macro.label) { perform { run(macro) } },
+                WRAP, start = 5)
+        }
+    }
+
+    fun release() {
+        point = null
+        input?.release()
+        updateKeys()
+    }
+
+    fun expand(open: Boolean) {
+        if (!open) release()
+        expanded = open && input?.interactive == true
+        rebuildBar()
+    }
+
+    private fun rebuildBar() {
+        bar.removeAllViews()
+        if (input?.interactive != true) {
+            bar.add(ui.label("Control needs approval on the Mac", 14, color = colors.quiet).apply {
+                gravity = Gravity.CENTER
+                setPadding(ui.dp(12), ui.dp(10), ui.dp(12), ui.dp(10))
+            })
+            return
+        }
+        listOf(dev, keys, shortcuts, editButton).forEach { (it.parent as? android.view.ViewGroup)?.removeView(it) }
+        dev.text = if (expanded) "Hide" else "Dev"
+        dev.contentDescription = if (expanded) "Hide developer keys and release held input" else "Show developer keys"
+        val tools = ui.row().apply {
+            setPadding(ui.dp(4), ui.dp(5), ui.dp(4), ui.dp(5))
+            add(dev, WRAP)
+            if (compact && expanded) {
+                // One scrollable strip preserves video height and keyboard reach.
+                val merged = ui.row().apply { add(keys, WRAP); add(shortcuts, WRAP) }
+                add(ui.horizontal(merged), 0, WRAP, 1f)
+            } else add(ui.horizontal(shortcuts), 0, WRAP, 1f)
+            add(editButton, WRAP, start = 5)
+        }
+        if (!compact && expanded) bar.add(ui.horizontal(keys), top = 5)
+        bar.add(tools)
+    }
+
+    fun sheet(title: String, body: View, back: () -> Unit) {
+        release()
+        dismiss()
+        val page = ui.column().apply {
+            isClickable = true
+            setBackgroundColor(colors.base)
+            add(ui.row().apply {
+                setBackgroundColor(colors.panel)
+                setPadding(ui.dp(8), ui.dp(6), ui.dp(8), ui.dp(6))
+                add(ui.button("Back", Style.PLAIN, action = back), WRAP)
+                add(ui.label(title, 18, true).apply { gravity = Gravity.CENTER }, 0, WRAP, 1f)
+                add(ui.button("End", Style.DANGER, "Disconnect", disconnect), WRAP)
+            })
+            add(body, MATCH, 0, 1f)
+        }
+        panel = page
+        column.importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS
+        column.descendantFocusability = LinearLayout.FOCUS_BLOCK_DESCENDANTS
+        root.addView(page, FrameLayout.LayoutParams(MATCH, MATCH))
+        page.accessibilityPaneTitle = title
+    }
+
+    fun dismiss() {
+        val old = panel ?: return
+        context.getSystemService(InputMethodManager::class.java)?.hideSoftInputFromWindow(old.windowToken, 0)
+        root.removeView(old)
+        panel = null
+        column.importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_AUTO
+        column.descendantFocusability = LinearLayout.FOCUS_AFTER_DESCENDANTS
+    }
+}

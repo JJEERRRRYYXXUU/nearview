@@ -2,6 +2,107 @@
 import XCTest
 
 final class CompanionControls: XCTestCase {
+    @MainActor func testDirectSetup() throws {
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        let request = ProcessInfo.processInfo.environment["NEARVIEW_REQUEST"] ?? "mock"
+        app.launchArguments = [request]
+        if request.hasSuffix("-reduce") {
+            print("Nearview motion check ready")
+            fflush(stdout)
+            RunLoop.current.run(until: Date(timeIntervalSinceNow: 3))
+        }
+        app.launch()
+        defer { XCUIDevice.shared.orientation = .portrait }
+        func capture(_ stage: String, check: Bool = true) throws {
+            RunLoop.current.run(until: Date(timeIntervalSinceNow: 0.6))
+            let picture = XCTAttachment(screenshot: XCUIScreen.main.screenshot())
+            picture.name = stage
+            picture.lifetime = .keepAlways
+            add(picture)
+            if check {
+                continueAfterFailure = true
+                defer { continueAfterFailure = false }
+                try app.performAccessibilityAudit(for: [.contrast, .hitRegion, .sufficientElementDescription, .textClipped]) { issue in
+                    print("Setup audit", stage, issue.element?.label ?? "unlabelled", issue.detailedDescription)
+                    return false
+                }
+            }
+        }
+        func reveal(_ item: XCUIElement) {
+            for _ in 0..<12 {
+                if item.exists && item.isHittable { return }
+                if item.exists && item.frame.midY < app.frame.midY {
+                    app.swipeDown(velocity: .slow)
+                } else {
+                    app.swipeUp(velocity: .slow)
+                }
+            }
+            XCTAssertTrue(item.isHittable)
+        }
+        // Keep the inspected item clear of the translucent navigation bar
+        // and screen edge. Rotation can leave a focused row fully offscreen.
+        func center(_ item: XCUIElement) {
+            for _ in 0..<6 {
+                guard item.exists else { return }
+                let height = app.frame.height
+                let offset = (item.frame.midY - app.frame.midY) / height
+                if abs(offset) < 0.12 { return }
+                let origin: CGFloat = offset > 0 ? 0.77 : 0.34
+                let distance = max(-0.41, min(0.41, offset))
+                let start = app.coordinate(withNormalizedOffset: CGVector(dx: 0.52, dy: origin))
+                let end = app.coordinate(withNormalizedOffset: CGVector(dx: 0.52, dy: origin - distance))
+                let before = item.frame
+                start.press(forDuration: 0.06, thenDragTo: end, withVelocity: .slow, thenHoldForDuration: 0.35)
+                if abs(before.midY - item.frame.midY) < 5 { return }
+            }
+        }
+        let relay = app.buttons.matching(NSPredicate(format: "label CONTAINS[c] 'Relay policy'")).firstMatch
+        XCTAssertTrue(relay.waitForExistence(timeout: 15))
+        try capture("direct")
+        reveal(relay)
+        relay.tap()
+        app.buttons["Custom relay"].tap()
+        let origin = app.descendants(matching: .any).matching(identifier: "HTTPS relay origin").firstMatch
+        reveal(origin)
+        origin.tap()
+        origin.typeText("http://relay.invalid/path")
+        app.buttons["Done"].tap()
+        XCTAssertTrue(app.staticTexts["Enter a valid HTTPS origin."].waitForExistence(timeout: 4))
+        try capture("custom-error")
+        reveal(relay)
+        relay.tap()
+        app.buttons["Direct only"].tap()
+        let field = app.secureTextFields.firstMatch
+        reveal(field)
+        field.tap()
+        field.typeText("nearview://pair/3/incomplete")
+        app.buttons["Done"].tap()
+        let review = app.buttons["Review"]
+        reveal(review)
+        review.tap()
+        let failure = app.staticTexts["Invalid or expired code. Create a new code on the host."]
+        reveal(failure)
+        center(review)
+        XCTAssertFalse(app.buttons["Request pairing"].exists)
+        try capture("invalid-code")
+        let renderer = app.buttons.matching(NSPredicate(format: "label CONTAINS[c] 'Renderer'")).firstMatch
+        reveal(renderer)
+        renderer.tap()
+        app.buttons["AVFoundation"].tap()
+        XCTAssertEqual(renderer.value as? String, "AVFoundation")
+        renderer.tap()
+        app.buttons["Metal"].tap()
+        XCTAssertEqual(renderer.value as? String, "Metal")
+        app.swipeUp()
+        try capture("renderer")
+        XCUIDevice.shared.orientation = .landscapeLeft
+        RunLoop.current.run(until: Date(timeIntervalSinceNow: 0.9))
+        center(review)
+        reveal(review)
+        try capture("direct-landscape")
+    }
+
     @MainActor func testEditorAccessibility() throws {
         continueAfterFailure = false
         let app = XCUIApplication()
@@ -71,28 +172,59 @@ final class CompanionControls: XCTestCase {
         text.tap()
         text.typeText("pw")
         let keyboard = app.keyboards.firstMatch
-        func clearOfKeyboard() {
+        func clearOfKeyboard(reserving anchor: CGFloat? = nil) {
             for name in ["macro-editor-end", "Cancel", "Save"] { target(name) }
             XCTAssertEqual(text.label, "Short command or text")
             XCTAssertEqual(name.label, "Macro name")
             XCTAssertTrue(text.isHittable)
             XCTAssertGreaterThanOrEqual(text.frame.minY, buttons["macro-editor-end"].firstMatch.frame.maxY)
-            if keyboard.exists {
-                let strip: CGFloat = app.frame.width > app.frame.height ? 44 : 0
-                XCTAssertLessThanOrEqual(text.frame.maxY, keyboard.frame.minY - strip + 1)
-            }
+            XCTAssertTrue(keyboard.exists, "Use the software keyboard for the editor audit")
+            let viewport = app.frame
+            let keys = keyboard.frame
+            let strip: CGFloat = viewport.width > viewport.height ? 44 : 0
+            // A hardware shortcut can temporarily move the reported keyboard
+            // below the screen. Do not let the usable editor area expand.
+            let limit = min(keys.minY, anchor ?? keys.minY) - strip
+            let lowerEdge = max(name.frame.maxY, text.frame.maxY)
+            print("Editor bottom \(lowerEdge), allowed \(limit), keyboard \(keys.minY)")
+            XCTAssertLessThanOrEqual(lowerEdge, limit + 1)
         }
         clearOfKeyboard()
-        try audit("EditorPortrait", typing: true)
         text.typeText("\n")
         try audit("EditorPortraitDismissed")
         text.tap()
+        XCTAssertTrue(keyboard.waitForExistence(timeout: 3))
+        clearOfKeyboard()
+        // Rotate an already visible keyboard. A second tap can reopen the
+        // selection menu and would also conceal a lost first responder.
+        try audit("EditorPortrait", typing: true)
         XCUIDevice.shared.orientation = .landscapeLeft
-        text.tap()
+        let viewport = app.frame
+        XCTAssertGreaterThan(viewport.width, viewport.height)
+        XCTAssertTrue(keyboard.exists)
+        // Rotation changes the application bounds before the keyboard
+        // finishes its transform. Measure the settled key rows once,
+        // then check each keystroke immediately, without waiting for a fit.
+        let deadline = Date(timeIntervalSinceNow: 3)
+        var previous = CGRect.zero
+        var visibleKeys = keyboard.frame
+        func docked(_ keys: CGRect) -> Bool {
+            // The landscape key rows are inset from both screen edges.
+            keys == previous && keys.width > viewport.height && keys.height > 44
+                && abs(keys.midX - viewport.midX) < 2 && keys.minY > viewport.minY
+                && keys.maxY >= viewport.maxY - 44 && keys.maxY <= viewport.maxY + 1
+        }
+        while !docked(visibleKeys) && Date() < deadline {
+            previous = visibleKeys
+            RunLoop.current.run(until: Date(timeIntervalSinceNow: 0.05))
+            visibleKeys = keyboard.frame
+        }
+        XCTAssertTrue(docked(visibleKeys), "Landscape keyboard \(visibleKeys) in \(viewport)")
+        clearOfKeyboard(reserving: visibleKeys.minY)
         text.typeKey(.rightArrow, modifierFlags: .command)
-        clearOfKeyboard()
+        clearOfKeyboard(reserving: visibleKeys.minY)
         text.typeText("d")
-        clearOfKeyboard()
+        clearOfKeyboard(reserving: visibleKeys.minY)
         XCTAssertEqual(text.value as? String, "pwd")
         try audit("EditorLandscape", typing: true)
         text.typeText("\n")

@@ -1,4 +1,6 @@
-# Nearview wire protocol v2 and v1 compatibility
+# Nearview wire protocol v3 and v1/v2 compatibility
+
+The [v3 transport](#endpoint-pairing-and-transport-v3) adds EndpointId pairing and four streams on one connection. It reuses the negotiated v2 message formats. The private-address, certificate and multiple-connection rules below apply to the legacy transport.
 
 One attended viewer connects to the host’s selected private address, normally UDP 49514. An isolated Mac preview can bind loopback. Session peers require TLS 1.3, a certificate in each direction, the locally enrolled leaf pin and a negotiated ALPN. Disable tickets, resumption and 0-RTT application data. The viewer opens reliable bidirectional QUIC stream 0 for primary session traffic. Optional feedback and audio each use stream 0 on an independent authenticated connection. A foreground return creates an entirely new authenticated connection. There is no plaintext fallback or network request for input authority. See [security](SECURITY.md) for the trust ceremony.
 
@@ -100,7 +102,7 @@ A publisher abandoning a paced picture on transport failure or timeout aborts th
 
 The first viewer message is exactly one hello. The low bits are H.264 (0x01), HEVC (0x02), full-range video (0x04), SDR BT.709 (0x08), input support (0x10) and live counters (0x20). H.264 and BT.709 are required. The host verifies support for its selected encoding. A type 2 response is legal only on v1. Types 21–31 require v2 and their corresponding negotiation. A capability grants no authority. Production windows and loopback remain view only.
 
-Both peers prefer TLS ALPN `nearview/2` and also offer `nearview/1`. The negotiated ALPN selects the grammar before hello. The NVW1 framing byte remains 1. Never retry a failed pin or TLS check with a different policy. For v1, emit only the low six bits because original readers reject extensions, and reply with the original 12-byte **view**. Both sides disable all v2 extensions. For v2, mask unknown bits on receipt, intersect known support, and reply with **accepted** instead of view. Reject selected known bits outside the offer, mismatched reply kinds or missing required codecs. In the remainder, “view” includes the v2 accepted geometry.
+On the legacy transport both peers prefer TLS ALPN `nearview/2` and also offer `nearview/1`. The negotiated ALPN selects the grammar before hello. The NVW1 framing byte remains 1. Never retry a failed pin or TLS check with a different policy. For v1, emit only the low six bits because original readers reject extensions, and reply with the original 12-byte **view**. Both sides disable all v2 extensions. For v2, mask unknown bits on receipt, intersect known support, and reply with **accepted** instead of view. Reject selected known bits outside the offer, mismatched reply kinds or missing required codecs. In the remainder, “view” includes the v2 accepted geometry.
 
 | Flag | Bit mask | Meaning |
 |---|---:|---|
@@ -128,7 +130,7 @@ The host creates fresh geometry, controls, consent epochs, media state and conne
 
 ## Independent feedback
 
-If `feedback_stream_v1` is selected, the viewer opens one additional bidirectional stream 0 on a new `nearview/2` QUIC connection with the same route checks and mutual certificate pins. The first message is kind 28 with the primary session generation and ID 1. The host verifies and echoes it. Wait for this echo before opening optional audio. A wrong role, session mismatch, repeat join, failure or four-second join timeout ends the session. Without this bit there is no feedback connection. Never guess support from RTT.
+On v1/v2, if `feedback_stream_v1` is selected, the viewer opens one additional bidirectional stream 0 on a new `nearview/2` QUIC connection with the same route checks and mutual certificate pins. The first message is kind 28 with the primary session generation and ID 1. The host verifies and echoes it. Wait for this echo before opening optional audio. A wrong role, session mismatch, repeat join, failure or four-second join timeout ends the session. Without this bit there is no feedback connection. Never guess support from RTT.
 
 After the join, put probes, echoes, grants, challenges, heartbeats, input, motion, release, revoke, featureStats, pathStats, endSharing and audioStats exclusively on the feedback stream (kinds 6, 7, 10–16, 18, 19, 24, 27, 30 and 31). Leave media, ACKs, refresh requests and clipboard messages on the primary. Preserve every direction, per-message capability and input-lease check. Without the bit send these messages on the original primary stream. A QUIC keepalive protects a quiet primary and a silent audio stream. Application liveness still depends on session traffic.
 
@@ -167,13 +169,13 @@ Only with `path_stats_v1`, the host sends one kind 27 with the echo and the view
 | 4, 8, 12, 16 | four u32 | Latest, rolling minimum, smoothed RTT and jitter in microseconds |
 | 20 | u32 | Cumulative local freshness drops, saturating at the field maximum |
 
-The four times are all zero before sampling. Otherwise minimum RTT is positive and no larger than latest or smoothed RTT. No time exceeds 30,000,000 µs. Reject unknown versions, classes, role mismatches and trailing data. Compute queue inflation as smoothed minus minimum RTT. A smoothed value of at least 80,000 µs warrants a possible-relay warning. No relay state, device name, address or interface identifier is sent. Never echo the sum of both endpoints’ drop counts. The receiver retains a bounded list of outstanding probe IDs to match delayed replies.
+The four times are all zero before sampling. Otherwise minimum RTT is positive and no larger than latest or smoothed RTT. No time exceeds 30,000,000 µs. Reject unknown versions, classes, role mismatches and trailing data. Compute queue inflation as smoothed minus minimum RTT. For a private overlay, a smoothed value of at least 80,000 µs warrants a possible-relay warning. On v3, use the measured path for relay status and reserve the threshold for a high-delay warning. No relay state, device name, address or interface identifier is sent. Never echo the sum of both endpoints’ drop counts. The receiver retains a bounded list of outstanding probe IDs to match delayed replies.
 
 ## Audio v1
 
-With `audio_opus_v1` selected, the viewer may open **one additional QUIC connection** to the same listener with the same pinned identities, network checks and ALPN `nearview/2`. Its stream 0 has independent flow control, buffering and scheduling. The first and only viewer message is audioJoin carrying the primary session generation in its header. Only that generation and kinds 22–23 are valid here. The primary stream rejects audio kinds. While the session expects live audio, the viewer requests a transport PING every two seconds of silence to stay below the six-second idle timeout. Close the child with the primary. A child failure disables audio without terminating video.
+On v2 with `audio_opus_v1` selected, the viewer may open **one additional QUIC connection** to the same listener with the same pinned identities, network checks and ALPN `nearview/2`. Its stream 0 has independent flow control, buffering and scheduling. The first and only viewer message is audioJoin carrying the primary session generation in its header. Only that generation and kinds 22–23 are valid here. The primary stream rejects audio kinds. While the session expects live audio, the viewer requests a transport PING every two seconds of silence to stay below the six-second idle timeout. Close the child with the primary. A child failure disables audio without terminating video.
 
-Encode 480 stereo frames at 48,000 Hz per raw Opus packet (10 ms). Use no container or length field beyond the header. Sequence starts at 1 and increases per capture block. Both sequence and nonzero monotonic source timestamp in nanoseconds must increase. Gaps are allowed. The reference receiver resets decoder history on a gap, estimates excess delay relative to its best observed transit time and discards stale bursts. It primes at 20 ms and clamps queued PCM to 60 ms on LAN and 40 ms on WAN by dropping old blocks. Mute silences and clears the buffer. Its local volume never changes the host mix.
+Encode 480 stereo frames at 48,000 Hz per raw Opus packet (10 ms). Use no container or length field beyond the header. Sequence starts at 1 and increases per capture block. Both sequence and nonzero monotonic source timestamp in nanoseconds must increase. Gaps are allowed. The reference receiver resets decoder history on a gap, estimates excess delay relative to its best observed transit time and discards stale bursts. After a sustained increase in path delay, six consecutive intervals with both source and arrival gaps of 5–18 ms can establish a new transit floor. Reset playout before admitting that block. A delayed burst cannot qualify by arriving all at once. The receiver primes at 20 ms and clamps queued PCM to 60 ms on LAN and 40 ms on WAN by dropping old blocks. Mute silences and clears the buffer. Its local volume never changes the host mix.
 
 When both `session_state_v1` and `audio_opus_v1` are selected, each peer may send [audioStats](Sources/SharedProtocol/AudioStatistics.swift) with probes or echoes. This never changes kinds 22–24 or a legacy reply. The audio destination is the exact endpoint of the primary, including its port. No second port or address is advertised.
 
@@ -237,6 +239,59 @@ The content origin is top left. Before sending absolute input, invert the local 
 Text is 1–1,024 UTF-8 bytes and rejects U+0000–001F and U+007F–009F. Send it only with no held controls. Physical key transitions and committed Unicode are different modes. USB page 7 usages 4–56, 58–69, 73–82 and 224–231 are accepted. Caps Lock is excluded. Keyboard usages are restricted by [RemoteAction.validUSB](Sources/InputCore/Input.swift) and the host mapping. Repeated downs, unpaired ups and more than 32 simultaneously held keys/buttons are refused.
 
 The Mac viewer expresses a primary click as an absolute position followed by down and up with the same grant and geometry. Ordering barriers keep those transitions distinct. A host-local action alone emits a grant. The host challenges roughly every 250 ms while approved. The viewer may echo only the current challenge and ID. A valid echo received before 250 ms records reachability once. An independent local tick checks consent, permissions and the current deadline before extending expiry to at most the issue time plus one second. A grant lasts at most five minutes from approval. Ordinary input and unsolicited heartbeats cannot extend it. Revoke, release, timeout and failure close input admission and release held state in reverse order. A new local action is required to regain control.
+
+## Cross-platform viewers
+
+The [Swift wire library](Sources/SharedProtocol/Wire.swift) and the [Rust wire library](Core/nearview-core/src/wire.rs) implement the same envelope. The [shared vectors](Tests/Fixtures/CoreParity.json) fix the bytes, body bounds, sender and feedback classification for every kind above. They also cover malformed segmentation, enrollment, reverse-order release, refresh throttling and the WAN controller. The [Swift tests](Tests/NearviewTests/CoreParityTests.swift) and [Rust tests](Core/nearview-core/tests/golden.rs) consume the same file. Each vector is an independent synthetic example. The [Android viewer](Apps/AndroidViewer/README.md) gets typed events and actions from [UniFFI](Core/nearview-core/bridge/src/lib.rs). Generated types never appear on the wire.
+
+For the private transport the Rust viewer advertises `nearview/2` and `nearview/1` in that order. It offers H.264, BT.709, full range and input. It offers HEVC only if hardware is available and the user permits it. Under v2 it also supports the private overlay and route hint, feedback, path reports, refinement, idle and sharing state. Opus is optional. It leaves clipboard and live display counters off. It emits an ACK after accepting a compressed frame for decode or handling a decode refusal or dependency skip. Android output has no Metal presentation timestamp. The Mac remains responsible for encoder decisions.
+
+## Endpoint pairing and transport v3
+
+**Direct P2P (No VPN)** selects an iroh 1.7.0 endpoint. The host binds UDP 49515 for direct traffic. Viewers use an ephemeral port. Each platform keeps its own Ed25519 signing seed in device-protected storage. The 32-byte public key is the EndpointId. Display the first 16 bytes of SHA-256 of that key as eight groups of four uppercase hex digits. Compare the full key for admission. The short display value helps two people confirm the devices.
+
+### Pairing code
+
+Use `nearview://pair/3/` followed by canonical, unpadded base64url. Limit the complete URI to 550 ASCII bytes. Integers are unsigned and multi-byte integers use network order. The [encoder and parser](Core/nearview-core/src/p2p/address.rs) and [test vectors](Tests/Fixtures/CoreParity.json) define the following order.
+
+| Field | Encoding and checks |
+|---|---|
+| Magic | Four bytes `NVP3` |
+| Host | 32 raw EndpointId bytes. Reject zero and invalid public keys |
+| LAN hint | One length byte and up to 54 bytes of canonical private IPv4 or bracketed ULA IPv6 socket address including a nonzero port. Exclude zone IDs, CGNAT and the Tailscale ULA prefix. Zero length omits the hint |
+| Relay hint | One length byte and up to 240 bytes of canonical HTTPS origin including its final slash. Omit with zero length. Reject credentials, control characters, paths, query and fragment |
+| Expiry | Eight bytes of Unix seconds. Require `now < expiry ≤ now + 120` |
+| Token | 24 fresh random bytes. Reject all zero, trailing bytes and noncanonical encodings |
+
+A saved target is `nv3.` and base64url of just the three destination fields (host key and two length-prefixed hints). The host stores the corresponding viewer key with empty hints. Keep the local relay preference separately. Never persist an invitation, proof, expiry or sharing generation. A saved peer must be removed before enrolling its replacement.
+
+### Enrollment and admission
+
+1. A temporary [enrollment endpoint](Core/nearview-core/src/p2p/mod.rs) accepts only `nearview/pair/3`. The viewer reviews the host fingerprint, selects policy locally and connects to that EndpointId. A scan alone starts no session.
+2. On one bidirectional stream, the viewer sends 32 bytes of HMAC-SHA256 keyed by the token over the concatenation of the pairing ALPN, encoded destination fields, authenticated viewer EndpointId and big-endian expiry. The host checks the proof against its current invitation. It consumes the invitation once on a valid request, including when approval is later refused. No media or input handler is installed.
+3. The host owner compares the viewer fingerprint before approval. The host writes byte 1, the viewer echoes byte 2 and the host confirms byte 3. Reject expiry, closure, cancellation and the wrong status. A partial exchange can require manual removal and re-pairing. Close the enrollment endpoint before sharing.
+4. An attended Start accepts only `nearview/3`. The host checks the authenticated EndpointId against the one enrolled full key **before accepting application streams**. Close a self-connection, wrong ALPN or unknown key. The viewer checks the exact host key. Neither side retries a failed v3 check on a legacy transport.
+
+### Session streams
+
+The viewer opens four independent bidirectional [streams](Core/nearview-core/src/p2p/streams.rs) in order on one authenticated QUIC connection. Each starts with bytes `4e 56 03` and the single lane byte below. The host writes a single `03` on the last stream after validating all four prefaces. Keep the v2 NVW1 header, sender rules, negotiated capability mask (`0x7fff`), message limits, sharing challenge and [input lease](#input-and-liveness). No ICE flag is required.
+
+| Lane | Use | Send priority |
+|---|---|---|
+| 0 | Hello, sharing challenge, accepted geometry, codec config, video and remaining primary messages | 1 |
+| 1 | Feedback join and echo, input, release, heartbeat, control state and other feedback kinds | 4 |
+| 2 | Negotiated audio join and Opus packets | 3 |
+| 3 | Text consent and payload after mutual capability negotiation | 0 |
+
+Require feedback and sharing-state support for v3. Keep unnegotiated lanes idle. Check kind, direction, body bound and lane before reading the body. Each stream has its own send and receive serialization. Video loss cannot hold a later control byte behind a missing video byte in stream order. Flow control, congestion and physical bandwidth still constrain the whole connection. Reconnect creates fresh streams, a new grant epoch, empty clipboard consent and a fresh decoder. The armed host keeps the EndpointId and sharing generation until Stop.
+
+### Route selection and measurements
+
+- **Auto** uses the N0 preset. The standard lookup publishes endpoint and home-relay information. Peers can meet via an encrypted relay, probe for direct UDP and change paths in either direction. An invitation can suggest a default relay. Auto ignores a non-default relay hint.
+- **Direct only** disables relays and directory lookup. A reachable private hint is required. It cannot bootstrap two unrelated NATs without a reachable route. Re-pair if the saved LAN hint changes.
+- **Custom relay** uses the HTTPS origin entered locally on both devices. It disables default lookup and uses just that relay for rendezvous and fallback. Direct paths remain eligible. A code cannot silently substitute another origin.
+
+Sample the selected iroh path, reset the minimum and packet counters on a path change, and feed RTT, rolling minimum, excess delay and loss into rate and freshness decisions. The HUD and report use **LAN** for a private IP path, **Direct P2P** for another IP path and **Encrypted Relay** for a relay path. These labels are local observations. The existing path report still carries the coarse LAN/WAN bit. Neither the route label nor the high-delay warning grants trust. Keep addresses, relay origins and IDs out of reports. See [privacy boundaries](SECURITY.md#network-boundary).
 
 ## Clocks and telemetry
 

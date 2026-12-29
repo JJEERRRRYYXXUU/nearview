@@ -26,7 +26,7 @@ public enum ReadinessChecks {
         for folder in [
             "Apps/Host", "Apps/MacViewer", "Apps/PhoneViewer", "Sources/SharedProtocol",
             "Sources/ClientCore", "Sources/MediaCore", "Sources/InputCore", "Sources/TransportCore",
-            "Sources/HostCore",
+            "Sources/HostCore", "Sources/NativePeer",
         ] {
             let files = try FileManager.default.contentsOfDirectory(atPath: root.appendingPathComponent(folder).path)
                 .filter { $0.hasSuffix(".swift") }
@@ -41,12 +41,19 @@ public enum ReadinessChecks {
             for token in tokens { try require(code.contains(token), "expected \(token) in \(file)") }
         }
         for (folder, role) in [("Host", "host"), ("MacViewer", "mac"), ("PhoneViewer", "phone")] {
-            try expect("Apps/\(folder)/Application.swift", ["@main", "Pairing(.\(role))"])
+            let injected = role == "mac" ? "" : ",engine:NativePeers.engine,preferences:.standard"
+            try expect("Apps/\(folder)/Application.swift", ["@main", "Pairing(.\(role)\(injected))"])
         }
+        try expect(
+            "Sources/NativePeer/NativePeers.swift",
+            [
+                "PeerKey.restore(seed:data)", "key.host(policy:policy,allowed:target.record)",
+                "node.dial(saved:target.record)", "node?.notifyNetworkChange()", "node.stopAdmission()",
+            ])
         try expect(
             "Apps/Host/NearviewHost.swift",
             [
-                "ScreenCaptureKitSource(", "Publisher(", "HostControl(",
+                "ScreenCaptureKitSource(", "Publisher(", "HostControl(", "ArmedHost(direct:listener)",
                 "enableFromLocalAction()", "showIndicator()", "ArmedHost(", "arm.start{", "old?.stop()",
                 "Button(\"Stop\")",
             ])
@@ -105,7 +112,7 @@ public enum ReadinessChecks {
             "Apps/PhoneViewer/NearviewPhone.swift",
             [
                 "!route.loopback", "NWPathMonitor()", "path.usesInterfaceType(.wifi)",
-                "path.usesInterfaceType(.cellular)",
+                "path.usesInterfaceType(.cellular)", "stream.notifyNetworkChange()", "direct:channel,offersInput:true",
                 "returning.suspend()", "returning.resume()", "returning.cancel()", "ReconnectingPhone(model:model)",
                 "tryprepare(stream)", "PrivacyEvents(model:model)", "window.addSubview(mask)", "disconnect()",
                 "tryawaitVideoCanvas.preparePhoneMetal()", "!model.rendererReady", "model.viewport.zoomIn()",
@@ -151,7 +158,7 @@ public enum ReadinessChecks {
                 value.dictionary == ["ip": address, "v": "1"] && Discovery.address(in: value) == address,
                 "Bonjour payload must contain only version and address")
         }
-        for address in ["127.0.0.1", "8.8.8.8", "::1", testHosts[0] + ":49514", "s.example", testHosts[1] + " "] {
+        for address in ["127.0.0.1", "203.0.113.8", "::1", testHosts[0] + ":49514", "s.example", testHosts[1] + " "] {
             try mustReject("disallowed Bonjour suggestion") { _ = try Discovery.record(address: address) }
             let forged = NWTXTRecord(["v": "1", "ip": address])
             try require(Discovery.address(in: forged) == nil, "untrusted service address")

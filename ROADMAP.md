@@ -1,6 +1,6 @@
 # Nearview roadmap
 
-Nearview prioritizes readable text, responsive input and predictable control of an attended desktop. v0.2.0 is the private Apple release. Later milestones are plans. Each new client needs to preserve the [pairing and input safeguards](SECURITY.md) and report comparable [measurements](BENCHMARKS.md).
+Nearview prioritizes readable text, responsive input and predictable control of an attended desktop. v0.3.0 is the private release for Mac, iPhone and the Android preview. Later milestones are plans. Each new client needs to preserve the [pairing and input safeguards](SECURITY.md) and report comparable [measurements](BENCHMARKS.md).
 
 ## v0.1 · Released baseline
 
@@ -12,7 +12,7 @@ The release implements [negotiated extensions](PROTOCOL.md#negotiation-and-geome
 
 | Implemented | Still needs physical evidence |
 | --- | --- |
-| Private LAN and overlay routing, short-lived QR enrollment, explicit Reconnect | Camera scan, MagicDNS, tunnel reachability and Wi-Fi ↔ cellular handoff |
+| Private LAN and overlay routing, short-lived QR enrollment, same-share foreground return | Camera scan, MagicDNS, tunnel reachability and Wi-Fi ↔ cellular handoff |
 | Native Opus on an independent QUIC connection | System mix permissions, speaker and headphone delay, drop recovery on real radio links |
 | Session-only, dual-consent plain text | Paste permission behavior, private clipboard types and revocation with two devices |
 | iPhone Dev bar, editable local macros and held-key cleanup | One-handed use in both orientations and release on actual lock, Stop and link failure |
@@ -20,11 +20,18 @@ The release implements [negotiated extensions](PROTOCOL.md#negotiation-and-geome
 
 The [loopback trials](BENCHMARKS.md#v02-audio-text-and-idle-video) and [Simulator checks](TESTING.md#simulator) use generated content. Complete the [owner checks](HUMAN_CHECKPOINTS.md#v02-device-pass) before treating these changes as physically qualified. Compare Metal submission timing with refresh cadence on the same device as the v0.1 run.
 
-## v0.3 · Shared core and Android viewer
+## v0.3 · No-VPN mobile connections
 
-Move QUIC, mutual TLS, protocol state and the held-input safety ledger into a shared Rust `nearview-core`. Expose it to Swift and Kotlin with UniFFI. Keep capture, rendering, permission prompts and controls native. Verify wire compatibility, expiry and release behavior across both implementations.
+The private release connects the Mac host, iPhone and Android viewer through [iroh 1.7.0](Core/nearview-core/README.md). Each platform keeps its own identity. [Pairing v3](PROTOCOL.md#endpoint-pairing-and-transport-v3) is separate from the existing LAN and overlay modes. The [Android viewer](Apps/AndroidViewer/README.md) targets API 35 and supports API 28 and newer. The owner confirmed cellular audio, responsiveness and app-switch reconnect on [a physical iPhone](HUMAN_CHECKPOINTS.md#v03-cellular-with-vpn-off).
 
-Build a native Kotlin viewer with MediaCodec and SurfaceView. Request `KEY_LOW_LATENCY` where supported. Compare decode time, text quality, lifecycle behavior and battery use on multiple chipsets.
+| Implemented and exercised locally | Evidence still needed |
+|---|---|
+| One-time pairing, pinned sessions, four QUIC streams, automatic View Only return and immediate host cutoff | Pair real phones, refuse a mismatched code, switch Wi-Fi and cellular with VPN off, Stop while disconnected and try an old return |
+| Real direct endpoints, loopback HTTPS relay with UDP unavailable, path telemetry, delay and freshness budgets | Record the actual selected path and recovery on carrier NAT, restrictive networks and a trusted self-hosted relay. Check service availability and metadata exposure |
+| [Swift host to both viewer implementations](TESTING.md#shared-core-and-android), real coded frames, Opus and mock input releases | Confirm live ScreenCaptureKit, physical audio routing, zero held OS keys, clip consent and VoiceOver or TalkBack on device |
+| Local Apple XCFramework, [iPhone simulator sessions](Scripts/simulator_peer.py), [Android emulator playback](Apps/AndroidViewer/README.md#android-35-emulator-check), verified arm64 and x86-64 bridges, shared vectors and dependency audit | Qualify hardware MediaCodec latency, SurfaceView, thermal behavior and battery. Review [notices](NOTICE) and redistribution before shipping |
+
+Complete the [owner checks](HUMAN_CHECKPOINTS.md#v03-cellular-with-vpn-off) before describing field reliability. The local relay test cannot establish a carrier success rate or public relay availability.
 
 ## v0.4 · Windows host and viewer
 

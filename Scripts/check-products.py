@@ -3,6 +3,8 @@
 
 from pathlib import Path
 import argparse
+import hashlib
+import re
 import os
 import plistlib
 import subprocess
@@ -19,14 +21,14 @@ def output(*args):
     return subprocess.check_output(args, text=True)
 
 
-def product(name, platform):
+def product(name, platform, *, mac_dir=Path('.build/apps'), native=False):
     if platform == "iPhoneOS":
         app = Path(".build/unsigned/Build/Products/Release-iphoneos") / (name + ".app")
         binary = app / name
         info = plistlib.loads((app / "Info.plist").read_bytes())
         check(
             info["CFBundleSupportedPlatforms"] == ["iPhoneOS"] and info["UIDeviceFamily"] == [1]
-            and info["MinimumOSVersion"] == "17.4" and info["CFBundleShortVersionString"] == "0.2.0"
+            and info["MinimumOSVersion"] == "17.4" and info["CFBundleShortVersionString"] == "0.3.0"
             and info["NSLocalNetworkUsageDescription"].strip() and info["NSCameraUsageDescription"].strip()
             and not info.get("UIBackgroundModes") and "NSMicrophoneUsageDescription" not in info
             and not (app / "embedded.mobileprovision").exists() and not (app / "_CodeSignature").exists(),
@@ -35,13 +37,13 @@ def product(name, platform):
     elif platform == "Catalyst":
         binary = Path(".build/catalyst") / name
     else:
-        app = Path(".build/apps") / (name + ".app")
+        app = mac_dir / (name + ".app")
         binary = app / "Contents/MacOS" / name
         subprocess.run(["codesign", "--verify", "--strict", str(app)], check=True)
         info = plistlib.loads((app / "Contents/Info.plist").read_bytes())
         check(
             info["CFBundleExecutable"] == name and info["NSLocalNetworkUsageDescription"]
-            and info["CFBundleShortVersionString"] == "0.2.0",
+            and info["CFBundleShortVersionString"] == "0.3.0",
             name + " bundle metadata",
         )
         if name == "NearviewHost":
@@ -104,12 +106,21 @@ def product(name, platform):
         required.extend(["_CGPreflightScreenCaptureAccess", "_AXIsProcessTrusted"])
     for marker in required:
         check(marker in symbols, name + " missing linked symbol " + marker)
+    # Rust's TLS implementation contains SignatureVerificationAlgorithm.
+    # Check the actual Swift module, including mangled and stripped forms.
     evidence = output("nm", binary) + output("strings", "-a", binary)
+    check(not re.search(r"\$[sS]12Verification|\bVerification\.|^Verification$", evidence, re.MULTILINE),
+          name + " contains the verification module")
+    if native and name in ("NearviewHost", "NearviewPhone") and platform != "Catalyst":
+        data = binary.read_bytes()
+        for token in (b"nearview/pair/3", b"nearview/3", b"nearview://pair/3/", b"Direct P2P"):
+            check(token in data, name + " is missing the linked v3 transport")
+        check("libresolv" in deps, name + " is missing DNS support")
+        check(os.fsencode(Path.home()) + b"/" not in data, name + " contains local paths")
     for item in [
         "--fixture",
         "TransientRecords",
         "MockInputInjector",
-        "Verification",
         "MissingIdentityCheck",
         "FixtureViewer",
         "FixtureHost",
@@ -138,6 +149,8 @@ def product(name, platform):
 
 
 def repository():
+    from handoff import WRAPPER, WRAPPER_SHA256
+
     for example in [
         "Apps/PhoneViewer/example.local.xcconfig",
         ".build/toolchain/bin/swift",
@@ -187,7 +200,10 @@ def repository():
             not in {".jsonl", ".o", ".a", ".dylib", ".key", ".p12", ".pem", ".mobileprovision", ".trace"},
             "Generated data in Git " + name,
         )
-        check(b"\0" not in f.read_bytes(), "Unexpected binary in Git " + name)
+        if name == WRAPPER:
+            check(hashlib.sha256(f.read_bytes()).hexdigest() == WRAPPER_SHA256, "Unexpected Gradle wrapper")
+        else:
+            check(b"\0" not in f.read_bytes(), "Unexpected binary in Git " + name)
     print(f"{len(paths)} candidate project files, no build artifacts, traces, or large binaries")
 
 
@@ -199,11 +215,13 @@ if __name__ == "__main__":
         help="Check just the two built Mac apps. This works on a source copy without Git metadata or Catalyst.",
     )
     parser.add_argument("--iphoneos", action="store_true", help="Also verify the unsigned iPhone Release build")
+    parser.add_argument("--mac-dir", type=Path, default=Path(".build/apps"), help="Directory containing both signed Mac bundles")
+    parser.add_argument("--require-peer", action="store_true", help="Require v3 in the host and any iPhoneOS build")
     args = parser.parse_args()
-    product("NearviewHost", "macOS")
-    product("NearviewMac", "macOS")
+    product("NearviewHost", "macOS", mac_dir=args.mac_dir, native=args.require_peer)
+    product("NearviewMac", "macOS", mac_dir=args.mac_dir)
     if args.iphoneos:
-        product("NearviewPhone", "iPhoneOS")
+        product("NearviewPhone", "iPhoneOS", native=args.require_peer)
     if not args.mac_only:
         product("NearviewPhone", "Catalyst")
         repository()

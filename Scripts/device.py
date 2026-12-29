@@ -53,7 +53,7 @@ def stage(destination, generate=True):
         shutil.copytree(
             ROOT / directory,
             destination / directory,
-            ignore=shutil.ignore_patterns(".*", "__pycache__", "*.local.xcconfig"),
+            ignore=shutil.ignore_patterns(".*", "__pycache__", "*.local.xcconfig", "AndroidViewer"),
         )
     (destination / "Scripts").mkdir()
     shutil.copyfile(ROOT / "Scripts/project.py", destination / "Scripts/project.py")

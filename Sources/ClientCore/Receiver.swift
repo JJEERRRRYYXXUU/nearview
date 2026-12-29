@@ -31,6 +31,8 @@ public final class Receiver: @unchecked Sendable {
     public var onStop: ((Fault) -> Void)?
     public var onClock: ((ClockSample, UInt64) -> Void)?
     public var clock: ClockSample? { state.snapshot.rtt }
+    public var isDirect: Bool { link.isDirect }
+    public func notifyNetworkChange() { link.notifyNetworkChange() }
     public var hardware: Bool? { state.snapshot.hw }
     public var negotiated: Capabilities { state.snapshot.negotiated }
     public var videoSpec: VideoSpec? { state.snapshot.spec }
@@ -39,7 +41,8 @@ public final class Receiver: @unchecked Sendable {
         return s.view != nil && !s.closed
     }
     public init(
-        host: String, port: UInt16 = QUICLink.port, identity: DeviceIdentity, peer: Fingerprint, trace: Trace,
+        host: String = "", port: UInt16 = QUICLink.port, identity: DeviceIdentity? = nil,
+        peer: Fingerprint, trace: Trace, direct: (any DirectTransport)? = nil,
         offersInput: Bool = false, viaOverlay: Bool = false, features: Capabilities = .extensionsV2,
         deviceAudio: Bool = true,
         resuming: UInt64? = nil, revisions: [WireRevision] = WireRevision.allCases,
@@ -53,20 +56,33 @@ public final class Receiver: @unchecked Sendable {
         var offers = base.union(trace.metrics == nil ? [] : .metrics).union(features.intersection(.extensionsV2))
         if audio == nil { offers.remove(.audioOpusV1) }
         if !VideoDecoder.supportsHEVC { offers.remove(.hevc) }
-        link = try QUICLink.client(host: host, port: port, identity: identity, peer: peer, revisions: revisions)
-        let overlay = viaOverlay || link.overlay || LAN.overlayDestination(host)
+        if let direct {
+            guard offers.contains([.feedbackStreamV1, .sessionStateV1]) else { throw Fault.unsupported }
+            link = try QUICLink.client(direct: direct, peer: peer)
+        } else {
+            guard let identity else { throw Fault.unauthorized }
+            link = try QUICLink.client(host: host, port: port, identity: identity, peer: peer, revisions: revisions)
+        }
+        let overlay =
+            link.isDirect ? link.activePath?.route != .lan : viaOverlay || link.overlay || LAN.overlayDestination(host)
         if overlay { audio?.constrainDelay() }
-        if overlay && offers.contains(.pathStatsV1) { offers.insert(.viaOverlay) }
-        if !overlay && (!offersInput || host == LAN.loopbackOnly.address) { offers.remove(.feedbackStreamV1) }
+        if !link.isDirect && overlay && offers.contains(.pathStatsV1) { offers.insert(.viaOverlay) }
+        if !link.isDirect && !overlay && (!offersInput || host == LAN.loopbackOnly.address) {
+            offers.remove(.feedbackStreamV1)
+        }
         self.capabilities = offers
         self.trace = trace
-        let path = PathEstimator(overlay: overlay, loopback: host == LAN.loopbackOnly.address)
+        var path = PathEstimator(overlay: overlay, loopback: !link.isDirect && host == LAN.loopbackOnly.address)
+        if let sample = link.activePath {
+            trace.features.path.observe(sample)
+            path.apply(sample, at: Mono.ns)
+        }
         state.withLock { $0.path = path }
         trace.features.path.update(path.statistics())
         // Allocate only after all throwing setup so an error cannot release an inactive timer.
         timer = DispatchSource.makeTimerSource(
             queue: DispatchQueue(label: "nearview.probe", qos: .userInitiated))
-        timer.schedule(deadline: .now() + 0.25, repeating: .milliseconds(overlay ? 250 : 500))
+        timer.schedule(deadline: .now() + 0.25, repeating: .milliseconds(overlay || link.isDirect ? 250 : 500))
         timer.setEventHandler { [weak self] in self?.probe() }
         timer.resume()
     }
@@ -131,6 +147,9 @@ public final class Receiver: @unchecked Sendable {
         }
         if p.kind == .view || p.kind == .accepted {
             let (view, selected) = try link.revision.parse(p, offered: capabilities)
+            if link.isDirect && (sharingGeneration == nil || !selected.contains([.feedbackStreamV1, .sessionStateV1])) {
+                throw Fault.unauthorized
+            }
             if resuming != nil && sharingGeneration != resuming { throw Fault.hostStopped }
             if sharingGeneration != nil && !selected.contains(.sessionStateV1) { throw Fault.unsupported }
             try state.withLock { s in
@@ -140,6 +159,7 @@ public final class Receiver: @unchecked Sendable {
             }
             trace.metrics?.begin(at: now)
             if selected.contains(.audioOpusV1) { trace.features.audio.connected(false) }
+            if selected.contains(.clipboardTextV1) { try link.enableClipboard() }
             clipboard.bind(session: session, negotiated: selected) { [weak link] in link?.send($0) ?? false }
             if selected.contains(.feedbackStreamV1) {
                 try link.enableFeedback(
@@ -243,7 +263,12 @@ public final class Receiver: @unchecked Sendable {
                     guard let index = s.probes.firstIndex(of: t1), !s.closed else { return false }
                     s.probes.removeFirst(index + 1)
                     s.rtt = sample
-                    s.path.record(sample.rttNS / 1e6, at: now)
+                    if let transport = link.activePath {
+                        s.path.apply(transport, at: now)
+                        trace.features.path.observe(transport)
+                    } else {
+                        s.path.record(sample.rttNS / 1e6, at: now)
+                    }
                     trace.features.path.update(s.path.statistics())
                     return true
                 })

@@ -169,7 +169,7 @@ public enum NetworkChecks {
         let c = try ClockSample(100, 120, 140, 150)
         try require(c.offsetNS == 5 && c.rttNS == 30, "four timestamp offset")
         try mustReject("negative RTT") { _ = try ClockSample(1, 2, 40, 20) }
-        for s in ["8.8.8.8", "host.local", "127.0.0.2", "::1", "127.1", "0.0.0.0", "127.0.0.1:99"] {
+        for s in ["203.0.113.8", "host.local", "127.0.0.2", "::1", "127.1", "0.0.0.0", "127.0.0.1:99"] {
             try require(!LAN.loopbackOnly.allows(s), "loopback policy")
         }
         let packet = try Packet(.hello, session: 1, id: 1, body: Capabilities.viewer.wire)

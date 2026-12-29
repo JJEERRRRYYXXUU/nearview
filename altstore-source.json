@@ -7,9 +7,18 @@
       "name": "Nearview",
       "bundleIdentifier": "com.example.nearview.ios",
       "developerName": "Nearview Contributors",
-      "localizedDescription": "View one Mac window or display over a private network. Control requires local approval.",
-      "iconURL": "https://github.com/JJEERRRRYYXXUU/nearview/releases/download/v0.2.0/Nearview.png",
+      "localizedDescription": "View one Mac window or display over Wi-Fi or cellular with encrypted QUIC and stereo audio. Control requires local approval.",
+      "iconURL": "https://github.com/JJEERRRRYYXXUU/nearview/releases/download/v0.3.0/Nearview.png",
       "versions": [
+        {
+          "version": "0.3.0",
+          "buildVersion": "1",
+          "date": "2026-12-29T20:08:47Z",
+          "localizedDescription": "Connect to an attended Mac on Wi-Fi or cellular with Direct P2P and encrypted relay fallback. Includes adaptive video, stereo Opus audio, View Only reconnect, opt-in clipboard and the Dev and Macro bar.",
+          "downloadURL": "https://github.com/JJEERRRRYYXXUU/nearview/releases/download/v0.3.0/NearviewPhone-v0.3.0-unsigned.ipa",
+          "size": 20870033,
+          "minOSVersion": "17.4"
+        },
         {
           "version": "0.2.0",
           "buildVersion": "1",

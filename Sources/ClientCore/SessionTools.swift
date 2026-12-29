@@ -6,7 +6,8 @@ import UniformTypeIdentifiers
 #if os(macOS)
 import AppKit
 extension Color {
-    fileprivate static let nearviewDetail = Color.secondary
+    static let nearviewDetail = Color.primary.opacity(0.78)
+    static let nearviewDisconnect = Color.red
 }
 #else
 import UIKit
@@ -43,7 +44,7 @@ extension Color {
 #endif
 
 /// All strings in the status surfaces and the report are derived from a
-/// closed class and bounded numbers. Relay routing cannot be inferred by QUIC.
+/// closed class and bounded numbers. Only a selected iroh path confirms relay use.
 extension PathStatistics {
     public var linkReading: String { link == .wan ? "WAN / Overlay" : "LAN" }
     public var targetReading: String { targetKbps == 0 ? "—" : "\(targetKbps) kb/s" }
@@ -192,6 +193,7 @@ extension FeatureStatistics {
     }
     private func applyAudio() { playback?.set(muted: muted, volume: volume) }
     public var audioStatus: AudioSnapshot? { meter?.audio.snapshot(for: .viewer) }
+    public var route: TransportRoute? { meter?.path.transport?.route }
     public var path: PathStatistics? { meter?.path.snapshot }
     public func statistics() -> FeatureStatistics? { meter?.snapshot(for: .viewer) }
     private var foreground: Bool {
@@ -419,9 +421,11 @@ public struct SessionOptions: View {
                         }.accessibilityIdentifier("session-end")
                     }
                 } trailing: {
-                    Button { open = false } label: {
+                    Button {
+                        open = false
+                    } label: {
                         Text("Done").foregroundStyle(Color.nearviewAction)
-                            .frame(minWidth: 44, minHeight: 44).contentShape(.rect)
+                        .frame(minWidth: 44, minHeight: 44).contentShape(.rect)
                     }
                     .keyboardShortcut(.cancelAction)
                     .accessibilityHint("Returns to the desktop.")
@@ -487,8 +491,9 @@ public struct SessionOptions: View {
             if let f = tools.statistics() {
                 VStack(alignment: .leading, spacing: 4) {
                     if let path = tools.path {
-                        Text("\(path.linkReading) · RTT \(path.rttReading)").fontWeight(.semibold)
-                        if path.highRTT {
+                        Text("\(tools.route?.rawValue ?? path.linkReading) · RTT \(path.rttReading)").fontWeight(
+                            .semibold)
+                        if tools.route == nil && path.highRTT {
                             HStack(alignment: .firstTextBaseline, spacing: 4) {
                                 Image(systemName: "exclamationmark.triangle").accessibilityHidden(true)
                                 Text(PathStatistics.relayHint)
