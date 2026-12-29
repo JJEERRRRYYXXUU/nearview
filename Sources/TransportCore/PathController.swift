@@ -8,11 +8,13 @@ public struct PathEstimator {
     private var bins = [Bin]()
     private var last: UInt64?, highSince: UInt64?, clearSince: UInt64?
     private var overlay: Bool
+    private let loopback: Bool
     public private(set) var link: LinkClass
     public private(set) var minimum = 0.0, smoothed = 0.0, latest = 0.0, jitter = 0.0
     public var queueDelay: Double { max(0, smoothed - minimum) }
-    public init(overlay: Bool) {
+    public init(overlay: Bool, loopback: Bool = false) {
         self.overlay = overlay
+        self.loopback = loopback
         link = overlay ? .wan : .lan
     }
     public mutating func requireOverlay() {
@@ -46,7 +48,9 @@ public struct PathEstimator {
         }
         latest = ms
         last = now
-        guard !overlay else { return true }
+        // A local decode stall can delay probes sharing a video queue.
+        // An explicitly exercised overlay still takes precedence in the lab.
+        guard !overlay, !loopback else { return true }
         if ms >= 18 && (smoothed >= 18 || jitter > 9) {
             if highSince == nil { highSince = now }
             if minimum >= 28 || now - (highSince ?? now) >= 120_000_000 { link = .wan }
@@ -79,9 +83,9 @@ public struct PathController {
     public private(set) var targetKbps: Int
     private var backoff: UInt64?, clear: UInt64?, lastSignal: UInt64?
     private var lastQueue = 0.0, gradient = 0.0, noise = 0.0
-    public init(ceilingMbps: Int, overlay: Bool, fps: Int = 60) {
+    public init(ceilingMbps: Int, overlay: Bool, fps: Int = 60, loopback: Bool = false) {
         self.fps = fps == 30 ? 30 : 60
-        rtt = PathEstimator(overlay: overlay)
+        rtt = PathEstimator(overlay: overlay, loopback: loopback)
         home = BitrateController(ceiling: ceilingMbps)
         ceiling = min(WANBudget.ceilingKbps, home.ceiling * 1000)
         targetKbps = overlay ? min(ceiling, WANBudget.initialKbps) : home.ceiling * 1000

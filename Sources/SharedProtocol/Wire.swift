@@ -69,12 +69,17 @@ public enum Kind: UInt8, CaseIterable {
     case textPayload = 26
     case pathStats = 27
     case feedbackJoin = 28
+    case sharing = 29
+    case endSharing = 30
+    case audioStats = 31
     public var range: ClosedRange<Int> {
         switch self {
         case .hello: return 2...2
         case .accepted: return 14...14
         case .pathStats: return 24...24
-        case .feedbackJoin: return 0...0
+        case .feedbackJoin, .endSharing: return 0...0
+        case .sharing: return 8...8
+        case .audioStats: return AudioStatistics.size...AudioStatistics.size
         case .featureStats: return 36...36
         case .textConsent: return 8...8
         case .textPayload: return 17...(16 + TextPolicy.maximum)
@@ -97,14 +102,15 @@ public enum Kind: UInt8, CaseIterable {
     public var usesFeedback: Bool {
         switch self {
         case .grant, .challenge, .heartbeat, .input, .motion, .release, .revoke,
-            .probe, .echo, .metricsProbe, .metricsEcho, .pathStats, .featureStats:
+            .probe, .echo, .metricsProbe, .metricsEcho, .pathStats, .featureStats, .audioStats, .endSharing:
             return true
         default: return false
         }
     }
     public var fromClient: Bool {
         switch self {
-        case .pathStats, .feedbackJoin, .textConsent, .textPayload, .hello, .audioJoin, .featureStats, .ack, .probe,
+        case .sharing, .audioStats, .pathStats, .feedbackJoin, .textConsent, .textPayload, .hello, .audioJoin,
+            .featureStats, .ack, .probe,
             .metricsProbe, .refresh,
             .close, .heartbeat, .input, .motion, .release:
             return true
@@ -112,7 +118,8 @@ public enum Kind: UInt8, CaseIterable {
         }
     }
     public var fromHost: Bool {
-        self == .pathStats || self == .feedbackJoin || self == .close || self == .featureStats || self == .textConsent
+        self == .sharing || self == .audioStats || self == .pathStats || self == .feedbackJoin || self == .close
+            || self == .featureStats || self == .textConsent
             || self == .textPayload || !fromClient
     }
 }
@@ -122,7 +129,7 @@ public struct Packet: Equatable {
     public init(_ kind: Kind, session: UInt64, id: UInt64, body: Data = Data()) throws {
         guard session > 0, id > 0, kind.range.contains(body.count) else { throw Fault.bounds }
         switch kind {
-        case .hello, .view, .accepted, .audioJoin, .feedbackJoin:
+        case .hello, .view, .accepted, .audioJoin, .feedbackJoin, .sharing, .endSharing:
             guard id == 1 else { throw Fault.malformed }
         case .probe, .echo, .metricsProbe, .metricsEcho:
             var clock = Reader(body)
@@ -212,10 +219,13 @@ public struct Capabilities: OptionSet, Sendable {
     public static let feedbackStreamV1 = Self(rawValue: 1 << 12)
     /// Present in a viewer offer only for a private overlay destination.
     public static let viaOverlay = Self(rawValue: 1 << 13)
+    /// Optional sharing lifetime and audio counters. Never confers input or clipboard consent.
+    public static let sessionStateV1 = Self(rawValue: 1 << 14)
+    public var exchangesAudioStatus: Bool { contains([.sessionStateV1, .audioOpusV1]) }
     public static let legacy: Self = [.phone, .metrics]
     public static let extensionsV2: Self = [
         .overlayDirectConnect, .audioOpusV1, .clipboardTextV1, .staticTextRefineV1, .idlePowerSaveV1,
-        .pathStatsV1, .feedbackStreamV1,
+        .pathStatsV1, .feedbackStreamV1, .sessionStateV1,
     ]
     public var exchangesStatistics: Bool {
         !isDisjoint(with: [.audioOpusV1, .staticTextRefineV1, .idlePowerSaveV1])

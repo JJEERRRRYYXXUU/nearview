@@ -49,6 +49,7 @@ final class AudioSender: @unchecked Sendable {
                     guard !s.closed && s.link == nil else { return false }
                     s.session = session
                     s.link = channel
+                    self.trace.features.audio.connected(true)
                     return true
                 })
             else { throw Fault.unauthorized }
@@ -61,8 +62,16 @@ final class AudioSender: @unchecked Sendable {
         channel.start()
     }
     func capture(_ block: StereoBlock) {
+        // Count stereo sample frames at the source independently of join or
+        // encoder drops. Do not retain levels, samples or per-frame timings.
+        var signal = 0
+        for i in 0..<OpusPacket.frames {
+            if max(abs(block.interleaved[i * 2]), abs(block.interleaved[i * 2 + 1])) > 0.00001 { signal += 1 }
+        }
         let schedule = state.withLock { s in
-            guard !s.closed, s.link != nil else { return false }
+            guard !s.closed else { return false }
+            trace.features.audio.capture(nonSilent: signal)
+            guard s.link != nil else { return false }
             s.sequence += 1
             trace.mark(.audioCapture, s.sequence, at: block.timestamp)
             let result = s.backlog.append((s.sequence, block))
@@ -79,7 +88,10 @@ final class AudioSender: @unchecked Sendable {
             do {
                 let sample = try codec.encode(item.block, sequence: item.sequence)
                 trace.mark(.audioEncode, item.sequence)
-                if try !link.send(sample.packet(session: session)) { trace.mark(.audioDrop, count: 1) }
+                let queued = try link.send(sample.packet(session: session)) { [weak self] in
+                    self?.trace.features.audio.sent()
+                }
+                if !queued { trace.mark(.audioDrop, count: 1) }
             } catch {
                 codec.reset()
                 trace.mark(.audioDrop, count: 1)
@@ -93,6 +105,7 @@ final class AudioSender: @unchecked Sendable {
             defer { s.link = nil }
             return s.link
         }
+        if link != nil { trace.features.audio.connected(false) }
         link?.close()
     }
 }

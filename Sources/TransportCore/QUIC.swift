@@ -512,10 +512,20 @@ public final class QUICHost: @unchecked Sendable {
     private let allowAudio = Locked(false)
     private let controlGroup = Locked<NWConnectionGroup?>(nil)
     private let allowFeedback = Locked(false)
-    public func enableFeedback() { allowFeedback.withLock { $0 = true } }
+    public func enableFeedback(for link: QUICLink) {
+        queue.async { [weak self, weak link] in
+            guard let self, let link, active.snapshot === link, !link.isClosed, !stopped.snapshot else { return }
+            allowFeedback.withLock { $0 = true }
+        }
+    }
     /// A second, independently flow-controlled QUIC connection to the same
     /// listener is admitted only after an audio-capable authenticated hello.
-    public func enableAudio() { allowAudio.withLock { $0 = true } }
+    public func enableAudio(for link: QUICLink) {
+        queue.async { [weak self, weak link] in
+            guard let self, let link, active.snapshot === link, !link.isClosed, !stopped.snapshot else { return }
+            allowAudio.withLock { $0 = true }
+        }
+    }
     public var onReady: ((UInt16) -> Void)?
     public var onAccept: ((QUICLink) -> Void)?
     public var onFailure: ((Fault) -> Void)?
@@ -537,7 +547,8 @@ public final class QUICHost: @unchecked Sendable {
             guard let self, !self.stopped.snapshot else { return }
             switch status {
             case .ready: if let port = listener.port { onReady?(port.rawValue) } else { onFailure?(.transport) }
-            case .failed, .waiting:
+            case .waiting: break  // NWListener can become ready again on its original interface.
+            case .failed:
                 onFailure?(.transport)
                 stop()
             default: break
@@ -565,7 +576,8 @@ public final class QUICHost: @unchecked Sendable {
                     return
                 }
                 group.newConnectionHandler = { [weak self, weak main] connection in
-                    guard let self, let main, !self.stopped.snapshot, self.lan.accepts(connection.endpoint)
+                    guard let self, let main, self.active.snapshot === main, !main.isClosed, !self.stopped.snapshot,
+                        self.lan.accepts(connection.endpoint)
                     else {
                         connection.cancel()
                         return
@@ -587,7 +599,8 @@ public final class QUICHost: @unchecked Sendable {
                     return
                 }
                 group.newConnectionHandler = { [weak self, weak main] connection in
-                    guard let self, let main, !self.stopped.snapshot, self.lan.accepts(connection.endpoint)
+                    guard let self, let main, self.active.snapshot === main, !main.isClosed, !self.stopped.snapshot,
+                        self.lan.accepts(connection.endpoint)
                     else {
                         connection.cancel()
                         return
@@ -605,8 +618,9 @@ public final class QUICHost: @unchecked Sendable {
                 guard let self, let group else { return }
                 switch state {
                 case .cancelled, .failed:
-                    self.admitted.withLock { g in if g === group { g = nil } }
-                    self.active.snapshot?.close()
+                    // Late cancellation of a retired group must never close its successor.
+                    guard self.admitted.snapshot === group else { return }
+                    if let link = self.active.snapshot { link.close(.transport) } else { self.releaseGroups() }
                 default: break
                 }
             }
@@ -630,20 +644,54 @@ public final class QUICHost: @unchecked Sendable {
                 self.onAccept?(link)
             }
             group.start(queue: self.queue)
+            self.queue.asyncAfter(deadline: .now() + 6) { [weak self, weak group] in
+                guard let self, let group, self.admitted.snapshot === group, self.active.snapshot == nil else { return }
+                self.releaseGroups()
+            }
         }
         listener.start(queue: queue)
     }
-    public func stop() {
-        stopped.withLock { $0 = true }
-        listener.cancel()
-        controlGroup.snapshot?.cancel()
-        companion.snapshot?.cancel()
-        admitted.snapshot?.cancel()
-        let link = active.withLock { s -> QUICLink? in
-            defer { s = nil }
-            return s
+    /// Only the listener queue can replace one generation of stream groups
+    /// with the next. Keep the original bound socket and Bonjour registration.
+    public func retire(_ link: QUICLink, completion: @escaping () -> Void) {
+        queue.async { [weak self] in
+            guard let self, !stopped.snapshot, active.snapshot === link else { return }
+            releaseGroups()
+            completion()
         }
-        link?.close()
+    }
+    private func releaseGroups() {
+        allowFeedback.withLock { $0 = false }
+        allowAudio.withLock { $0 = false }
+        let old = active.withLock { current in
+            defer { current = nil }
+            return current
+        }
+        for slot in [controlGroup, companion, admitted] {
+            let group = slot.withLock { current in
+                defer { current = nil }
+                return current
+            }
+            group?.cancel()
+        }
+        old?.close()
+    }
+    /// Close admission immediately. On an explicit Stop allow a short flush
+    /// of the authenticated terminal indication, with no media or consent.
+    public func stop(final: Packet? = nil) {
+        guard
+            stopped.withLock({ flag in
+                if flag { return false }
+                flag = true
+                return true
+            })
+        else { return }
+        listener.cancel()
+        if let final, final.kind == .endSharing, let link = active.snapshot, link.send(final) {
+            queue.asyncAfter(deadline: .now() + .milliseconds(300)) { [self] in releaseGroups() }
+        } else {
+            releaseGroups()
+        }
     }
     deinit { stop() }
 }

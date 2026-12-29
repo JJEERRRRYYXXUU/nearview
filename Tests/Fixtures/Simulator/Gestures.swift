@@ -21,6 +21,8 @@ final class CompanionControls: XCTestCase {
         XCTAssertTrue(mute.waitForExistence(timeout: 5))
         let volume = app.sliders["Volume"]
         XCTAssertTrue(volume.isHittable)
+        XCTAssertEqual(volume.normalizedSliderPosition, 1, accuracy: 0.02)
+        XCTAssertEqual(mute.value as? String, "0")
         volume.adjust(toNormalizedSliderPosition: 0.4)
         XCTAssertEqual(volume.normalizedSliderPosition, 0.4, accuracy: 0.08)
         mute.coordinate(withNormalizedOffset: CGVector(dx: 0.9, dy: 0.5)).tap()
@@ -34,6 +36,9 @@ final class CompanionControls: XCTestCase {
         for line in [
             "WAN / Overlay · RTT 98.0 ms", "High RTT / Possible Relay", "Target 2800 kb/s",
             "Queue 14.0 ms · Jitter 8.4 ms", "Dropped for freshness 52",
+            "Audio QUIC connected", "Non-silent capture 410 frames", "Opus 1 sent · 1 received",
+            "PCM 480 decoded · 480 rendered", "Non-silent output 399 frames",
+            "Engine running · Speaker 48000 Hz · Muted",
         ] {
             XCTAssertTrue(app.staticTexts[line].firstMatch.waitForExistence(timeout: 3), line)
         }

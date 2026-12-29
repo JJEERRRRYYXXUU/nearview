@@ -15,6 +15,12 @@ struct AudioCapture {
     /// A transient bad buffer breaks continuity. Several in succession mean
     /// this output is unusable for the negotiated format. Video can continue.
     mutating func accept(_ buffer: CMSampleBuffer, trace: Trace, deliver: (StereoBlock) -> Void) -> Bool {
+        // ScreenCaptureKit can supply empty discontinuity markers on
+        // route changes. They carry no samples and are not a format failure.
+        if buffer.isValid && buffer.numSamples == 0 {
+            pcm.removeAll(keepingCapacity: true)
+            return true
+        }
         do {
             try consume(buffer, deliver: deliver)
             failures = 0
@@ -36,7 +42,7 @@ struct AudioCapture {
             format.mChannelsPerFrame == 2, format.mBitsPerChannel == 32,
             format.mFormatFlags & kAudioFormatFlagIsFloat != 0,
             format.mFormatFlags & kAudioFormatFlagIsBigEndian == 0,
-            (1...4800).contains(buffer.numSamples)
+            (1...OpusPacket.rate / 5).contains(buffer.numSamples)
         else { throw Fault.format }
         let n = buffer.numSamples
         let time = Mono.ns(seconds: buffer.presentationTimeStamp.seconds)
@@ -56,8 +62,11 @@ struct AudioCapture {
             if !pcm.isEmpty, start > stamp, start - stamp > 50_000_000 { pcm.removeAll(keepingCapacity: true) }
             for i in 0..<n {
                 if pcm.isEmpty { stamp = max(last + 1, start + UInt64(i) * 1_000_000_000 / 48_000) }
-                pcm.append(left[i * stride])
-                pcm.append(right[i * stride])
+                let l = left[i * stride]
+                let r = right[i * stride]
+                guard l.isFinite, r.isFinite else { throw Fault.format }
+                pcm.append(l)
+                pcm.append(r)
                 if pcm.count == OpusPacket.frames * 2 {
                     deliver(try StereoBlock(pcm, timestamp: stamp))
                     pcm.removeAll(keepingCapacity: true)

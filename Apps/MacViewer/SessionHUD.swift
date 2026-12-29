@@ -73,7 +73,12 @@ struct TelemetryHUD: View {
                     Text(path.dropReading)
                 }
                 if let f = report?.features, compact {
-                    if f.hasAudio {
+                    if let audio = report?.audio {
+                        Text(audio.connectionReading)
+                        Text(audio.engineReading)
+                            .help(audio.readings.joined(separator: "\n"))
+                            .accessibilityLabel(audio.readings.joined(separator: ", "))
+                    } else if f.hasAudio {
                         Text("Opus · \(f.depthMS) ms buffer · \(f.audioDrops) drops")
                     }
                     if let rate = f.activeKbps {
@@ -81,7 +86,10 @@ struct TelemetryHUD: View {
                         Text("\(rateText) · \(f.refinements) refined")
                     }
                 } else if let f = report?.features {
-                    if f.hasAudio {
+                    if let audio = report?.audio {
+                        ForEach(audio.readings, id: \.self) { Text($0) }
+                        Text("\(f.depthMS) ms buffer · \(f.audioDropReading)")
+                    } else if f.hasAudio {
                         Text(f.audioHostReading)
                         Text(f.audioViewerReading)
                         Text(f.audioDropReading)

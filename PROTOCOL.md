@@ -1,6 +1,6 @@
 # Nearview wire protocol v2 and v1 compatibility
 
-One attended viewer connects to the host’s selected private address, normally UDP 49514. An isolated Mac preview can bind loopback. Session peers require TLS 1.3, a certificate in each direction, the locally enrolled leaf pin and a negotiated ALPN. Disable tickets, resumption and 0-RTT application data. The viewer opens reliable bidirectional QUIC stream 0 for primary session traffic. Optional feedback and audio each use stream 0 on an independent authenticated connection. There is no plaintext fallback, automatic reconnection or network request for input authority. See [security](SECURITY.md) for the trust ceremony.
+One attended viewer connects to the host’s selected private address, normally UDP 49514. An isolated Mac preview can bind loopback. Session peers require TLS 1.3, a certificate in each direction, the locally enrolled leaf pin and a negotiated ALPN. Disable tickets, resumption and 0-RTT application data. The viewer opens reliable bidirectional QUIC stream 0 for primary session traffic. Optional feedback and audio each use stream 0 on an independent authenticated connection. A foreground return creates an entirely new authenticated connection. There is no plaintext fallback or network request for input authority. See [security](SECURITY.md) for the trust ceremony.
 
 ## Private endpoints and invitations
 
@@ -88,12 +88,15 @@ V means viewer, H means host. The payload column lists fields in wire order. The
 | 26 | textPayload | either | text message sequence | sender epoch u64, recipient epoch u64, 1–262,144 bytes UTF-8 |
 | 27 | pathStats | either | probe ID | 24 bytes, path statistics v1 |
 | 28 | feedbackJoin | both, viewer first | 1 | Empty, on the feedback connection only |
+| 29 | sharing | both, host first | 1 | Nonzero host sharing generation u64 on the primary, echoed before accepted |
+| 30 | endSharing | H → V | 1 | Empty, terminal signal from a stopped host |
+| 31 | audioStats | both | probe ID | 55 bytes of diagnostic counters and output state |
 
 A graceful close message is optional. End of stream, cancellation, path failure or a watchdog expiry also ends the session. A best-effort final release gets up to 80 ms before local cancellation. It is never the only means of releasing input.
 
 ## Negotiation and geometry
 
-The first viewer message is exactly one hello. The low bits are H.264 (0x01), HEVC (0x02), full-range video (0x04), SDR BT.709 (0x08), input support (0x10) and live counters (0x20). H.264 and BT.709 are required. The host verifies support for its selected encoding. A type 2 response is legal only on v1. Types 21–28 require v2 and their corresponding negotiation. A capability grants no authority. Production windows and loopback remain view only.
+The first viewer message is exactly one hello. The low bits are H.264 (0x01), HEVC (0x02), full-range video (0x04), SDR BT.709 (0x08), input support (0x10) and live counters (0x20). H.264 and BT.709 are required. The host verifies support for its selected encoding. A type 2 response is legal only on v1. Types 21–31 require v2 and their corresponding negotiation. A capability grants no authority. Production windows and loopback remain view only.
 
 Both peers prefer TLS ALPN `nearview/2` and also offer `nearview/1`. The negotiated ALPN selects the grammar before hello. The NVW1 framing byte remains 1. Never retry a failed pin or TLS check with a different policy. For v1, emit only the low six bits because original readers reject extensions, and reply with the original 12-byte **view**. Both sides disable all v2 extensions. For v2, mask unknown bits on receipt, intersect known support, and reply with **accepted** instead of view. Reject selected known bits outside the offer, mismatched reply kinds or missing required codecs. In the remainder, “view” includes the v2 accepted geometry.
 
@@ -107,18 +110,25 @@ Both peers prefer TLS ALPN `nearview/2` and also offer `nearview/1`. The negotia
 | `path_stats_v1` | 0x0800 | Fixed-size path and freshness feedback |
 | `feedback_stream_v1` | 0x1000 | Independent pinned feedback connection |
 | `via_overlay` | 0x2000 | Viewer identified a private overlay route. This can constrain media but never authorizes an endpoint |
+| `session_state_v1` | 0x4000 | Sharing generation, explicit Stop notification and, with Opus, audio status |
 
-A full offer including the overlay hint ends in `3f ff`. The original v2 mask is `07 ff`. A legacy viewer without input or counters still sends `00 0f`. The same numeric u16 representation is used in both directions.
+A full offer including the overlay hint ends in `7f ff`. The WAN mask before session state was `3f ff`. The original v2 mask is `07 ff`. A legacy viewer without input or counters still sends `00 0f`. The same numeric u16 representation is used in both directions.
 
-The host response begins with a 12-byte geometry consisting of generation u64, width u16 and height u16 in unrotated coded pixels. Width is even from 64 to 1920 and height even from 64 to 1080. Generations are fresh, nonzero and distinct on change. A replacement invalidates pending pixels, decoder configuration and control. It requires a new configuration, IDR and local approval. The current Mac host stops on a display change and requires explicit reselection.
+The view or accepted body begins with a 12-byte geometry consisting of generation u64, width u16 and height u16 in unrotated coded pixels. Width is even from 64 to 1920 and height even from 64 to 1080. Generations are fresh, nonzero and distinct on change. A replacement invalidates pending pixels, decoder configuration and control. It requires a new configuration, IDR and local approval. The current Mac host stops on a display change and requires explicit reselection.
 
 Repeated hello/view messages and messages for another session are errors. No media or input is valid before view. The viewer can be view-only for the whole connection. Control authorization cannot survive a new session.
+
+## Sharing lifetime
+
+An attended Start owns one nonzero random sharing generation and one bound listener. When both sides support `session_state_v1`, an armed host answers hello with **sharing** before **accepted**. An initial connection echoes the value. A returning phone echoes only the value remembered for that pairing and endpoint. The host requires an exact echo in the same session before admission or capture. Reject duplicate, out-of-order, zero or mismatched challenges. A one-shot source can omit the challenge and cannot be resumed. The generation is neither a credential nor a replacement for either certificate check.
+
+The host creates fresh geometry, controls, consent epochs, media state and connection groups on each admission. It discards these on disconnect and keeps its listener available after teardown. Stop closes admission and revokes grants immediately. A connected peer can receive **endSharing** with up to 300 ms for delivery. The phone clears intent on that message, a changed generation or a manual Disconnect. If the phone is offline during Stop, a closed port or changed challenge prevents it from rejoining the ended share. No sharing state is persisted.
 
 ## Independent feedback
 
 If `feedback_stream_v1` is selected, the viewer opens one additional bidirectional stream 0 on a new `nearview/2` QUIC connection with the same route checks and mutual certificate pins. The first message is kind 28 with the primary session generation and ID 1. The host verifies and echoes it. Wait for this echo before opening optional audio. A wrong role, session mismatch, repeat join, failure or four-second join timeout ends the session. Without this bit there is no feedback connection. Never guess support from RTT.
 
-After the join, put probes, echoes, grants, challenges, heartbeats, input, motion, release, revoke, featureStats and pathStats exclusively on the feedback stream (kinds 6, 7, 10–16, 18, 19, 24 and 27). Leave media, ACKs, refresh requests and clipboard messages on the primary. Preserve every direction, per-message capability and input-lease check. Without the bit send these messages on the original primary stream. A QUIC keepalive protects a quiet primary and a silent audio stream. Application liveness still depends on session traffic.
+After the join, put probes, echoes, grants, challenges, heartbeats, input, motion, release, revoke, featureStats, pathStats, endSharing and audioStats exclusively on the feedback stream (kinds 6, 7, 10–16, 18, 19, 24, 27, 30 and 31). Leave media, ACKs, refresh requests and clipboard messages on the primary. Preserve every direction, per-message capability and input-lease check. Without the bit send these messages on the original primary stream. A QUIC keepalive protects a quiet primary and a silent audio stream. Application liveness still depends on session traffic.
 
 ## Live counters
 
@@ -162,6 +172,19 @@ The four times are all zero before sampling. Otherwise minimum RTT is positive a
 With `audio_opus_v1` selected, the viewer may open **one additional QUIC connection** to the same listener with the same pinned identities, network checks and ALPN `nearview/2`. Its stream 0 has independent flow control, buffering and scheduling. The first and only viewer message is audioJoin carrying the primary session generation in its header. Only that generation and kinds 22–23 are valid here. The primary stream rejects audio kinds. While the session expects live audio, the viewer requests a transport PING every two seconds of silence to stay below the six-second idle timeout. Close the child with the primary. A child failure disables audio without terminating video.
 
 Encode 480 stereo frames at 48,000 Hz per raw Opus packet (10 ms). Use no container or length field beyond the header. Sequence starts at 1 and increases per capture block. Both sequence and nonzero monotonic source timestamp in nanoseconds must increase. Gaps are allowed. The reference receiver resets decoder history on a gap, estimates excess delay relative to its best observed transit time and discards stale bursts. It primes at 20 ms and clamps queued PCM to 60 ms on LAN and 40 ms on WAN by dropping old blocks. Mute silences and clears the buffer. Its local volume never changes the host mix.
+
+When both `session_state_v1` and `audio_opus_v1` are selected, each peer may send [audioStats](Sources/SharedProtocol/AudioStatistics.swift) with probes or echoes. This never changes kinds 22–24 or a legacy reply. The audio destination is the exact endpoint of the primary, including its port. No second port or address is advertised.
+
+| Field | Wire representation |
+|---|---|
+| Version | u8 = 1 |
+| State | u8 flags for connected (1), engine running (2), effective mute (4). Reject reserved bits |
+| Route | u8 unknown (0), speaker (1), headphones (2), Bluetooth (3), external (4) or system (5) |
+| Output rate | u32 Hz, zero if unknown |
+| Host | Two u64 values for non-silent captured stereo frames and completed Opus sends |
+| Viewer | Four u64 values for received Opus packets, decoded frames, rendered frames and non-silent output frames |
+
+All frame counts refer to the 48 kHz source clock. Each side zeroes the other side’s fields. Only the viewer supplies engine, mute, route and rate. Counts are sampled independently, so the latest peer value can trail a local value. They confer no permissions and carry no device names or audio samples.
 
 ## Clipboard text v1
 

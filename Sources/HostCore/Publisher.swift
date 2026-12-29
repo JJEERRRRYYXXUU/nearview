@@ -40,9 +40,13 @@ public final class Publisher: @unchecked Sendable {
         var ackMS = 0.0
         var lastContact: UInt64 = 0
         var firstAuth: UInt64 = 0
+        var challenge: (UInt64, Capabilities)?
+        var captureStart: Task<Void, Never>?
     }
     private let state: Locked<State>
     private let supported: Capabilities
+    let sharingGeneration: UInt64?
+    var onDrained: (() -> Void)?
     private let profile: QualityProfile
     public let clipboard: ClipboardChannel
     private let audio: AudioSender?
@@ -77,7 +81,7 @@ public final class Publisher: @unchecked Sendable {
         source: FrameSource, spec: VideoSpec, lan: LAN, port: UInt16 = QUICLink.port, identity: DeviceIdentity,
         peer: Fingerprint, trace: Trace, tuning: EncoderTuning = .standard, advertise: Bool = false,
         audioEnabled: Bool = true, profile: QualityProfile = .balanced, features: Capabilities = .extensionsV2,
-        preferHEVC: Bool = false, revisions: [WireRevision] = WireRevision.allCases
+        preferHEVC: Bool = false, revisions: [WireRevision] = WireRevision.allCases, sharing: ArmedHost? = nil
     ) throws {
         clipboard = ClipboardChannel(trace: trace)
         let wantsAudio = audioEnabled && features.contains(.audioOpusV1) && source is AudioFrameSource
@@ -96,7 +100,7 @@ public final class Publisher: @unchecked Sendable {
         options.limitNetworkBursts = !lan.loopback
         self.preferHEVC = preferHEVC
         loopback = lan.loopback
-        let policy = PathController(ceilingMbps: spec.mbps, overlay: lan.overlay, fps: spec.fps)
+        let policy = PathController(ceilingMbps: spec.mbps, overlay: lan.overlay, fps: spec.fps, loopback: lan.loopback)
         options.wanBudget = policy.budget
         requested = spec
         self.tuning = options
@@ -105,8 +109,14 @@ public final class Publisher: @unchecked Sendable {
         appliedKbps = policy.targetKbps
         appliedWAN = policy.budget != nil
         trace.metrics?.configure(spec)
-        listener = try QUICHost(
-            lan: lan, port: port, identity: identity, peer: peer, advertise: advertise, revisions: revisions)
+        sharingGeneration = sharing?.generation
+        if let sharing {
+            guard sharing.lan == lan, sharing.peer == peer else { throw Fault.unauthorized }
+            listener = sharing.listener
+        } else {
+            listener = try QUICHost(
+                lan: lan, port: port, identity: identity, peer: peer, advertise: advertise, revisions: revisions)
+        }
         // An inactive dispatch source cannot be released if initialization throws.
         monitor = DispatchSource.makeTimerSource(
             queue: DispatchQueue(label: "nearview.watchdog", qos: .userInteractive))
@@ -121,13 +131,7 @@ public final class Publisher: @unchecked Sendable {
         monitor.resume()
     }
     public func start() {
-        guard
-            state.withLock({ s in
-                if s.active || s.closed { return false }
-                s.active = true
-                return true
-            })
-        else { return }
+        guard sharingGeneration == nil, begin() else { return }
         listener.onReady = { [weak self] p in self?.onListening?(p) }
         listener.onFailure = { [weak self] reason in self?.stop(reason) }
         listener.onAccept = { [weak self] link in
@@ -135,21 +139,38 @@ public final class Publisher: @unchecked Sendable {
                 link.close()
                 return
             }
-            let admitted = self.state.withLock { s in
-                guard s.active, !s.closed, s.link == nil else { return false }
-                s.link = link
-                s.firstAuth = Mono.ns
-                return true
-            }
-            guard admitted else {
-                link.close()
-                return
-            }
-            link.onPacket = { [weak self] packet in try self?.receive(packet) }
-            link.onClose = { [weak self] why in self?.stop(why) }
-            link.start()
+            self.accept(link)
         }
         listener.start()
+    }
+    private func begin() -> Bool {
+        state.withLock { s in
+            guard !s.closed, !s.active else { return false }
+            s.active = true
+            return true
+        }
+    }
+    func attach(_ link: QUICLink) {
+        guard sharingGeneration != nil, begin() else {
+            link.close()
+            return
+        }
+        accept(link)
+    }
+    private func accept(_ link: QUICLink) {
+        let admitted = state.withLock { s in
+            guard s.active, !s.closed, s.link == nil else { return false }
+            s.link = link
+            s.firstAuth = Mono.ns
+            return true
+        }
+        guard admitted else {
+            link.close()
+            return
+        }
+        link.onPacket = { [weak self] packet in try self?.receive(packet) }
+        link.onClose = { [weak self] why in self?.stop(why) }
+        link.start()
     }
     private func tick() {
         let s = state.snapshot
@@ -209,11 +230,24 @@ public final class Publisher: @unchecked Sendable {
     private func receive(_ p: Packet) throws {
         let now = Mono.ns
         guard !state.snapshot.closed else { throw Fault.closed }
-        if p.kind == .hello {
-            guard let link = state.snapshot.link else { throw Fault.closed }
-            guard session == 0 else { throw Fault.state }
-            let offer = try Capabilities(wire: p.body)
-            let capabilities = link.revision.offer(offer)
+        if p.kind == .hello || p.kind == .sharing {
+            guard let link = state.snapshot.link, session == 0 else { throw Fault.state }
+            let capabilities: Capabilities
+            if p.kind == .hello {
+                guard state.snapshot.challenge == nil else { throw Fault.state }
+                capabilities = link.revision.offer(try Capabilities(wire: p.body))
+                if let sharingGeneration, capabilities.contains(.sessionStateV1), supported.contains(.sessionStateV1) {
+                    state.withLock { $0.challenge = (p.session, capabilities) }
+                    let challenge = try Packet(.sharing, session: p.session, id: 1, body: words(sharingGeneration))
+                    guard link.send(challenge) else { throw Fault.transport }
+                    return
+                }
+            } else {
+                guard let sharingGeneration, let challenge = state.snapshot.challenge, challenge.0 == p.session,
+                    p.body == words(sharingGeneration)
+                else { throw Fault.unauthorized }
+                capabilities = challenge.1
+            }
             // A route hint never changes address checks, TLS pins or the control lease.
             let budget = state.withLock { s in
                 if capabilities.contains(.viaOverlay) && supported.contains(.viaOverlay) { s.policy.requireOverlay() }
@@ -222,7 +256,7 @@ public final class Publisher: @unchecked Sendable {
             try selectEncoder(for: capabilities, budget: budget)
             trace.features.path.update(path)
             trace.recordPath()
-            let capability = try link.revision.negotiate(offer, supported: supported, spec: spec)
+            let capability = try link.revision.negotiate(capabilities, supported: supported, spec: spec)
             let reply = try link.revision.reply(session: p.session, geometry: geometry, selected: capability)
             let cadence = VideoCadence(profile: profile, features: capability)
             try state.withLock { s in
@@ -240,8 +274,9 @@ public final class Publisher: @unchecked Sendable {
             source.cursor.suppressUnchanged(cadence.caches)
             clipboard.bind(session: p.session, negotiated: capability) { [weak link] in link?.send($0) ?? false }
             if capability.contains(.audioOpusV1), let audio, let audioSource = source as? AudioFrameSource {
+                trace.features.audio.connected(false)
                 link.onAudioStream = { [weak audio] channel in audio?.accept(channel, session: p.session) }
-                listener.enableAudio()
+                listener.enableAudio(for: link)
                 audioSource.setAudioSink { [weak audio] in audio?.capture($0) }
             }
             if capability.contains(.feedbackStreamV1) {
@@ -252,18 +287,20 @@ public final class Publisher: @unchecked Sendable {
                         guard let self, !self.state.snapshot.closed else { return }
                         self.onViewing?(session)
                     })
-                listener.enableFeedback()
+                listener.enableFeedback(for: link)
             }
             guard link.send(reply) else { throw Fault.transport }
             if !capability.contains(.feedbackStreamV1) { onViewing?(p.session) }
-            Task { [weak self] in
-                guard let self, !self.state.snapshot.closed else { return }
-                do {
-                    try await self.source.start(
-                        deliver: { [weak self] frame in self?.accept(frame) },
-                        failure: { [weak self] _ in self?.stop(.hardware) })
-                    if self.state.snapshot.closed { await self.source.stop() }
-                } catch { self.stop(.hardware) }
+            state.withLock { s in
+                guard !s.closed else { return }
+                s.captureStart = Task { [weak self] in
+                    guard let self, !Task.isCancelled, !self.state.snapshot.closed else { return }
+                    do {
+                        try await self.source.start(
+                            deliver: { [weak self] frame in self?.accept(frame) },
+                            failure: { [weak self] _ in self?.stop(.hardware) })
+                    } catch { self.stop(.hardware) }
+                }
             }
             return
         }
@@ -304,6 +341,9 @@ public final class Publisher: @unchecked Sendable {
             if negotiated.exchangesStatistics {
                 try send(.featureStats, id: p.id, body: trace.features.local().wire)
             }
+            if negotiated.exchangesAudioStatus, let report = trace.features.audio.local {
+                try send(.audioStats, id: p.id, body: report.wire)
+            }
             state.withLock { s in
                 if now - min(s.lastRTT, now) > 500_000_000, let ms = s.link?.qualitySample.rtt, ms > 0 {
                     s.policy.sample(ms, at: now, active: !s.cadence.idle)
@@ -315,6 +355,9 @@ public final class Publisher: @unchecked Sendable {
             if negotiated.contains(.pathStatsV1), let report = trace.features.path.local {
                 try send(.pathStats, id: p.id, body: report.wire)
             }
+        case .audioStats:
+            guard negotiated.exchangesAudioStatus else { throw Fault.unsupported }
+            trace.features.audio.receive(try AudioStatistics(wire: p.body, from: .viewer))
         case .pathStats:
             guard negotiated.contains(.pathStatsV1) else { throw Fault.unsupported }
             let report = try PathStatistics(wire: p.body, from: .viewer)
@@ -619,7 +662,10 @@ public final class Publisher: @unchecked Sendable {
         let p = try Packet(kind, session: s.session, id: id, body: body)
         guard link.send(p, budget: budget, completion: completion) else { throw Fault.transport }
     }
-    public func stop(_ why: Fault = .closed) {
+    public func stop(_ why: Fault = .closed) { terminate(why, end: false) }
+    func endSharing() { terminate(.closed, end: true) }
+
+    private func terminate(_ why: Fault, end: Bool) {
         let first = state.withLock { s in
             if s.closed { return false }
             s.closed = true
@@ -630,15 +676,36 @@ public final class Publisher: @unchecked Sendable {
             return true
         }
         guard first else { return }
+        let stopped = state.snapshot
         trace.metrics?.issue(.fault(why))
         monitor.cancel()
         worker.close()
         clipboard.close()
         audio?.close()
         (source as? AudioFrameSource)?.setAudioSink(nil)
-        listener.stop()
+        stopped.captureStart?.cancel()
+        // Revoke and empty the held-input ledger synchronously. No new
+        // connections can start media while the old capture drains.
         onStop?(why)
-        Task { [source] in await source.stop() }
+        if end {
+            let final =
+                stopped.negotiated.contains(.sessionStateV1)
+                ? try? Packet(.endSharing, session: stopped.session, id: 1) : nil
+            listener.stop(final: final)
+        } else if sharingGeneration != nil {
+            stopped.link?.close()
+        } else {
+            listener.stop()
+        }
+        let retire = sharingGeneration != nil && !end
+        Task { [source, worker, listener, onDrained] in
+            await stopped.captureStart?.value
+            await source.stop()
+            if retire, let link = stopped.link {
+                worker?.drained()
+                listener.retire(link) { onDrained?() }
+            }
+        }
     }
     public func finalEncoderReadback() throws -> EncoderReadback {
         guard state.snapshot.closed else { throw Fault.state }

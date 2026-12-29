@@ -7,6 +7,7 @@ public final class Receiver: @unchecked Sendable {
     private struct State {
         var closed = false, started = false, view: Geometry?, last = Mono.ns
         var probes = [UInt64]()
+        var sharing: UInt64?
         var path = PathEstimator(overlay: false)
         var negotiated: Capabilities = []
         var rtt: ClockSample?, hw: Bool?, spec: VideoSpec?
@@ -16,6 +17,9 @@ public final class Receiver: @unchecked Sendable {
     public let clipboard: ClipboardChannel
     public let audio: AudioPlayback?
     private let link: QUICLink, capabilities: Capabilities
+    private let resuming: UInt64?
+    /// Ephemeral identity of this attended sharing interval. Never persist or trace it.
+    public var sharingGeneration: UInt64? { state.snapshot.sharing }
     private let frameEvent: ((RawFrame) throws -> UInt64?)?
     private let state = Locked(State())
     private let timer: DispatchSourceTimer
@@ -38,8 +42,10 @@ public final class Receiver: @unchecked Sendable {
         host: String, port: UInt16 = QUICLink.port, identity: DeviceIdentity, peer: Fingerprint, trace: Trace,
         offersInput: Bool = false, viaOverlay: Bool = false, features: Capabilities = .extensionsV2,
         deviceAudio: Bool = true,
-        revisions: [WireRevision] = WireRevision.allCases, frameEvent: ((RawFrame) throws -> UInt64?)? = nil
+        resuming: UInt64? = nil, revisions: [WireRevision] = WireRevision.allCases,
+        frameEvent: ((RawFrame) throws -> UInt64?)? = nil
     ) throws {
+        self.resuming = resuming
         clipboard = ClipboardChannel(trace: trace)
         self.frameEvent = frameEvent
         let base: Capabilities = offersInput ? .phone : .viewer
@@ -54,7 +60,7 @@ public final class Receiver: @unchecked Sendable {
         if !overlay && (!offersInput || host == LAN.loopbackOnly.address) { offers.remove(.feedbackStreamV1) }
         self.capabilities = offers
         self.trace = trace
-        let path = PathEstimator(overlay: overlay)
+        let path = PathEstimator(overlay: overlay, loopback: host == LAN.loopbackOnly.address)
         state.withLock { $0.path = path }
         trace.features.path.update(path.statistics())
         // Allocate only after all throwing setup so an error cannot release an inactive timer.
@@ -99,20 +105,41 @@ public final class Receiver: @unchecked Sendable {
         } else {
             send(.probe, id: now, body: words(now))
         }
+        if s.negotiated.exchangesAudioStatus, let audio {
+            audio.refreshStatus()
+            if let report = trace.features.audio.local { send(.audioStats, id: now, body: report.wire) }
+        }
         if s.negotiated.exchangesStatistics { send(.featureStats, id: now, body: trace.features.local().wire) }
     }
     private func receive(_ p: Packet) throws {
         let now = Mono.ns
         guard p.session == session, !state.snapshot.closed else { throw Fault.stale }
         state.withLock { $0.last = now }
+        if p.kind == .sharing {
+            guard link.revision == .current, capabilities.contains(.sessionStateV1) else { throw Fault.unsupported }
+            var r = Reader(p.body)
+            let generation = try r.read(UInt64.self)
+            guard generation != 0 else { throw Fault.malformed }
+            // A manual Mac Stop followed by a new Start cannot revive an old intent.
+            guard resuming == nil || resuming == generation else { throw Fault.hostStopped }
+            try state.withLock { s in
+                guard s.view == nil, s.sharing == nil, !s.closed else { throw Fault.state }
+                s.sharing = generation
+            }
+            guard link.send(p) else { throw Fault.transport }
+            return
+        }
         if p.kind == .view || p.kind == .accepted {
             let (view, selected) = try link.revision.parse(p, offered: capabilities)
+            if resuming != nil && sharingGeneration != resuming { throw Fault.hostStopped }
+            if sharingGeneration != nil && !selected.contains(.sessionStateV1) { throw Fault.unsupported }
             try state.withLock { s in
                 guard s.view == nil, !s.closed else { throw Fault.state }
                 s.view = view
                 s.negotiated = selected
             }
             trace.metrics?.begin(at: now)
+            if selected.contains(.audioOpusV1) { trace.features.audio.connected(false) }
             clipboard.bind(session: session, negotiated: selected) { [weak link] in link?.send($0) ?? false }
             if selected.contains(.feedbackStreamV1) {
                 try link.enableFeedback(
@@ -230,6 +257,12 @@ public final class Receiver: @unchecked Sendable {
             onClock?(sample, now)
         case .textConsent, .textPayload:
             try clipboard.receive(p)
+        case .endSharing:
+            guard negotiated.contains(.sessionStateV1), sharingGeneration != nil else { throw Fault.unsupported }
+            stop(.hostStopped)
+        case .audioStats:
+            guard negotiated.exchangesAudioStatus else { throw Fault.unsupported }
+            trace.features.audio.receive(try AudioStatistics(wire: p.body, from: .host))
         case .pathStats:
             guard negotiated.contains(.pathStatsV1) else { throw Fault.unsupported }
             let report = try PathStatistics(wire: p.body, from: .host)
@@ -240,7 +273,7 @@ public final class Receiver: @unchecked Sendable {
             let stats = try FeatureStatistics(wire: p.body)
             trace.features.receive(stats)
             if stats.audioUnavailable && negotiated.contains(.audioOpusV1) { audio?.close() }
-        case .close: stop()
+        case .close: stop(.hostStopped)
         case .grant, .revoke, .challenge:
             guard negotiated.contains(.interaction), let onControl else { throw Fault.unauthorized }
             try onControl(p)

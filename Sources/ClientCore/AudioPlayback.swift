@@ -14,8 +14,18 @@ public final class AudioPlayback: @unchecked Sendable {
     private let trace: Trace
     private let useDevice: Bool
     private let closed = Locked(false)
-    private let output = DispatchQueue(label: "nearview.audio.output", qos: .userInitiated)
+    // All playback instances share this short lifecycle queue because iOS
+    // has one process-wide audio session. A stale close cannot deactivate a
+    // successor. Neither decoding nor the real-time render callback runs here.
+    private static let output = DispatchQueue(label: "nearview.audio.output", qos: .userInitiated)
+    private static weak var owner: AudioPlayback?
     private var engine: AVAudioEngine?
+    private var observers = [NSObjectProtocol]()
+    private var configuration: NSObjectProtocol?
+    private var interrupted = false, pendingStart = false
+    private var restartTicket: UInt64 = 0
+    private var attempts = 0
+    private let joined = Locked(false)
     private var last: UInt64 = 0, lastTime: UInt64 = 0
     private var minimumTransit: Double?
     private let maximumLatenessMS = Locked(80)
@@ -32,7 +42,21 @@ public final class AudioPlayback: @unchecked Sendable {
         self.trace = trace
         self.useDevice = useDevice
     }
-    public func set(muted: Bool, volume: Float) { buffer.set(muted: muted, volume: volume) }
+    public func set(muted: Bool, volume: Float) {
+        buffer.set(muted: muted, volume: volume)
+        if trace.features.audio.local != nil { trace.features.audio.mute(buffer.silent) }
+    }
+    /// Sample the actual engine off the QUIC and render queues.
+    func refreshStatus() {
+        guard joined.snapshot, !closed.snapshot else { return }
+        Self.output.async { [weak self] in
+            guard let self, !closed.snapshot else { return }
+            updateReadings()
+            if useDevice && !interrupted && !pendingStart && engine?.isRunning != true {
+                requestStart()
+            }
+        }
+    }
     func start(_ primary: QUICLink, session: UInt64) {
         do {
             let stream = try primary.openAudio()
@@ -47,7 +71,16 @@ public final class AudioPlayback: @unchecked Sendable {
                     stream?.close()
                     return
                 }
-                if self.useDevice { self.output.async { [weak self] in self?.startEngine() } }
+                guard
+                    self.closed.withLock({ ended in
+                        guard !ended else { return false }
+                        self.joined.withLock { $0 = true }
+                        self.trace.features.audio.connected(true)
+                        self.trace.features.audio.mute(self.buffer.silent)
+                        return true
+                    })
+                else { return }
+                if self.useDevice { Self.output.async { [weak self] in self?.watchOutput() } }
             }
             stream.onPacket = { [weak self] packet in
                 guard let self, packet.session == session else { throw Fault.unauthorized }
@@ -62,6 +95,7 @@ public final class AudioPlayback: @unchecked Sendable {
             packet.timestamp > lastTime
         else { throw Fault.stale }
         trace.mark(.audioReceive, packet.sequence, at: now)
+        trace.features.audio.received()
         if packet.sequence != last + 1 {
             trace.mark(.audioDrop, count: Int(min(65535, packet.sequence - last - 1)))
             codec.reset()
@@ -97,6 +131,7 @@ public final class AudioPlayback: @unchecked Sendable {
             let block = try codec.decode(packet)
             guard !closed.snapshot else { return }
             trace.mark(.audioDecode, packet.sequence)
+            trace.features.audio.decoded()
             let drops = buffer.push(block)
             if drops > 0 { trace.mark(.audioDrop, count: drops) }
             trace.mark(.audioDepth, count: buffer.depthMS)
@@ -113,35 +148,154 @@ public final class AudioPlayback: @unchecked Sendable {
             throw Fault.hardware
         }
         let player = AVAudioEngine()
-        let node = AVAudioSourceNode(format: format) { [buffer] _, _, frames, list in
+        let node = AVAudioSourceNode(format: format) { [buffer] silence, _, frames, list in
             let channels = UnsafeMutableAudioBufferListPointer(list)
-            guard channels.count == 2, let l = channels[0].mData, let r = channels[1].mData,
+            guard channels.count == 2, channels[0].mNumberChannels == 1, channels[1].mNumberChannels == 1,
+                let l = channels[0].mData, let r = channels[1].mData,
                 channels[0].mDataByteSize >= frames * 4, channels[1].mDataByteSize >= frames * 4
             else { return kAudio_ParamError }
-            buffer.render(
+            let first = buffer.render(
                 left: .init(start: l.assumingMemoryBound(to: Float.self), count: Int(frames)),
                 right: .init(start: r.assumingMemoryBound(to: Float.self), count: Int(frames)))
+            silence.pointee = ObjCBool(first == nil)
             return noErr
         }
         player.attach(node)
         player.connect(node, to: player.mainMixerNode, format: format)
         return player
     }
-    private func startEngine() {
-        do {
-            let player = try makeEngine()
+    private func updateReadings() {
+        let counts = buffer.outputCounts
+        let running = engine?.isRunning == true
+        var route = AudioRoute.unknown
+        var sampleRate = 0.0
+        if useDevice {
             #if os(iOS) && !targetEnvironment(macCatalyst)
-            // Output only. Respect Silent Mode and coexist with other audio.
-            // Hardware route preferences are requests, never codec assumptions.
             let session = AVAudioSession.sharedInstance()
-            try session.setCategory(.ambient, mode: .default)
+            sampleRate = session.sampleRate
+            if let port = session.currentRoute.outputs.first?.portType {
+                switch port {
+                case .builtInSpeaker, .builtInReceiver: route = .speaker
+                case .headphones: route = .headphones
+                case .bluetoothA2DP, .bluetoothLE, .bluetoothHFP: route = .bluetooth
+                default: route = .external
+                }
+            }
+            #else
+            route = .system
+            sampleRate = engine?.outputNode.inputFormat(forBus: 0).sampleRate ?? 0
+            #endif
+        }
+        trace.features.audio.output(
+            running: running, route: route, sampleRate: sampleRate,
+            rendered: counts.rendered, audible: counts.audible)
+    }
+
+    private func watchOutput() {
+        guard !closed.snapshot else { return }
+        #if os(iOS) && !targetEnvironment(macCatalyst)
+        Self.owner = self
+        let center = NotificationCenter.default
+        let session = AVAudioSession.sharedInstance()
+        observers.append(
+            center.addObserver(
+                forName: AVAudioSession.interruptionNotification, object: session, queue: nil
+            ) { [weak self] note in
+                guard let raw = note.userInfo?[AVAudioSessionInterruptionTypeKey] as? UInt,
+                    let type = AVAudioSession.InterruptionType(rawValue: raw)
+                else { return }
+                Self.output.async { [weak self] in self?.interruption(began: type == .began) }
+            })
+        observers.append(
+            center.addObserver(
+                forName: AVAudioSession.routeChangeNotification, object: session, queue: nil
+            ) { [weak self] note in
+                let reason = note.userInfo?[AVAudioSessionRouteChangeReasonKey] as? UInt
+                // Category changes include our own activation, not a new device.
+                guard reason != AVAudioSession.RouteChangeReason.categoryChange.rawValue else { return }
+                Self.output.async { [weak self] in self?.requestStart() }
+            })
+        observers.append(
+            center.addObserver(
+                forName: AVAudioSession.mediaServicesWereResetNotification, object: session, queue: nil
+            ) { [weak self] _ in
+                Self.output.async { [weak self] in self?.interruption(began: false) }
+            })
+        #endif
+        startEngine()
+    }
+    private func interruption(began: Bool) {
+        guard !closed.snapshot else { return }
+        interrupted = began
+        if began {
+            restartTicket &+= 1
+            pendingStart = false
+            stopEngine()
+            buffer.reset()
+            updateReadings()
+        } else {
+            requestStart()
+        }
+    }
+    private func requestStart(delayMS: Int = 120) {
+        guard !closed.snapshot, !interrupted else { return }
+        restartTicket &+= 1
+        let ticket = restartTicket
+        pendingStart = true
+        stopEngine()
+        buffer.reset()
+        updateReadings()
+        Self.output.asyncAfter(deadline: .now() + .milliseconds(delayMS)) { [weak self] in
+            guard let self, !closed.snapshot, restartTicket == ticket else { return }
+            pendingStart = false
+            startEngine()
+        }
+    }
+    private func stopEngine() {
+        if let configuration { NotificationCenter.default.removeObserver(configuration) }
+        configuration = nil
+        engine?.stop()
+        engine = nil
+    }
+    private func startEngine() {
+        guard !closed.snapshot, !interrupted else { return }
+        do {
+            #if os(iOS) && !targetEnvironment(macCatalyst)
+            guard Self.owner === self else { return }
+            let session = AVAudioSession.sharedInstance()
+            if session.category != .playback || session.mode != .default {
+                try session.setCategory(.playback, mode: .default)
+            }
             try? session.setPreferredSampleRate(Double(OpusPacket.rate))
             try? session.setPreferredIOBufferDuration(Double(OpusPacket.durationNS) / 1e9)
+            try session.setActive(true)
             #endif
-            guard !closed.snapshot else { return }
+            // Construct after activation. The main mixer converts the fixed
+            // 48 kHz planar source to the negotiated route (including 44.1 kHz).
+            let player = try makeEngine()
+            guard player.outputNode.inputFormat(forBus: 0).sampleRate > 0 else { throw Fault.hardware }
+            player.prepare()
             try player.start()
-            if closed.snapshot { player.stop() } else { engine = player }
-        } catch { unavailable() }
+            guard !closed.snapshot else {
+                player.stop()
+                return
+            }
+            engine = player
+            attempts = 0
+            configuration = NotificationCenter.default.addObserver(
+                forName: .AVAudioEngineConfigurationChange, object: player, queue: nil
+            ) { [weak self, weak player] _ in
+                Self.output.async { [weak self, weak player] in
+                    guard let self, let player, self.engine === player else { return }
+                    self.requestStart()
+                }
+            }
+            updateReadings()
+        } catch {
+            // A transient route with no output must not permanently kill QUIC.
+            attempts = min(5, attempts + 1)
+            requestStart(delayMS: 125 << attempts)
+        }
     }
     private func unavailable() {
         guard !closed.snapshot else { return }
@@ -156,14 +310,24 @@ public final class AudioPlayback: @unchecked Sendable {
             })
         else { return }
         buffer.close()
+        if joined.snapshot { trace.features.audio.connected(false) }
         let old = channel.withLock { reference -> QUICLink? in
             defer { reference = nil }
             return reference
         }
         old?.close()
-        output.async { [self] in
-            engine?.stop()
-            engine = nil
+        Self.output.async { [self] in
+            restartTicket &+= 1
+            for token in observers { NotificationCenter.default.removeObserver(token) }
+            observers.removeAll()
+            stopEngine()
+            if joined.snapshot { updateReadings() }
+            #if os(iOS) && !targetEnvironment(macCatalyst)
+            if Self.owner === self {
+                Self.owner = nil
+                try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
+            }
+            #endif
         }
     }
 }

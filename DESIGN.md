@@ -16,6 +16,14 @@ The Dev bar uses subheadline system text and three portrait rows or two landscap
 
 Session options use a compact Mac popover or an iPhone form with the title and dismissal actions in the navigation bar. Group sound, clipboard and activity separately. Volume has a spoken percentage. Use a dark blue action tint and deep red Disconnect label on light backgrounds with brighter blue and coral on dark ones. The Control pointer uses dark amber on light and warm orange on dark, paired with the access label. Plain text sync shows the consent state and size limit. Keep the Mac host’s system audio warning next to its default-on toggle. The selected quality profile affects only settled content. Keep telemetry numeric and use monospaced digits.
 
+### Returning to a share
+
+Keep the Mac’s 310 × 54 pt floating panel and pinned red **Stop** action in place while the paired viewer is away. The short panel label is **Waiting to reconnect**. In the main window, use a wrapping title, **Waiting for paired viewer to reconnect**, and explain that capture has paused. Remove the old grant, clipboard controls and counters. The 480 × 520 pt dark preview keeps both Stop actions visible, and Escape ends sharing.
+
+The phone covers its windows with the opaque system background during app switching. On return, center a system headline, **Reconnecting…**, with a 10 pt gap to the progress indicator. Use a static network symbol under Reduce Motion. Stack the View Only reminder and a bordered **Disconnect** action with 16 pt spacing and 20 pt outer padding. Keep the 44 pt target, Dynamic Type, Escape and standard light and dark semantic colors. Show fresh video only after authentication.
+
+Use monospaced digits and grouped text for audio. The host details and iPhone Session activity follow the path from QUIC to source, Opus, PCM and output. Use the same wording in the Mac report and expanded HUD. In the compact HUD, show connection and engine state with route and mute. Expose all counters through help and accessibility. Unknown peer readings use a dash. An advancing output count measures sample delivery to the mixer, independently of physical speaker volume.
+
 ## Typography, color and layout
 
 Use the system San Francisco font, its CJK fallback and default platform line heights. The desktop title is 22 pt semibold. Body is system 13 pt, section headings are headline, annotations are 12 pt, and device codes are 14 pt medium monospaced. iOS uses scalable large title, body, headline and footnote roles. Use system symbols at standard optical size, never character stand-ins. All icon-only controls require names.

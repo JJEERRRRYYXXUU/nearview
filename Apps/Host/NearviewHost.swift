@@ -43,6 +43,9 @@ enum SourceMode: String, CaseIterable {
     }
     private var publisher: Publisher?, panel: NSPanel?, timer: Timer?
     private var trace: Trace?
+    private var sharing: ArmedHost?
+    private var safety: SessionGuard?
+    @Published var returning = false
     func refreshInterfaces() {
         let available = [LAN.loopbackOnly] + LAN.interfaces()
         routes = available
@@ -71,77 +74,124 @@ enum SourceMode: String, CaseIterable {
         }
     }
     func start(_ pairing: Pairing) {
-        guard !active, !pairing.busy, let identity = pairing.identity, let peer = pairing.saved, let target
-        else { return }
+        guard !active, !pairing.busy, let identity = pairing.identity, let peer = pairing.saved, let target else {
+            return
+        }
         error = ""
         details = ""
         do {
-            let trace = try reports.openTrace(record: record)
-            self.trace = trace
             let spec = try target.video(preset: preset ?? .h264Realtime, mbps: mbps, fullRange: full)
             let capture: CaptureKind =
                 mode == .display ? (bgra ? .displayBGRA : .display) : (bgra ? .windowBGRA : .window)
-            trace.metrics?.configure(spec, capture: capture)
-            let source = try ScreenCaptureKitSource(
-                selection: target, spec: spec, depth: depth, bgra: bgra, trace: trace)
-            let pub = try Publisher(
-                source: source, spec: spec, lan: lan, identity: identity, peer: peer, trace: trace,
-                advertise: advertise && !lan.loopback && !lan.overlay, audioEnabled: audioEnabled, profile: profile,
-                preferHEVC: preset == nil)
-            publisher = pub
+            let arm = try ArmedHost(
+                lan: lan, identity: identity, peer: peer, advertise: advertise && !lan.loopback && !lan.overlay)
+            sharing = arm
             active = true
             status = "Starting"
-            let bridge = HostControl(
-                publisher: pub, display: lan.loopback ? nil : target.displayID, trace: trace)
-            control = bridge
-            bridge.onPermission = { [weak self, weak pub] interactive in
-                DispatchQueue.main.async {
-                    guard let self, let pub, self.publisher === pub else { return }
-                    self.interactive = interactive
-                    self.status = interactive ? "Control enabled" : "View only"
-                }
-            }
-            pub.onListening = { [weak self, weak pub] _ in
-                DispatchQueue.main.async {
-                    guard let self, let pub, self.publisher === pub else { return }
-                    self.status = "Waiting for viewer"
-                }
-            }
-            pub.onViewing = { [weak self, weak pub] _ in
-                DispatchQueue.main.async {
-                    guard let self, let pub, self.publisher === pub else { return }
-                    self.tools.attach(pub.clipboard)
-                    self.viewing = true
-                    self.status = "View only"
-                    self.canControl = pub.acceptsInput && self.mode == .display && !self.lan.loopback
-                }
-            }
-            pub.onStop = { [weak self, weak pub, weak bridge] reason in
-                bridge?.shutdown(.disconnect)
-                DispatchQueue.main.async {
-                    guard let self, let pub, self.publisher === pub else { return }
-                    self.stop()
-                    if reason != .closed {
-                        self.error = "Sharing ended. Check the source, pairing and private network, then start again."
-                    }
-                }
-            }
             showIndicator()
             guard panel?.isVisible == true else { throw Fault.state }
+            safety = SessionGuard { [weak self, weak arm] cutoff in
+                DispatchQueue.main.async {
+                    guard let self, let arm, self.sharing === arm else { return }
+                    self.stop(cutoff)
+                }
+            }
             timer = Timer.scheduledTimer(withTimeInterval: 1, repeats: true) { [weak self] _ in
                 Task { @MainActor in self?.stats() }
             }
-            pub.start()
+            arm.onWaiting = { [weak self, weak arm] in
+                guard let self, let arm, self.sharing === arm else { return }
+                self.clearViewer()
+                self.status = self.returning ? "Waiting to reconnect" : "Waiting for viewer"
+            }
+            arm.onFailure = { [weak self, weak arm] _ in
+                guard let self, let arm, self.sharing === arm else { return }
+                self.stop()
+                self.error = "Sharing ended. Check the source, permissions and private network."
+            }
+            arm.start { [weak self, weak pairing] listener in
+                guard let self, self.sharing === listener, self.active, pairing?.saved == peer,
+                    self.panel?.isVisible == true, SessionGuard.onConsole, CGPreflightScreenCaptureAccess()
+                else { throw Fault.unauthorized }
+                let trace = try self.reports.openTrace(record: self.record)
+                self.trace = trace
+                trace.metrics?.configure(spec, capture: capture)
+                let source = try ScreenCaptureKitSource(
+                    selection: target, spec: spec, depth: self.depth, bgra: self.bgra, trace: trace)
+                let pub = try Publisher(
+                    source: source, spec: spec, lan: self.lan, identity: identity, peer: peer, trace: trace,
+                    audioEnabled: self.audioEnabled, profile: self.profile, preferHEVC: self.preset == nil,
+                    sharing: listener)
+                self.attach(pub, display: target.displayID, trace: trace)
+                return pub
+            }
         } catch {
             trace?.metrics?.issue(.fault(error as? Fault ?? .hardware))
             stop()
-            self.error =
-                reports.snapshot().issues.contains(.trace)
-                ? "Couldn’t save the timing trace. Check free space or turn off local tracing and retry."
-                : "Couldn’t start this capture or encoder. Select H.264 RealTime, video range and a current source."
+            self.error = "Couldn’t start sharing. Check the selected source and network address."
         }
     }
+    private func attach(_ pub: Publisher, display: CGDirectDisplayID?, trace: Trace) {
+        publisher = pub
+        let bridge = HostControl(publisher: pub, display: lan.loopback ? nil : display, trace: trace)
+        control = bridge
+        bridge.onPermission = { [weak self, weak pub] enabled in
+            DispatchQueue.main.async {
+                guard let self, let pub, self.publisher === pub, self.viewing else { return }
+                self.interactive = enabled
+                self.status = enabled ? "Control enabled" : "View only"
+            }
+        }
+        bridge.onCriticalCutoff = { [weak self, weak pub] reason in
+            DispatchQueue.main.async {
+                guard let self, let pub, self.publisher === pub else { return }
+                self.stop(reason)
+            }
+        }
+        pub.onViewing = { [weak self, weak pub] _ in
+            DispatchQueue.main.async {
+                guard let self, let pub, self.publisher === pub else { return }
+                self.tools.attach(pub.clipboard)
+                self.viewing = true
+                self.returning = true
+                self.status = "View only"
+                self.canControl = pub.acceptsInput && self.mode == .display && !self.lan.loopback
+            }
+        }
+        pub.onStop = { [weak self, weak pub, weak bridge] reason in
+            // Release before dispatching any UI work, even if AppKit is busy.
+            bridge?.shutdown(.disconnect)
+            DispatchQueue.main.async {
+                guard let self, let pub, self.publisher === pub else { return }
+                if reason == .hardware {
+                    self.stop()
+                    self.error = "Sharing ended. Check the capture source and Screen Recording permission."
+                } else {
+                    self.clearViewer()
+                    self.status = self.returning ? "Waiting to reconnect" : "Waiting for viewer"
+                }
+            }
+        }
+    }
+    private func clearViewer() {
+        tools.detach()
+        control = nil
+        publisher = nil
+        interactive = false
+        canControl = false
+        viewing = false
+        details = ""
+        reports.finish(trace?.failed == true ? .trace : nil)
+        trace = nil
+    }
     private func stats() {
+        guard active else { return }
+        guard panel?.isVisible == true, panel?.screen != nil, SessionGuard.onConsole,
+            CGPreflightScreenCaptureAccess()
+        else {
+            stop(.permission)
+            return
+        }
         guard let publisher, let trace else { return }
         let hw = publisher.hardware.map { $0 ? "Hardware" : "Software" } ?? "Encoder unconfirmed"
         details =
@@ -153,7 +203,10 @@ enum SourceMode: String, CaseIterable {
                 details += "\n\(path.baselineReading)\n\(path.delayReading)\n\(path.dropReading)"
             }
             let f = trace.features.snapshot(for: .host)
-            if f.audioUnavailable {
+            if let audio = trace.features.audio.snapshot(for: .host) {
+                details += "\n" + audio.readings.joined(separator: "\n")
+                details += "\n\(f.depthMS) ms buffer · \(f.audioDropReading)"
+            } else if f.audioUnavailable {
                 details += "\nSystem audio unavailable"
             } else if publisher.negotiated.contains(.audioOpusV1) {
                 details += "\nOpus · \(f.captured) in · \(f.encoded) enc · \(f.audioDropReading)"
@@ -168,7 +221,6 @@ enum SourceMode: String, CaseIterable {
         }
         trace.mark(.thermal, count: ProcessInfo.processInfo.thermalState.rawValue)
         if trace.failed { error = "The timing trace is incomplete. Check free space before your next run." }
-        if panel?.isVisible != true || panel?.screen == nil { stop() }
     }
     func toggleControl() {
         guard active, viewing, canControl, let control else { return }
@@ -184,15 +236,13 @@ enum SourceMode: String, CaseIterable {
         }
     }
     func stop(_ cutoff: Cutoff = .stop) {
-        let old = publisher
-        publisher = nil
-        control?.shutdown(cutoff)
-        tools.detach()
-        control = nil
-        interactive = false
-        canControl = false
+        let old = sharing
+        sharing = nil
+        safety = nil
+        control?.revoke(cutoff)
         old?.stop()
-        reports.finish(trace?.failed == true ? .trace : nil)
+        clearViewer()
+        returning = false
         timer?.invalidate()
         timer = nil
         active = false
@@ -248,7 +298,7 @@ struct StopBar: View {
             Image(systemName: owner.interactive ? "cursorarrow.rays" : "display")
                 .foregroundStyle(owner.interactive ? Color.orange : Color.accentColor)
                 .font(.title3).accessibilityHidden(true)
-            Text(owner.status).font(.headline).lineLimit(1)
+            Text(owner.status).font(.headline).lineLimit(1).minimumScaleFactor(0.86)
             Spacer()
             Button("Stop") { owner.stop() }.buttonStyle(StopStyle()).accessibilityHint("Ends viewing and control")
         }.padding(.horizontal, 16).frame(width: 310, height: 54).background(Color(nsColor: .windowBackgroundColor))
@@ -297,12 +347,15 @@ struct HostView: View {
     @ObservedObject var pairing: Pairing
     @State private var tuning = false
     var body: some View {
-        let heading = model.active ? (model.viewing ? "Sharing with one viewer" : "Ready to share") : "Share this Mac"
+        let waiting = model.returning ? "Waiting for paired viewer to reconnect" : "Ready to share"
+        let heading = model.active ? (model.viewing ? "Sharing with one viewer" : waiting) : "Share this Mac"
         let sub =
             model.active
             ? (model.viewing
                 ? "Stop ends the session and releases held input."
-                : "Connect from your paired viewer using the host address.")
+                : (model.returning
+                    ? "Capture is paused. Your paired viewer can return in View Only."
+                    : "Connect from your paired viewer using the host address."))
             : "One source, one paired viewer. Sessions start view only."
         DesktopShell(heading, subtitle: sub, icon: "display.2", error: model.error) {
             if model.active {

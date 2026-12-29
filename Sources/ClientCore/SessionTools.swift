@@ -57,6 +57,41 @@ extension PathStatistics {
     public var dropReading: String { "Dropped for freshness \(freshnessDrops)" }
 }
 
+extension AudioSnapshot {
+    private func count(_ value: UInt64?) -> String { value.map(String.init) ?? "—" }
+    private var route: String {
+        switch viewer?.route {
+        case .speaker: return "Speaker"
+        case .headphones: return "Headphones"
+        case .bluetooth: return "Bluetooth"
+        case .external: return "External"
+        case .system: return "System"
+        default: return "Route —"
+        }
+    }
+    public var connectionReading: String {
+        if connected { return "Audio QUIC connected" }
+        if host?.connected == false || viewer?.connected == false { return "Audio QUIC offline" }
+        return "Audio QUIC · Peer unconfirmed"
+    }
+    public var engineReading: String {
+        guard let viewer else { return "Engine — · Route — · Mute —" }
+        let state = viewer.running ? "running" : "stopped"
+        let rate = viewer.sampleRate == 0 ? "" : " \(viewer.sampleRate) Hz"
+        return "Engine \(state) · \(route)\(rate) · \(viewer.muted ? "Muted" : "Unmuted")"
+    }
+    public var readings: [String] {
+        [
+            connectionReading,
+            "Non-silent capture \(count(host?.nonSilent)) frames",
+            "Opus \(count(host?.sent)) sent · \(count(viewer?.received)) received",
+            "PCM \(count(viewer?.decoded)) decoded · \(count(viewer?.rendered)) rendered",
+            "Non-silent output \(count(viewer?.audible)) frames",
+            engineReading,
+        ]
+    }
+}
+
 /// The host snapshot can trail the local decoder by one probe period.
 /// Keep the two readings distinct even on fast loopback connections.
 extension FeatureStatistics {
@@ -156,6 +191,7 @@ extension FeatureStatistics {
         update(channel.consent)
     }
     private func applyAudio() { playback?.set(muted: muted, volume: volume) }
+    public var audioStatus: AudioSnapshot? { meter?.audio.snapshot(for: .viewer) }
     public var path: PathStatistics? { meter?.path.snapshot }
     public func statistics() -> FeatureStatistics? { meter?.snapshot(for: .viewer) }
     private var foreground: Bool {
@@ -408,11 +444,16 @@ public struct SessionOptions: View {
                         Text(path.delayReading)
                         Text("Target \(path.targetReading)")
                         Text(path.dropReading)
-                        if f.hasAudio || f.activeKbps != nil { Divider().padding(.vertical, 4) }
-                    } else if !f.hasAudio && f.activeKbps == nil {
+                        if tools.audioStatus != nil || f.hasAudio || f.activeKbps != nil {
+                            Divider().padding(.vertical, 4)
+                        }
+                    } else if tools.audioStatus == nil && !f.hasAudio && f.activeKbps == nil {
                         Text("No audio or video activity reported.")
                     }
-                    if f.hasAudio {
+                    if let audio = tools.audioStatus {
+                        ForEach(audio.readings, id: \.self) { Text($0) }
+                        Text("\(f.depthMS) ms buffer · \(f.audioDropReading)")
+                    } else if f.hasAudio {
                         Text(f.audioHostReading)
                         Text(f.audioViewerReading)
                         Text(f.audioDropReading)

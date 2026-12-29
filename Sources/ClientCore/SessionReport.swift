@@ -106,6 +106,9 @@ public enum SessionReport {
             details.append("- \(path.baselineReading) · \(path.delayReading)")
             if path.highRTT { details.append("- \(PathStatistics.relayHint) · Route unconfirmed") }
         }
+        if let audio = session.audio {
+            details += audio.readings.map { "- " + $0 }
+        }
         if f.hasAudio {
             details.append(
                 "- Opus · Captured \(f.captured) · Encoded \(f.encoded) · Decoded \(f.decoded) · Buffer \(f.depthMS) ms · Drop observations \(f.audioDrops) · Unavailable \(f.audioUnavailable)"

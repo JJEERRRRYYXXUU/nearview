@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Exercise the local v0.1.0 and pre-WAN v0.2 libraries in both directions. No fetching or checkout."""
+"""Exercise local v0.1.0, pre-WAN and pre-reconnect libraries in both directions. No fetching or checkout."""
 
 import os
 from pathlib import Path
@@ -14,7 +14,7 @@ ROOT = Path(__file__).resolve().parents[1]
 MODULES = ("SharedProtocol", "MediaCore", "InputCore", "TransportCore", "HostCore", "ClientCore", "Verification")
 
 
-def build(folder, product, current):
+def build(folder, product, current, wan=False):
     environment = os.environ.copy()
     environment.pop("NEARVIEW_OUT", None)
     subprocess.run(
@@ -27,6 +27,7 @@ def build(folder, product, current):
         "-module-cache-path", folder / ".build/MacCache",
         "-target", platform.machine() + "-apple-macosx14.0", "-I", objects,
         *(["-D", "CURRENT_PEER"] if current else []),
+        *(["-D", "WAN_PEER"] if wan else []),
         ROOT / "Tests/Fixtures/Compatibility/Peer.swift",
         *(objects / (name + ".o") for name in MODULES),
         "-o", product,
@@ -94,7 +95,11 @@ def main():
         shutil.copy2(ROOT / "Scripts/build-local.py", fresh / "Scripts")
         current = folder / "working"
         build(fresh, current, current=True)
-        for ref, label, version in [(baseline, "v0.1.0", "v1"), (commit("10cd86c0b9e1"), "v0.2", "v2")]:
+        for ref, label, version in [
+            (baseline, "v0.1.0", "v1"),
+            (commit("10cd86c0b9e1"), "v0.2", "v2"),
+            (commit("7a17337dfe2a"), "pre-return", "v2wan"),
+        ]:
             source = folder / version
             source.mkdir()
             archive = subprocess.check_output(
@@ -102,7 +107,7 @@ def main():
             )
             subprocess.run(["tar", "-xf", "-", "-C", source], input=archive, check=True)
             old = folder / label
-            build(source, old, current=False)
+            build(source, old, current=False, wan=version == "v2wan")
             for host, viewer in ((old, current), (current, old)):
                 for codec in ("h264", "hevc"):
                     run_pair(host, viewer, codec, version)

@@ -3,7 +3,7 @@ import QuartzCore
 
 public enum Fault: String, Error, Equatable, Sendable {
     case bounds, stale, malformed, format, unsupported, timeout, closed, missing, unauthorized, capacity, hardware,
-        transport, session, state, validation, localNetworkDenied
+        transport, session, state, validation, localNetworkDenied, hostStopped
 }
 
 public enum MediaPreset: String, CaseIterable, Codable, Sendable {

@@ -29,6 +29,24 @@ import SwiftUI
                         m.begin()
                         m.configure(try! VideoSpec(), capture: .display)
                         m.setEncoder(true)
+                        let output = AudioMeter()
+                        output.connected(true)
+                        output.received()
+                        output.decoded()
+                        output.output(running: true, route: .speaker, sampleRate: 48_000, rendered: 480, audible: 437)
+                        m.features.audio.connected(true)
+                        m.features.audio.capture(nonSilent: 454)
+                        m.features.audio.sent()
+                        m.features.audio.receive(output.local!)
+                        owner.details += "\n" + m.features.audio.snapshot(for: .host)!.readings.joined(separator: "\n")
+                        if CommandLine.arguments.contains("--waiting") {
+                            owner.viewing = false
+                            owner.returning = true
+                            owner.interactive = false
+                            owner.canControl = false
+                            owner.details = ""
+                            owner.status = "Waiting to reconnect"
+                        }
                         owner.reports.begin(m)
                         owner.showIndicator()
                     } else if Preview.retry {

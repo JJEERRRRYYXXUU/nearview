@@ -3,7 +3,8 @@
 @testable import HostCore
 import AVFoundation
 import CoreMedia
-import TransportCore
+import Network
+@testable import TransportCore
 import Verification
 import Foundation
 import MediaCore
@@ -11,6 +12,30 @@ import SharedProtocol
 import Testing
 
 extension VerificationTests {
+    @Test func selectedAudioEndpoint() throws {
+        let a = try DeviceIdentity.ephemeral()
+        let b = try DeviceIdentity.ephemeral()
+        let port = try #require(NWEndpoint.Port(rawValue: QUICLink.port))
+        // Building Network.framework parameters does not open a listener.
+        let candidates = [
+            ("10.9.0.5", "en0", Data([255, 255, 255, 0])),
+            ("100.64.0.1", "utun1", Data(repeating: 255, count: 4)),
+            ("fc00::4", "utun2", Data(repeating: 255, count: 16)),
+        ]
+        for (address, name, mask) in candidates {
+            let route = try #require(LAN.candidate(address: address, interface: name, mask: mask))
+            let endpoint = NWEndpoint.hostPort(host: .init(address), port: port)
+            // Video and the negotiated Opus child reach this same endpoint.
+            let listener = try TLS.parameters(
+                lan: route, port: port, identity: a, policy: .session(b.pin, WireRevision.allCases))
+            #expect(listener.requiredLocalEndpoint == endpoint)
+            let child = try TLS.parameters(
+                lan: route, port: .any, identity: b, policy: .session(a.pin, [.current]))
+            #expect(child.requiredLocalEndpoint == NWEndpoint.hostPort(host: .init(address), port: .any))
+            #expect(!route.loopback && !child.includePeerToPeer && !listener.includePeerToPeer)
+        }
+    }
+
     @Test func audioSnapshotsUseIndependentClocks() throws {
         let host = try Trace()
         let metrics = SessionMetrics()
@@ -95,6 +120,7 @@ extension VerificationTests {
         #expect(rx.total(.audioReceive) >= 120)
         try #require(result == .success)
         let recorded = stats.snapshot
+        #expect(host.path.link == .lan && tx.total(.wanBudget) == 0)
         #expect(recorded.heard >= 115 && rx.total(.decoded) >= 30)
         #expect(recorded.blocked >= 3)
         #expect(videoDuringStall.snapshot >= 2)
@@ -121,22 +147,188 @@ extension VerificationTests {
         #expect(backlog.append((6, block)).schedule)
     }
 
-    @Test func batchedCaptureOverQUIC() throws {
-        final class Source: AudioFrameSource {
-            let video: SyntheticFrameSource
-            let sink = Locked<((StereoBlock) -> Void)?>(nil)
-            var cursor: FrameCursor { video.cursor }
-            init(_ video: SyntheticFrameSource) { self.video = video }
-            func setAudioSink(_ send: ((StereoBlock) -> Void)?) { sink.withLock { $0 = send } }
-            func start(deliver: @escaping (RawFrame) -> Void, failure: @escaping (Error) -> Void) async throws {
-                try await video.start(deliver: deliver, failure: failure)
-            }
-            func stop() async { await video.stop() }
+    private final class BufferedSource: AudioFrameSource {
+        let video: SyntheticFrameSource
+        let sink = Locked<((StereoBlock) -> Void)?>(nil)
+        var cursor: FrameCursor { video.cursor }
+        init(_ video: SyntheticFrameSource) { self.video = video }
+        func setAudioSink(_ send: ((StereoBlock) -> Void)?) { sink.withLock { $0 = send } }
+        func start(deliver: @escaping (RawFrame) -> Void, failure: @escaping (Error) -> Void) async throws {
+            try await video.start(deliver: deliver, failure: failure)
         }
+        func stop() async { await video.stop() }
+    }
+
+    private func sample(_ n: Int, interleaved: Bool, rate: Double = 48_000, signal: (Int) -> (Float, Float)) throws
+        -> CMSampleBuffer
+    {
+        let format = try #require(
+            AVAudioFormat(
+                commonFormat: .pcmFormatFloat32, sampleRate: rate,
+                channels: 2, interleaved: interleaved))
+        let pcm = try #require(AVAudioPCMBuffer(pcmFormat: format, frameCapacity: AVAudioFrameCount(n)))
+        pcm.frameLength = AVAudioFrameCount(n)
+        let channels = try #require(pcm.floatChannelData)
+        for i in 0..<n {
+            let (left, right) = signal(i)
+            channels[0][i * pcm.stride] = left
+            channels[1][i * pcm.stride] = right
+        }
+        var result: CMSampleBuffer?
+        var timing = CMSampleTimingInfo(
+            duration: CMTime(value: 1, timescale: CMTimeScale(rate)),
+            presentationTimeStamp: .zero, decodeTimeStamp: .invalid)
+        let status = CMSampleBufferCreate(
+            allocator: kCFAllocatorDefault, dataBuffer: nil,
+            dataReady: false, makeDataReadyCallback: nil, refcon: nil, formatDescription: format.formatDescription,
+            sampleCount: n, sampleTimingEntryCount: 1, sampleTimingArray: &timing,
+            sampleSizeEntryCount: 0, sampleSizeArray: nil, sampleBufferOut: &result)
+        try #require(status == noErr)
+        let sample = try #require(result)
+        let copy = CMSampleBufferSetDataBufferFromAudioBufferList(
+            sample,
+            blockBufferAllocator: kCFAllocatorDefault, blockBufferMemoryAllocator: kCFAllocatorDefault,
+            flags: 0, bufferList: pcm.audioBufferList)
+        try #require(copy == noErr)
+        try #require(CMSampleBufferSetDataReady(sample) == noErr)
+        return sample
+    }
+
+    @Test func livePlanarOpusOverQUIC() throws {
+        for rate: Double in [48_000, 44_100] {
+            let tx = try Trace(metrics: SessionMetrics())
+            let rx = try Trace(metrics: SessionMetrics())
+            let spec = try VideoSpec(width: 960, height: 540)
+            let source = try BufferedSource(SyntheticFrameSource(spec, trace: tx))
+            let a = try DeviceIdentity.ephemeral()
+            let b = try DeviceIdentity.ephemeral()
+            let host = try Publisher(
+                source: source, spec: spec, lan: .loopbackOnly, port: 0, identity: a, peer: b.pin, trace: tx)
+            let port = Locked<UInt16?>(nil)
+            host.onListening = { value in port.withLock { $0 = value } }
+            host.start()
+            defer { host.stop() }
+            func wait(_ predicate: () -> Bool) throws {
+                let limit = Mono.ns + 5_000_000_000
+                while !predicate() && Mono.ns < limit { Thread.sleep(forTimeInterval: 0.005) }
+                try #require(predicate())
+            }
+            try wait { port.snapshot != nil }
+            let viewer = try Receiver(
+                host: LAN.loopbackOnly.address, port: #require(port.snapshot),
+                identity: b, peer: a.pin, trace: rx, deviceAudio: false)
+            viewer.start()
+            defer { viewer.stop() }
+            try wait { tx.features.audio.local?.connected == true }
+            let send = try #require(source.sink.snapshot)
+            let playback = try #require(viewer.audio)
+            let player = try playback.makeEngine()
+            let format = try #require(AVAudioFormat(standardFormatWithSampleRate: rate, channels: 2))
+            let frames = AVAudioFrameCount(rate * 0.03)
+            let result = try #require(AVAudioPCMBuffer(pcmFormat: format, frameCapacity: frames))
+            try player.enableManualRenderingMode(.offline, format: format, maximumFrameCount: frames)
+            try player.start()
+            defer { player.stop() }
+
+            // Two partial callbacks, two full packets plus a remainder, then
+            // another partial callback. No access to the microphone or speakers.
+            var assembler = AudioCapture()
+            var offset = 0
+            for n in [128, 352, 1024, 896] {
+                let input = try sample(n, interleaved: false) { index in
+                    let phase = Double(offset + index) * 2 * .pi / 48_000
+                    return (Float(sin(phase * 1_000) * 0.45), Float(sin(phase * 500) * 0.25))
+                }
+                let accepted = assembler.accept(input, trace: tx, deliver: send)
+                try #require(accepted)
+                offset += n
+                try wait { rx.total(.audioDecode) == offset / OpusPacket.frames }
+            }
+            try wait { playback.buffer.depthMS == 50 }
+            let status = try player.renderOffline(frames, to: result)
+            try #require(status == .success && result.frameLength == frames && result.stride == 1)
+            let channels = try #require(result.floatChannelData)
+            func energy(_ channel: Int, _ frequency: Double) -> Double {
+                // Ignore codec and resampler priming. Phase-independent amplitude
+                // over 20 ms distinguishes stereo from swapped or duplicated mono.
+                var re = 0.0
+                var im = 0.0
+                for i in (Int(frames) / 3)..<Int(frames) {
+                    let phase = Double(i) * 2 * .pi * frequency / rate
+                    let sample = Double(channels[channel][i])
+                    re += sample * cos(phase)
+                    im += sample * sin(phase)
+                }
+                return hypot(re, im) * 3 / Double(frames)
+            }
+            let left = energy(0, 1_000)
+            let right = energy(1, 500)
+            #expect(left > 0.15 && left > 2 * energy(0, 500))
+            #expect(right > 0.08 && right > 2 * energy(1, 1_000))
+            playback.refreshStatus()
+            try wait {
+                tx.features.audio.snapshot(for: .host)?.viewer?.audible ?? 0 > 500
+                    && rx.features.audio.snapshot(for: .viewer)?.host?.sent == 5
+            }
+            let session = try #require(tx.metrics?.snapshot(for: .host))
+            let statusReport = try #require(session.audio)
+            #expect(statusReport.connected && statusReport.host?.nonSilent ?? 0 > 2_000)
+            #expect(statusReport.host?.sent == 5 && statusReport.viewer?.received == 5)
+            #expect(statusReport.viewer?.decoded == 2_400 && statusReport.viewer?.muted == false)
+            #expect(statusReport.viewer?.rendered ?? 0 >= 1_440)
+            let env = ReportEnvironment(
+                version: .init(majorVersion: 15, minorVersion: 1, patchVersion: 0), brand: "private-name",
+                screenRecording: false, accessibility: false, thermal: .nominal)
+            let report = SessionReport.markdown(session, environment: env)
+            #expect(!report.contains("private-name") && report.contains("Audio QUIC connected"))
+            #expect(report.contains("Opus 5 sent · 5 received") && report.contains("PCM 2400 decoded"))
+            #expect(report.contains("Non-silent output") && report.contains("Unmuted"))
+            playback.set(muted: true, volume: 1)
+            #expect(playback.buffer.depthMS == 0 && rx.features.audio.local?.muted == true)
+            playback.set(muted: false, volume: 1)
+            #expect(rx.features.audio.local?.muted == false)
+            viewer.stop()
+            #expect(rx.features.audio.local?.connected == false)
+        }
+    }
+
+    @Test @MainActor func audioStatusConstraints() throws {
+        let tools = SessionTools()
+        #expect(!tools.muted && tools.volume == 1)
+        let host = AudioMeter()
+        let viewer = AudioMeter()
+        host.connected(true)
+        host.capture(nonSilent: 180)
+        host.sent()
+        viewer.connected(true)
+        viewer.received()
+        viewer.decoded()
+        viewer.output(running: true, route: .bluetooth, sampleRate: 44_100, rendered: 441, audible: 400)
+        let first = try #require(host.local)
+        let last = try #require(viewer.local)
+        #expect(first.wire.count == AudioStatistics.size && last.wire.count == AudioStatistics.size)
+        #expect(try AudioStatistics(wire: first.wire, from: .host) == first)
+        #expect(try AudioStatistics(wire: last.wire, from: .viewer) == last)
+        #expect(throws: Fault.malformed) { try AudioStatistics(wire: first.wire, from: .viewer) }
+        #expect(throws: Fault.malformed) { try AudioStatistics(wire: last.wire, from: .host) }
+        for (index, byte) in [(0, 2), (1, 8), (2, 255), (3, 255), (38, 1), (54, 255)] {
+            var bad = last.wire
+            bad[index] = UInt8(byte)
+            #expect(throws: Fault.self) { try AudioStatistics(wire: bad, from: .viewer) }
+        }
+        #expect(throws: Fault.self) { try AudioStatistics(wire: last.wire.dropLast(), from: .viewer) }
+        viewer.receive(first)
+        let metrics = try #require(viewer.snapshot(for: .viewer))
+        #expect(metrics.engineReading == "Engine running · Bluetooth 44100 Hz · Unmuted")
+        viewer.connected(false)
+        #expect(viewer.local?.running == false)
+    }
+
+    @Test func batchedCaptureOverQUIC() throws {
         let tx = try Trace()
         let rx = try Trace()
         let spec = try VideoSpec()
-        let source = try Source(SyntheticFrameSource(spec, trace: tx))
+        let source = try BufferedSource(SyntheticFrameSource(spec, trace: tx))
         let a = try DeviceIdentity.ephemeral()
         let b = try DeviceIdentity.ephemeral()
         let host = try Publisher(
@@ -193,43 +385,15 @@ extension VerificationTests {
     /// Feed the same CMSampleBuffer layouts used by the screen audio output.
     /// No operating-system capture or microphone access is involved.
     @Test func screenAudioAssembly() throws {
-        func sample(_ n: Int, interleaved: Bool, rate: Double = 48_000, value: Float) throws -> CMSampleBuffer {
-            let format = try #require(
-                AVAudioFormat(
-                    commonFormat: .pcmFormatFloat32, sampleRate: rate,
-                    channels: 2, interleaved: interleaved))
-            let pcm = try #require(AVAudioPCMBuffer(pcmFormat: format, frameCapacity: AVAudioFrameCount(n)))
-            pcm.frameLength = AVAudioFrameCount(n)
-            let channels = try #require(pcm.floatChannelData)
-            for i in 0..<n {
-                channels[0][i * pcm.stride] = value
-                channels[1][i * pcm.stride] = -value
-            }
-            var result: CMSampleBuffer?
-            var timing = CMSampleTimingInfo(
-                duration: CMTime(value: 1, timescale: CMTimeScale(rate)),
-                presentationTimeStamp: .zero, decodeTimeStamp: .invalid)
-            let status = CMSampleBufferCreate(
-                allocator: kCFAllocatorDefault, dataBuffer: nil,
-                dataReady: false, makeDataReadyCallback: nil, refcon: nil, formatDescription: format.formatDescription,
-                sampleCount: n, sampleTimingEntryCount: 1, sampleTimingArray: &timing,
-                sampleSizeEntryCount: 0, sampleSizeArray: nil, sampleBufferOut: &result)
-            try #require(status == noErr)
-            let sample = try #require(result)
-            let copy = CMSampleBufferSetDataBufferFromAudioBufferList(
-                sample,
-                blockBufferAllocator: kCFAllocatorDefault, blockBufferMemoryAllocator: kCFAllocatorDefault,
-                flags: 0, bufferList: pcm.audioBufferList)
-            try #require(copy == noErr)
-            try #require(CMSampleBufferSetDataReady(sample) == noErr)
-            return sample
+        func block(_ n: Int, interleaved: Bool, rate: Double = 48_000, value: Float) throws -> CMSampleBuffer {
+            try sample(n, interleaved: interleaved, rate: rate) { _ in (value, -value) }
         }
         for packed in [true, false] {
             var assembler = AudioCapture()
             var blocks = [StereoBlock]()
-            try assembler.consume(sample(128, interleaved: packed, value: 0.25)) { blocks.append($0) }
+            try assembler.consume(block(128, interleaved: packed, value: 0.25)) { blocks.append($0) }
             #expect(blocks.isEmpty)
-            try assembler.consume(sample(832, interleaved: packed, value: 0.5)) { blocks.append($0) }
+            try assembler.consume(block(832, interleaved: packed, value: 0.5)) { blocks.append($0) }
             try #require(blocks.count == 2)
             #expect(blocks[1].timestamp > blocks[0].timestamp)
             let samples = blocks.flatMap(\.interleaved)
@@ -240,10 +404,10 @@ extension VerificationTests {
                     return
                 }
             }
-            let unsupported = try sample(480, interleaved: packed, rate: 44_100, value: 0)
+            let unsupported = try block(480, interleaved: packed, rate: 44_100, value: 0)
             #expect(throws: Fault.format) { try assembler.consume(unsupported) { _ in } }
             let trace = try Trace()
-            let good = try sample(240, interleaved: packed, value: 0.1)
+            let good = try block(240, interleaved: packed, value: 0.1)
             func accept(_ sample: CMSampleBuffer) -> Bool {
                 assembler.accept(sample, trace: trace) { _ in Issue.record("Joined discontiguous audio") }
             }

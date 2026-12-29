@@ -20,8 +20,12 @@ public final class AudioJitterBuffer: @unchecked Sendable {
     }
     private var playing = false, muted = false, closed = false
     private var volume: Float = 1
-    private var played: UInt64 = 0
+    private var played: UInt64 = 0, nonSilent: UInt64 = 0
+    public var outputCounts: (rendered: UInt64, audible: UInt64) {
+        lock.withLock { (played, nonSilent) }
+    }
     public init() {}
+    public var silent: Bool { lock.withLock { muted || volume == 0 } }
     public var depthMS: Int { lock.withLock { count * 1000 / OpusPacket.rate } }
     public var renderedFrames: UInt64 { lock.withLock { played } }
     public func set(muted: Bool, volume: Float) {
@@ -79,13 +83,16 @@ public final class AudioJitterBuffer: @unchecked Sendable {
         guard playing, !muted, !closed else { return nil }
         let first = stamps[head / OpusPacket.frames]
         let n = min(left.count, right.count, count)
+        var signal = 0
         for i in 0..<n {
             left[i] = volume * ring[2 * head]
             right[i] = volume * ring[2 * head + 1]
+            if max(abs(left[i]), abs(right[i])) > 0.00001 { signal += 1 }
             head = (head + 1) % Self.capacity
         }
         count -= n
         played &+= UInt64(n)
+        nonSilent &+= UInt64(signal)
         if count == 0 { playing = false }
         return n > 0 ? first : nil
     }

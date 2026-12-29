@@ -18,6 +18,8 @@ struct PhoneScene: View {
                 RemoteScreen(
                     model: model, input: model.input, mailbox: stream.mailbox, trace: stream.trace,
                     geometry: geometry)
+            } else if model.reconnecting {
+                ReconnectingPhone(model: model)
             } else {
                 ConnectPhone(model: model, pairing: pairing)
             }
@@ -145,27 +147,52 @@ struct PhoneScene: View {
         searchNote = ""
         if !keepResults { suggestions.removeAll() }
     }
+    private var returning = ViewerReturn()
+    private weak var activePairing: Pairing?
+    private var retryTask: Task<Void, Never>?
+    @Published private(set) var reconnecting = false
+    private func endpoint(_ pairing: Pairing) -> ViewerReturn.Endpoint? {
+        guard let local = pairing.identity?.pin, let peer = pairing.saved else { return nil }
+        return .init(address: address, port: port, viewer: local, host: peer)
+    }
     func connect(_ pairing: Pairing) {
-        guard receiver == nil, !resolving, !veiled, rendererReady, pairing.saved != nil else { return }
+        guard receiver == nil, !resolving, !reconnecting, !veiled, rendererReady,
+            endpoint(pairing) != nil
+        else { return }
         endSearch()
         guard LAN.validCandidate(address) else {
             message = "Enter a private IP or MagicDNS name. This phone cannot use loopback."
             return
         }
+        returning.cancel()
+        activePairing = pairing
         retry = true
-        guard LAN.isPrivateName(address) else {
-            open(pairing, host: address)
+        attempt(pairing)
+    }
+    private func attempt(_ pairing: Pairing) {
+        guard receiver == nil, !resolving, !veiled, rendererReady else { return }
+        guard let destination = endpoint(pairing), !pairing.busy,
+            !reconnecting || destination == returning.endpoint
+        else {
+            disconnect()
+            return
+        }
+        message = ""
+        if !LAN.isPrivateName(destination.address) {
+            open(pairing, host: destination.address)
             return
         }
         resolving = true
-        message = ""
-        let name = address
         lookup = Task { [weak self] in
-            let resolved = try? await LAN.resolve([name])
+            let resolved = try? await LAN.resolve([destination.address])
             guard let self, !self.veiled, !Task.isCancelled else { return }
             self.resolving = false
-            guard let resolved, self.address == name else {
-                self.message = "No private route. Check Wi-Fi or your VPN and try again."
+            guard destination == self.endpoint(pairing) else {
+                self.disconnect()
+                return
+            }
+            guard let resolved else {
+                self.failed(.transport)
                 return
             }
             self.open(pairing, host: resolved)
@@ -173,24 +200,56 @@ struct PhoneScene: View {
     }
     private func open(_ pairing: Pairing, host: String) {
         guard receiver == nil, !veiled, rendererReady, let local = pairing.identity, let remote = pairing.saved else {
+            disconnect()
             return
         }
         guard let route = LAN.route(to: host), !route.loopback else {
-            message = "No private route. Check Wi-Fi or your VPN and try again."
+            failed(.transport)
             return
         }
         do {
-            message = ""
             let stream = try Receiver(
                 host: host, port: port, identity: local, peer: remote,
                 trace: Trace.session(record: record, role: "phone"),
-                offersInput: true, viaOverlay: LAN.overlayDestination(address))
+                offersInput: true, viaOverlay: LAN.overlayDestination(address), resuming: returning.generation)
             try prepare(stream)
             watchPaths(for: stream, tunnel: route.tunnel)
             stream.start()
-        } catch {
+        } catch { failed(error as? Fault ?? .hardware) }
+    }
+    private func failed(_ why: Fault) {
+        closeStream()
+        if let delay = returning.retryDelayMS(for: why), !veiled {
+            scheduleReturn(after: delay)
+            return
+        }
+        disconnect()
+        switch why {
+        case .localNetworkDenied:
+            message = "Allow Local Network for Nearview in Settings, then connect again."
+        case .hostStopped:
+            message = "Sharing ended on the Mac."
+        case .closed: message = "The host ended the session."
+        case .hardware: message = "Video decoding is unavailable. Try H.264 RealTime on the host."
+        default: message = "Check the host, Wi-Fi or VPN, then reconnect."
+        }
+    }
+    private func scheduleReturn(after delay: Int) {
+        guard let pairing = activePairing, let destination = returning.endpoint,
+            destination == endpoint(pairing), !veiled
+        else {
             disconnect()
-            message = "Couldn’t open a secure connection. Check your Wi-Fi or VPN and host address."
+            return
+        }
+        reconnecting = true
+        message = ""
+        retryTask?.cancel()
+        retryTask = Task { [weak self, weak pairing] in
+            if delay > 0 { try? await Task.sleep(for: .milliseconds(delay)) }
+            guard !Task.isCancelled, let self, let pairing, !self.veiled, self.reconnecting,
+                self.returning.endpoint == destination
+            else { return }
+            self.attempt(pairing)
         }
     }
     private func watchPaths(for stream: Receiver, tunnel: Bool) {
@@ -218,9 +277,11 @@ struct PhoneScene: View {
     }
     private func checkPath(_ change: MobilePathState.Observation, stream: Receiver?) {
         guard let stream, receiver === stream, pathState.needsReconnect(after: change) else { return }
-        suspend()
-        message = "Network changed. Check the VPN and restart host sharing before reconnecting."
-        if UIApplication.shared.applicationState == .active { foreground() }
+        if UIApplication.shared.applicationState == .active {
+            failed(.transport)
+        } else {
+            suspend()
+        }
     }
     /// Bind the viewer before starting transport. The app validates the host and
     /// installs its Wi-Fi monitor in connect(_:) for every production session.
@@ -250,6 +311,10 @@ struct PhoneScene: View {
                     stream?.stop()
                     return
                 }
+                if let pairing = self.activePairing, let destination = self.endpoint(pairing) {
+                    self.returning.connected(destination, generation: stream.sharingGeneration)
+                }
+                self.reconnecting = false
                 self.policy.apply(.connected)
                 self.interactive = false
                 self.input.use(nil)
@@ -262,14 +327,7 @@ struct PhoneScene: View {
         stream.onStop = { [weak self, weak stream] why in
             DispatchQueue.main.async {
                 guard let self, let stream, self.receiver === stream else { return }
-                self.disconnect()
-                switch why {
-                case .localNetworkDenied:
-                    self.message = "Allow Local Network for Nearview in Settings, then connect again."
-                case .closed: self.message = "The host ended the session."
-                case .hardware: self.message = "Video decoding is unavailable. Try H.264 RealTime on the host."
-                default: self.message = "Check the private network and restart sharing on the host."
-                }
+                self.failed(why)
             }
         }
         batteryWasEnabled = UIDevice.current.isBatteryMonitoringEnabled
@@ -295,6 +353,15 @@ struct PhoneScene: View {
         info = receiver.trace.failed ? "Timing trace incomplete" : "\(hw) · \(link) · \(rtt) RTT\(power)\(heat)"
     }
     func disconnect() {
+        returning.cancel()
+        activePairing = nil
+        reconnecting = false
+        message = ""
+        closeStream()
+    }
+    private func closeStream() {
+        retryTask?.cancel()
+        retryTask = nil
         lookup?.cancel()
         lookup = nil
         resolving = false
@@ -346,13 +413,16 @@ struct PhoneScene: View {
             }
         }
         policy.apply(background ? .background : .inactive)
-        disconnect()
+        returning.suspend()
+        reconnecting = false
+        closeStream()
     }
     func foreground() {
         policy.apply(.foreground)
         for mask in shield { mask.removeFromSuperview() }
         shield = []
         veiled = false
+        if returning.resume() != nil { scheduleReturn(after: 0) }
     }
 }
 
@@ -371,6 +441,31 @@ struct PrivacyEvents: ViewModifier {
             .onReceive(center.publisher(for: UIScene.didEnterBackgroundNotification)) { _ in
                 model.suspend(background: true)
             }
+    }
+}
+
+private struct ReconnectingPhone: View {
+    @ObservedObject var model: PhoneModel
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    var body: some View {
+        VStack(spacing: 16) {
+            HStack(spacing: 10) {
+                if reduceMotion {
+                    Image(systemName: "network").accessibilityHidden(true)
+                } else {
+                    ProgressView().accessibilityHidden(true)
+                }
+                Text("Reconnecting…").font(.headline)
+            }
+            Text("You’ll return in View Only.").font(.subheadline).foregroundStyle(.secondary)
+                .multilineTextAlignment(.center)
+            Button("Disconnect", action: model.disconnect)
+                .controlSize(.large).buttonStyle(.bordered)
+                .frame(minHeight: 44).keyboardShortcut(.cancelAction)
+        }
+        .padding(20)
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .background(Color(uiColor: .systemBackground))
     }
 }
 
