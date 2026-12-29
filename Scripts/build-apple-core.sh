@@ -36,7 +36,7 @@ for target in aarch64-apple-darwin aarch64-apple-ios aarch64-apple-ios-sim; do
     lib="$stage/$target/libNearviewCoreFFI.a"
     # Strip native C/assembly debug paths with the same LLVM as rustc.
     "$llvm/llvm-strip" --strip-debug -o "$lib" "$CARGO_TARGET_DIR/$target/release/libnearview_bridge.a"
-    xcrun lipo -verify_arch arm64 "$lib"
+    xcrun lipo "$lib" -verify_arch arm64
     "$llvm/llvm-nm" --extern-only --defined-only "$lib" 2>/dev/null | grep 'uniffi_nearview_bridge_fn_method_peernode_dial$' >/dev/null
     if LC_ALL=C grep -aFq "$HOME/" "$lib"; then
         echo "Unmapped home directory in $target" >&2
