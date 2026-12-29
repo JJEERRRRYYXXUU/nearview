@@ -693,7 +693,7 @@ public final class Publisher: @unchecked Sendable {
                 ? try? Packet(.endSharing, session: stopped.session, id: 1) : nil
             listener.stop(final: final)
         } else if sharingGeneration != nil {
-            stopped.link?.close()
+            stopped.link?.close(why)
         } else {
             listener.stop()
         }

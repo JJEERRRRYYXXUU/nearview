@@ -495,7 +495,14 @@ public final class QUICLink: @unchecked Sendable {
         guard first else { return }
         state.snapshot.feedback?.close()
         state.snapshot.audio?.close()
-        connection.cancel()
+        // cancel() can emit a clean FIN after only the first quantum of a
+        // paced picture. A timed-out publisher abandons its unsent suffix.
+        // Reset that stream, preserving FIN for actual orderly closes.
+        if server && (reason == .timeout || reason == .transport) {
+            connection.forceCancel()
+        } else {
+            connection.cancel()
+        }
         queue.async { [self] in
             framer = Framer()
             let callback = onClose

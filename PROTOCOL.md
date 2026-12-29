@@ -94,6 +94,8 @@ V means viewer, H means host. The payload column lists fields in wire order. The
 
 A graceful close message is optional. End of stream, cancellation, path failure or a watchdog expiry also ends the session. A best-effort final release gets up to 80 ms before local cancellation. It is never the only means of releasing input.
 
+A publisher abandoning a paced picture on transport failure or timeout aborts the stream. The receiver discards its incomplete frame and requires a fresh authenticated connection. A clean FIN partway through a frame remains malformed. Neither a reset nor a final release permits resuming an old input grant.
+
 ## Negotiation and geometry
 
 The first viewer message is exactly one hello. The low bits are H.264 (0x01), HEVC (0x02), full-range video (0x04), SDR BT.709 (0x08), input support (0x10) and live counters (0x20). H.264 and BT.709 are required. The host verifies support for its selected encoding. A type 2 response is legal only on v1. Types 21–31 require v2 and their corresponding negotiation. A capability grants no authority. Production windows and loopback remain view only.

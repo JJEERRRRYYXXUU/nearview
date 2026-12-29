@@ -52,6 +52,55 @@ extension VerificationTests {
         }
     }
 
+    @Test func interruptedPacedStreamDoesNotFinishPartialPicture() throws {
+        // Use the real QUIC link without a feedback companion, so the feedback
+        // close cannot win the race and conceal a truncated primary stream.
+        let a = try DeviceIdentity.ephemeral(), b = try DeviceIdentity.ephemeral()
+        let host = try QUICHost(lan: .loopbackOnly, port: 0, identity: a, peer: b.pin)
+        let port = Locked<UInt16?>(nil)
+        let bound = DispatchSemaphore(value: 0), ready = DispatchSemaphore(value: 0)
+        let stopped = DispatchSemaphore(value: 0)
+        let server = Locked<QUICLink?>(nil)
+        let reason = Locked<Fault?>(nil), partialDelivered = Locked(false)
+        let hello = try Packet(.hello, session: 1, id: 1, body: Capabilities.viewer.wire)
+        let prefix = try Packet(
+            .accepted, session: 1, id: 1, body: Geometry(1, width: 960, height: 540).wire + Capabilities.viewer.wire)
+        // Even at full speed the paced body needs over six seconds.
+        let picture = try Packet(.picture, session: 1, id: 1, body: Data(repeating: 1, count: 1_000_000))
+        host.onReady = { number in port.withLock { $0 = number }; bound.signal() }
+        host.onAccept = { link in
+            server.withLock { $0 = link }
+            link.onPacket = { [weak link] packet in
+                guard packet == hello, link?.send(prefix) == true,
+                    link?.send(picture, budget: WANBudget(kbps: 1200)) == true
+                else { throw Fault.state }
+            }
+            link.start()
+        }
+        host.start()
+        defer { host.stop() }
+        try #require(bound.wait(timeout: .now() + 4) == .success)
+        let client = try QUICLink.client(
+            host: LAN.loopbackOnly.address, port: #require(port.snapshot), identity: b, peer: a.pin)
+        client.onReady = { [weak client] in _ = client?.send(hello) }
+        client.onPacket = { packet in
+            if packet == prefix { ready.signal() } else { partialDelivered.withLock { $0 = true } }
+        }
+        client.onClose = { fault in reason.withLock { $0 = fault }; stopped.signal() }
+        client.start()
+        defer { client.close() }
+        try #require(ready.wait(timeout: .now() + 5) == .success)
+        Thread.sleep(forTimeInterval: 0.08)
+        let sending = try #require(server.snapshot)
+        try #require(sending.pendingBytes > 0)
+        sending.close(.timeout)
+        try #require(stopped.wait(timeout: .now() + 5) == .success)
+        #expect(
+            reason.snapshot == .transport || reason.snapshot == .closed,
+            "Truncated stream ended with \(String(describing: reason.snapshot))")
+        #expect(!partialDelivered.snapshot)
+    }
+
     @Test func interruptedPictureRequiresFreshConnection() throws {
         let image = try Packet(.picture, session: 7, id: 11, body: Data(repeating: 0, count: 512))
         let complete = image.encoded
