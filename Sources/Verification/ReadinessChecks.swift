@@ -228,6 +228,7 @@ public enum ReadinessChecks {
         }
         let sorted = durations.values.sorted()
         try require(sorted.count == 101 && trace.total(.f11) == 0, "headless latency population")
+        print("101 matched inputs to F9, p50 \(Double(sorted[50])/1e6) ms, p95 \(Double(sorted[95])/1e6) ms")
         // A broad catch for queued frames under Debug or moderate contention.
         // Only the actual visible-window benchmark can qualify the F11 target.
         try require(sorted[50] <= 40_000_000 && sorted[95] <= 75_000_000, "I1 to decode regression")
@@ -235,7 +236,6 @@ public enum ReadinessChecks {
         try require(
             flags.hardwareProperty == true && flags.realTime == true && flags.reordering == false
                 && lab.client.hardware == true, "video hardware or temporal configuration")
-        print("101 matched inputs to F9, p50 \(Double(sorted[50])/1e6) ms, p95 \(Double(sorted[95])/1e6) ms")
     }
 }
 #endif

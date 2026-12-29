@@ -191,7 +191,9 @@ public final class SyntheticFrameSource: FrameSource {
         return RawFrame(id: id, pixel: out, displayNS: stamp)
     }
     public func start(deliver: @escaping (RawFrame) -> Void, failure: @escaping (Error) -> Void) async throws {
-        let next = DispatchSource.makeTimerSource(queue: queue)
+        // This fixture emulates a display clock. Ask for strict deadlines so
+        // macOS timer coalescing cannot turn 60 Hz into an intermittent source.
+        let next = DispatchSource.makeTimerSource(flags: .strict, queue: queue)
         if onChange {
             next.schedule(deadline: .now())
         } else {

@@ -23,10 +23,10 @@ extension VerificationTests {
             source: tone, spec: spec, lan: .loopbackOnly, port: 0,
             identity: a, peer: b.pin, trace: tx, profile: .textPriority)
         let port = Locked<UInt16?>(nil)
-        func waitFor(_ predicate: () -> Bool) throws {
-            let deadline = Mono.ns + 4_000_000_000
+        func waitFor(seconds: UInt64 = 4, line: UInt = #line, _ predicate: () -> Bool) throws {
+            let deadline = Mono.ns + seconds * 1_000_000_000
             while !predicate() {
-                guard Mono.ns < deadline else { throw Fault.timeout }
+                guard Mono.ns < deadline else { throw CheckError("quiet stream timeout at line \(line)") }
                 Thread.sleep(forTimeInterval: 0.005)
             }
         }
@@ -51,8 +51,11 @@ extension VerificationTests {
         try waitFor { rx.total(.decoded) > last && host.pending == 0 }
         // Beyond the six-second transport idle timeout. There are no screen
         // changes and no silent Opus packets to keep the child stream open.
-        try waitFor { tx.total(.idle) >= 160 }
-        Thread.sleep(forTimeInterval: 4.5)
+        // Count source callbacks AND measure real elapsed silence. The number
+        // of coalesced timer firings is not a clock on a virtualized runner.
+        let start = Mono.ns
+        let initial = tx.total(.idle)
+        try waitFor(seconds: 12) { Mono.ns - start >= 7_000_000_000 && tx.total(.idle) >= initial + 160 }
         #expect(viewer.active && tx.features.local().idle)
         #expect(tx.total(.refined) == 1 && tx.total(.f2) == captures)
         #expect(rx.total(.decoded) == last + 1 && rx.total(.audioDecode) == blocks)
