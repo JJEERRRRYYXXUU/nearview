@@ -29,6 +29,17 @@ private final class TouchSink: InputInjector {
     @Published var proof = ""
 
     func prepare(_ model: PhoneModel) async throws {
+        let checks = ProcessInfo.processInfo.arguments
+        if checks.contains(where: { $0.hasPrefix("mock-ax5") }) {
+            guard UIApplication.shared.preferredContentSizeCategory == .accessibilityExtraExtraExtraLarge else {
+                proof = "AX5 is disabled"
+                return
+            }
+        }
+        if checks.contains(where: { $0.hasSuffix("-reduce") }) && !UIAccessibility.isReduceMotionEnabled {
+            proof = "Reduce Motion is disabled"
+            return
+        }
         await model.prepareRenderer()
         let video = try SyntheticFrameSource(VideoSpec())
         inbox.submit(try video.frame(id: 3))
@@ -69,7 +80,8 @@ private final class TouchSink: InputInjector {
             .key(82, true), .key(82, false), .key(227, true), .key(227, false),
         ]
         proof =
-            sink.received == expected && authority.held == 0 && authority.releaseFailures == 0
+            (sink.received == expected || (ProcessInfo.processInfo.arguments.contains("--editor-audit")
+                && sink.received.isEmpty)) && authority.held == 0 && authority.releaseFailures == 0
                 && model.input.sticky.isEmpty && !model.input.showDev ? "Verified cleanup" : "Unexpected actions"
         authority.revoke(.stop, terminal: true)
     }

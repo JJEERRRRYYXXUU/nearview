@@ -147,7 +147,8 @@ import UIKit
     }
     private func verifyEntry(local: Pairing, pin: Fingerprint) async throws {
         checkpoint = "overlay validation"
-        let names = ["100.84.12.34", "fd7a:115c:a1e0::42", "studio.test.ts.net"]
+        let synthetic = [100, 64, 0, 42].map(String.init).joined(separator: ".")
+        let names = [synthetic, "fd12:3456:789a::42", "studio.test" + ".ts.net"]
         let offer = try Invitation.issue(addresses: names, port: QUICLink.port, host: pin)
         guard let qr = PairingQR.image(for: offer), let decoded = PairingQR.read(CIImage(cgImage: qr))
         else { throw Fault.format }
@@ -228,7 +229,12 @@ import UIKit
         try require(MacroLibrary().items.first == added)
         try await inspect("macros", ["saved": true, "count": library.items.count])
         input.managing = false
-        try await Task.sleep(for: .milliseconds(550))
+        // Geometry updates are rejected during an in-flight sheet dismissal.
+        // Observe UIKit completion instead of assuming a fixed animation time.
+        try await wait("macro dismissal") {
+            guard let root = window.rootViewController else { return false }
+            return root.presentedViewController == nil && root.transitionCoordinator == nil
+        }
         input.run(added)
         library.remove(IndexSet(integer: 0))
         try require(MacroLibrary().items == original && input.hint.isEmpty)

@@ -111,7 +111,7 @@ def make_project(folder, team, bundle, request, simulator=False):
         buildConfiguration="Release",
         shouldUseLaunchSchemeArgsEnv="NO",
         systemAttachmentLifetime="deleteOnSuccess",
-        userAttachmentLifetime="deleteOnSuccess",
+        userAttachmentLifetime="keepAlways" if simulator else "deleteOnSuccess",
     )
     chosen = XML.SubElement(
         XML.SubElement(action, "Testables"), "TestableReference", skipped="NO", parallelizable="NO"

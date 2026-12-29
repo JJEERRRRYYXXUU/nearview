@@ -96,7 +96,7 @@ for tid in project["targets"]:
                 files.get(config.get("baseConfigurationReference")) == signing
                 and s.get("CODE_SIGN_STYLE") == "Automatic"
                 and not any(k.startswith(("PRODUCT_BUNDLE_IDENTIFIER", "DEVELOPMENT_TEAM")) for k in s),
-                "iPhone signing must use the shared defaults and optional local override",
+                "iPhone signing must use the shared defaults with no embedded overrides",
             )
             rules = [line.split("//", 1)[0].strip() for line in signing.read_text().splitlines()]
             check(
@@ -104,9 +104,8 @@ for tid in project["targets"]:
                 == [
                     "PRODUCT_BUNDLE_IDENTIFIER = com.example.nearview.ios",
                     "DEVELOPMENT_TEAM =",
-                    '#include? "Signing.local.xcconfig"',
                 ],
-                "Keep device-specific signing settings in Signing.local.xcconfig",
+                "Supply device settings only at build time",
             )
             check(
                 set(s["SUPPORTED_PLATFORMS"].split()) == {"iphoneos", "iphonesimulator"}

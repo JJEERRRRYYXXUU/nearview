@@ -630,13 +630,10 @@ struct RemoteScreen: View {
                     .accessibilityShowsLargeContentViewer()
                 Spacer(minLength: 4)
                 SessionOptions(model.tools, onPresentation: input.setOptionsVisible, disconnect: model.disconnect)
-                Button(action: model.disconnect) {
-                    Text("Disconnect").lineLimit(1).fixedSize(horizontal: true, vertical: false)
-                        .frame(minHeight: 44).contentShape(Rectangle())
-                }
-                .dynamicTypeSize(...DynamicTypeSize.xxxLarge).accessibilityShowsLargeContentViewer()
-                .layoutPriority(1).keyboardShortcut(.cancelAction)
-            }.padding(.horizontal, 16).background(.bar)
+                EndSessionButton(action: model.disconnect)
+                    .dynamicTypeSize(...DynamicTypeSize.xxxLarge)
+                    .layoutPriority(1).keyboardShortcut(.cancelAction)
+            }.padding(.horizontal, 16).background(Color(uiColor: .systemBackground))
             GeometryReader { proxy in
                 if let base = try? model.viewport.resolve(size: proxy.size, geometry: geometry) {
                     let viewport = adjusted(base, by: navigation)
@@ -670,6 +667,7 @@ struct RemoteScreen: View {
                             .font(.subheadline.weight(.semibold)).frame(minWidth: 58, minHeight: 44).contentShape(.rect)
                     }.accessibilityLabel("Dev bar").accessibilityShowsLargeContentViewer()
                         .accessibilityValue(input.showDev ? "Expanded" : "Collapsed")
+                        .accessibilityHint("Switches between pointer tools and developer keys. Releases held input.")
                 }
                 HStack(spacing: 4) {
                     if model.highRTT {
@@ -692,16 +690,19 @@ struct RemoteScreen: View {
                 } label: {
                     Text("Fit").frame(minWidth: 44, minHeight: 44).contentShape(Rectangle())
                 }.accessibilityShowsLargeContentViewer()
+                    .accessibilityHint("Centers the desktop and resets zoom.")
                 Button {
                     model.viewport.zoomIn()
                 } label: {
-                    Image(systemName: "plus.magnifyingglass").frame(width: 44, height: 44)
+                    Image(systemName: "plus.magnifyingglass").frame(width: 44, height: 44).contentShape(.rect)
                 }
                 .accessibilityLabel("Zoom in")
+                .accessibilityHint("Enlarges the center of the desktop.")
                 .accessibilityValue(Text(model.viewport.zoom, format: .percent.precision(.fractionLength(0))))
                 .disabled(model.viewport.zoom >= 6)
                 .accessibilityShowsLargeContentViewer()
-            }.dynamicTypeSize(...DynamicTypeSize.xxxLarge).padding(.horizontal, 16).background(.bar)
+            }.dynamicTypeSize(...DynamicTypeSize.xxxLarge).padding(.horizontal, 16)
+                .background(Color(uiColor: .systemBackground))
         }
         .tint(.nearviewAction)
     }

@@ -164,11 +164,15 @@ xcrun python3 -B Scripts/simulator.py --model 'iPhone 17e'
 xcrun python3 -B Scripts/simulator.py --model 'iPhone 17e' --large-type
 xcrun python3 -B Scripts/simulator.py --model 'iPhone 17e' --accessibility-type
 xcrun python3 -B Scripts/simulator_controls.py
+xcrun python3 -B Scripts/simulator_controls.py --audit
+xcrun python3 -B Scripts/simulator_controls.py --audit --accessibility-type --dark --reduce-motion
 ```
 
 Each default streaming run creates a fresh iPhone, tests both unsigned production configurations and the isolated stream, then removes the temporary device. H.264 runs in light appearance and HEVC in dark. The fixture rejects production loopback, verifies a Core Image QR round-trip and checks address entry, decoded tone energy, metadata, visible frame markers, zoom and rotation. A command from the isolated driver enables a mock input ledger only after View Only checks. It then checks the Dev bar, snippet persistence and order, one refinement, idle suppression, input wake and an opaque shield with Cmd held. While local settings and macro editing are active, the input model receives simulated keyboard, pointer and shortcut events. None may reach the send path. The system camera, real tunnel and host desktop are outside the fixture.
 
 The separate Release XCUITest taps the actual settings and Dev bar controls using a test-only input authority. It verifies volume, mute and one-sided text consent, 44 pt key targets, sticky Ctrl+C, Enter, a new snippet, landscape arrows and Disconnect with Cmd held. It types the snippet across portrait and landscape, moves the caret with a local Command–Right Arrow and checks the field’s accessible label after rotation. Both the active field and Disconnect must stay tappable above the software keyboard when present. Both larger-type runs apply Increase Contrast only to a disposable device. Use `--large-type` for the largest standard Dynamic Type size and `--accessibility-type` for the maximum accessibility size.
+
+The additional `--audit` runs save native screenshots and check touch targets, clipping, contrast and accessible descriptions. While typing they assert the individual field names, since blank system prediction buttons supply no descriptions. The mock app checks UIKit's effective AX5 and Reduce Motion settings when requested. These checks do not exercise spoken VoiceOver or a physical keyboard.
 
 The runner prints the results directory under `.build/ios-pass/`. Screenshots stay local. The [v0.2 results](Benchmarks/ios-simulator-v02.json) and [original v0.1 results](Benchmarks/ios-simulator.json) retain measurements, layout coordinates and status only. Use `--build-only` to skip launching or `--device <Simulator-UDID>` for an existing disposable Simulator. The latter leaves the Release build there and skips production screenshots.
 

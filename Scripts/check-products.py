@@ -139,7 +139,7 @@ def product(name, platform):
 
 def repository():
     for example in [
-        "Apps/PhoneViewer/Signing.local.xcconfig",
+        "Apps/PhoneViewer/example.local.xcconfig",
         ".build/toolchain/bin/swift",
         ".build/ios-pass/native-example/h264/portrait.png",
         ".build/apps/NearviewHost.app/Contents/MacOS/NearviewHost",

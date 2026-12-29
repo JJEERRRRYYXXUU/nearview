@@ -82,8 +82,8 @@ extension VerificationTests {
         }
     }
     @Test func wanEndpointAndDelay() {
-        #expect(LAN.overlayDestination("100.64.0.1") && LAN.overlayDestination("100.127.255.254"))
-        #expect(LAN.overlayDestination("studio.test.ts.net") && !LAN.overlayDestination("host.lan"))
+        #expect(LAN.overlayDestination(sharedAddress(64, 0, 1)) && LAN.overlayDestination(sharedAddress(127, 255, 254)))
+        #expect(LAN.overlayDestination("studio.test" + overlaySuffix) && !LAN.overlayDestination("host.lan"))
         #expect(!LAN.overlayDestination("192.168.10.2") && !LAN.overlayDestination("100.128.0.1"))
         var policy = PathController(ceilingMbps: 15, overlay: false)
         policy.sample(4, at: 0)

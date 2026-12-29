@@ -2,6 +2,108 @@
 import XCTest
 
 final class CompanionControls: XCTestCase {
+    @MainActor func testEditorAccessibility() throws {
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        let request = ProcessInfo.processInfo.environment["NEARVIEW_REQUEST"] ?? "mock"
+        app.launchArguments = ["--editor-audit", request]
+        if request.hasSuffix("-reduce") {
+            print("Nearview motion check ready")
+            fflush(stdout)
+            // Give the driver a chance to apply the disposable system setting.
+            // The app checks UIKit's effective value before it displays any controls.
+            RunLoop.current.run(until: Date(timeIntervalSinceNow: 3))
+        }
+        app.launch()
+        defer { XCUIDevice.shared.orientation = .portrait }
+        let buttons = app.buttons
+        let type: XCUIAccessibilityAuditType = [.contrast, .hitRegion, .sufficientElementDescription, .textClipped]
+        func audit(_ stage: String, typing: Bool = false) throws {
+            // AX frames jump to their destination before iOS finishes drawing
+            // the sheet. Sample contrast only once the presentation has settled.
+            // Keyboard transition geometry is checked separately without a delay.
+            RunLoop.current.run(until: Date(timeIntervalSinceNow: 0.8))
+            let picture = XCTAttachment(screenshot: XCUIScreen.main.screenshot())
+            picture.name = stage
+            picture.lifetime = .keepAlways
+            add(picture)
+            // Empty system prediction buttons have no names. Check descriptions
+            // with the system keyboard dismissed, and the actual fields in both states.
+            let checks = typing ? type.subtracting(.sufficientElementDescription) : type
+            try app.performAccessibilityAudit(for: checks)
+        }
+        func tap(_ name: String) {
+            let button = buttons.matching(identifier: name).firstMatch
+            XCTAssertTrue(button.waitForExistence(timeout: 10) && button.isHittable, name)
+            button.tap()
+        }
+        func target(_ name: String) {
+            let element = buttons.matching(identifier: name).firstMatch
+            XCTAssertTrue(element.isHittable, name)
+            XCTAssertGreaterThanOrEqual(element.frame.width, 43.9, name)
+            XCTAssertGreaterThanOrEqual(element.frame.height, 43.9, name)
+        }
+        XCTAssertTrue(buttons["Disconnect"].waitForExistence(timeout: 20))
+        tap("Audio and clipboard")
+        target("session-end")
+        target("Done")
+        try audit("Session")
+        tap("Done")
+        tap("Grant mock input")
+        tap("Dev bar")
+        for name in ["Dev bar", "Esc", "Enter", "Manage macros", "Disconnect", "Fit", "Zoom in"] {
+            target(name)
+        }
+        try audit("DevPortrait")
+        tap("Manage macros")
+        target("macro-list-end")
+        target("Edit")
+        tap("Edit")
+        tap("Finish")
+        if !buttons["Add macro"].firstMatch.isHittable { app.swipeUp() }
+        tap("Add macro")
+        let name = app.textFields["macro-name"]
+        name.tap()
+        name.typeText("Inspect")
+        tap("Snippet")
+        let text = app.textFields["macro-snippet"].firstMatch
+        XCTAssertTrue(text.waitForExistence(timeout: 3))
+        text.tap()
+        text.typeText("pw")
+        let keyboard = app.keyboards.firstMatch
+        func clearOfKeyboard() {
+            for name in ["macro-editor-end", "Cancel", "Save"] { target(name) }
+            XCTAssertEqual(text.label, "Short command or text")
+            XCTAssertEqual(name.label, "Macro name")
+            XCTAssertTrue(text.isHittable)
+            XCTAssertGreaterThanOrEqual(text.frame.minY, buttons["macro-editor-end"].firstMatch.frame.maxY)
+            if keyboard.exists {
+                let strip: CGFloat = app.frame.width > app.frame.height ? 44 : 0
+                XCTAssertLessThanOrEqual(text.frame.maxY, keyboard.frame.minY - strip + 1)
+            }
+        }
+        clearOfKeyboard()
+        try audit("EditorPortrait", typing: true)
+        text.typeText("\n")
+        try audit("EditorPortraitDismissed")
+        text.tap()
+        XCUIDevice.shared.orientation = .landscapeLeft
+        text.tap()
+        text.typeKey(.rightArrow, modifierFlags: .command)
+        clearOfKeyboard()
+        text.typeText("d")
+        clearOfKeyboard()
+        XCTAssertEqual(text.value as? String, "pwd")
+        try audit("EditorLandscape", typing: true)
+        text.typeText("\n")
+        try audit("EditorLandscapeDismissed")
+        tap("Save")
+        tap("Done")
+        try audit("DevLandscape")
+        tap("Disconnect")
+        XCTAssertTrue(app.staticTexts["Verified cleanup"].waitForExistence(timeout: 5))
+    }
+
     @MainActor func testDevBar() throws {
         continueAfterFailure = false
         let app = XCUIApplication()

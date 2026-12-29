@@ -5,6 +5,7 @@ import argparse
 from pathlib import Path
 import subprocess
 import tempfile
+import time
 
 from device_gestures import make_project
 from simulator import OUT, check, sim
@@ -14,6 +15,10 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--model", default="iPhone 17e")
     parser.add_argument("--runtime", default="27.3")
+    parser.add_argument("--accessibility-type", action="store_true", help="Maximum Dynamic Type and contrast")
+    parser.add_argument("--dark", action="store_true")
+    parser.add_argument("--reduce-motion", action="store_true")
+    parser.add_argument("--audit", action="store_true", help="Audit editor and controls, retain native captures")
     args = parser.parse_args()
     OUT.mkdir(exist_ok=True, parents=True)
     model = "com.apple.CoreSimulator.SimDeviceType." + args.model.replace(" ", "-")
@@ -21,24 +26,55 @@ def main():
     runtime = "com.apple.CoreSimulator.SimRuntime.iOS-" + args.runtime.replace(".", "-")
     with tempfile.TemporaryDirectory(dir=OUT, prefix="ui-") as tree:
         project = Path(tree)
-        make_project(project, "", "local.nearview.touchchecks", "mock", simulator=True)
+        expectations = "mock" + ("-ax5" if args.accessibility_type else "") + ("-reduce" if args.reduce_motion else "")
+        make_project(project, "", "local.nearview.touchchecks", expectations, simulator=True)
         device = sim("create", "Nearview Controls", model, runtime)
         try:
             sim("boot", device)
             sim("bootstatus", device, timeout=240)
-            log = OUT / "touch-tests.log"
+            if args.accessibility_type:
+                size = "accessibility-extra-extra-extra-large"
+                sim("ui", device, "content_size", size)
+                check(sim("ui", device, "content_size") == size, "AX5 unavailable")
+                sim("ui", device, "increase_contrast", "enabled")
+            sim("ui", device, "appearance", "dark" if args.dark else "light")
+            folder = Path(tempfile.mkdtemp(dir=OUT, prefix="controls-"))
+            print("Control results", folder, flush=True)
+            log = folder / "touch-tests.log"
+            test = "testEditorAccessibility" if args.audit or args.accessibility_type or args.reduce_motion else "testDevBar"
             command = [
                 "xcodebuild", "-project", "Nearview.xcodeproj", "-scheme", "NearviewPhone",
                 "-configuration", "Release", "-sdk", "iphonesimulator", "-destination",
                 "platform=iOS Simulator,id=" + device, "-derivedDataPath", str(OUT / "touch-build"),
                 "-disableAutomaticPackageResolution", "-parallel-testing-enabled", "NO",
+                "-only-testing:NearviewGestures/CompanionControls/" + test,
+                "-resultBundlePath", str(folder / "controls.xcresult"),
                 "ONLY_ACTIVE_ARCH=YES", "ARCHS=arm64", "test",
             ]
-            with log.open("w") as output:
-                result = subprocess.run(
-                    command, cwd=project, stdout=output, stderr=subprocess.STDOUT, timeout=360
-                )
-            check(result.returncode == 0 and "testDevBar" in log.read_text(), "Check touch-tests.log")
+            with log.open("w") as output, subprocess.Popen(
+                command, cwd=project, stdout=output, stderr=subprocess.STDOUT
+            ) as result:
+                try:
+                    if args.reduce_motion:
+                        # XCTest can reset the simulator's preferences during runner
+                        # startup. Set this one only once the test is ready to launch.
+                        deadline = time.monotonic() + 300
+                        while result.poll() is None and time.monotonic() < deadline:
+                            if "Nearview motion check ready" in log.read_text():
+                                sim("spawn", device, "defaults", "write", "com.apple.Accessibility",
+                                    "ReduceMotionEnabled", "-bool", "true")
+                                break
+                            time.sleep(0.1)
+                    result.wait(timeout=360)
+                finally:
+                    if result.poll() is None:
+                        result.terminate()
+            if (folder / "controls.xcresult").is_dir() and test == "testEditorAccessibility":
+                subprocess.run(["xcrun", "xcresulttool", "export", "attachments", "--path",
+                                str(folder / "controls.xcresult"), "--output-path", str(folder / "captures")],
+                               check=True, timeout=60, stdout=subprocess.DEVNULL)
+            check(result.returncode == 0 and test in log.read_text() and "Executed 1 test" in log.read_text(),
+                  "Check touch-tests.log")
             print("Dev Bar XCUITest passed on", args.model, "iOS", args.runtime)
         finally:
             subprocess.run(["xcrun", "simctl", "shutdown", device], check=False, capture_output=True, timeout=90)

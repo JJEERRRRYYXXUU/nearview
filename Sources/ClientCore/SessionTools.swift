@@ -330,9 +330,57 @@ public struct ClipboardOptions: View {
     }
 }
 
+#if os(iOS)
+/// A material navigation bar can reduce buttons to 36 points and borrow
+/// changing colors from the screen below it. Reserve a solid, fixed action row.
+public struct SessionSheetHeader<Leading: View, Trailing: View>: View {
+    let title: String
+    let leading: Leading
+    let trailing: Trailing
+    public init(_ title: String, @ViewBuilder leading: () -> Leading, @ViewBuilder trailing: () -> Trailing) {
+        self.title = title
+        self.leading = leading()
+        self.trailing = trailing()
+    }
+    public var body: some View {
+        HStack(spacing: 8) {
+            leading
+            Spacer(minLength: 0)
+            ViewThatFits(in: .horizontal) {
+                Text(title).font(.headline).fixedSize().accessibilityAddTraits(.isHeader)
+                Color.clear.frame(width: 0, height: 0)
+            }.layoutPriority(-1)
+            Spacer(minLength: 0)
+            trailing
+        }
+        .font(.body.weight(.medium))
+        .dynamicTypeSize(...DynamicTypeSize.xLarge)
+        .buttonStyle(.plain)
+        .padding(.horizontal, 16).padding(.vertical, 4)
+        .background(Color(uiColor: .systemBackground))
+        .overlay(alignment: .bottom) { Divider() }
+    }
+}
+
+public struct EndSessionButton: View {
+    private let action: () -> Void
+    public init(action: @escaping () -> Void) { self.action = action }
+    public var body: some View {
+        Button(role: .destructive, action: action) {
+            Text("Disconnect").foregroundStyle(Color.nearviewDisconnect)
+                .fixedSize().frame(minHeight: 44).contentShape(.rect)
+        }
+        .buttonStyle(.plain)
+        .accessibilityHint("Ends this connection and releases held keys and buttons.")
+        .accessibilityShowsLargeContentViewer()
+    }
+}
+#endif
+
 public struct SessionOptions: View {
     @ObservedObject var tools: SessionTools
     @State private var open = false
+    @AccessibilityFocusState private var launcherFocused: Bool
     private let onPresentation: (Bool) -> Void
     private let disconnect: (() -> Void)?
     public init(
@@ -342,7 +390,10 @@ public struct SessionOptions: View {
         self.onPresentation = onPresentation
         self.disconnect = disconnect
     }
-    private func dismissed() { onPresentation(false) }
+    private func dismissed() {
+        onPresentation(false)
+        launcherFocused = true
+    }
     public var body: some View {
         Button {
             onPresentation(!open)
@@ -356,8 +407,25 @@ public struct SessionOptions: View {
         .accessibilityLabel("Audio and clipboard")
         .help("Audio and clipboard")
         #if os(iOS)
+        .accessibilityFocused($launcherFocused)
+        .accessibilityHint("Opens session activity, sound and clipboard settings. Releases held input.")
         .sheet(isPresented: $open, onDismiss: dismissed) {
-            NavigationStack {
+            VStack(spacing: 0) {
+                SessionSheetHeader("Session") {
+                    if let disconnect {
+                        EndSessionButton {
+                            open = false
+                            disconnect()
+                        }.accessibilityIdentifier("session-end")
+                    }
+                } trailing: {
+                    Button { open = false } label: {
+                        Text("Done").foregroundStyle(Color.nearviewAction)
+                            .frame(minWidth: 44, minHeight: 44).contentShape(.rect)
+                    }
+                    .keyboardShortcut(.cancelAction)
+                    .accessibilityHint("Returns to the desktop.")
+                }
                 Form {
                     Section {
                         audioControls
@@ -375,22 +443,6 @@ public struct SessionOptions: View {
                         } header: {
                             Text("Session activity").foregroundStyle(Color.nearviewDetail)
                         }
-                    }
-                }
-                .navigationTitle("Session").navigationBarTitleDisplayMode(.inline)
-                .toolbar {
-                    if let disconnect {
-                        ToolbarItem(placement: .topBarLeading) {
-                            Button(role: .destructive) {
-                                open = false
-                                disconnect()
-                            } label: {
-                                Text("Disconnect").foregroundStyle(Color.nearviewDisconnect)
-                            }.accessibilityIdentifier("session-end")
-                        }
-                    }
-                    ToolbarItem(placement: .confirmationAction) {
-                        Button("Done") { open = false }.tint(Color.nearviewAction)
                     }
                 }
             }
@@ -437,8 +489,13 @@ public struct SessionOptions: View {
                     if let path = tools.path {
                         Text("\(path.linkReading) · RTT \(path.rttReading)").fontWeight(.semibold)
                         if path.highRTT {
-                            Label(PathStatistics.relayHint, systemImage: "exclamationmark.triangle")
-                                .foregroundStyle(Color.nearviewControl).fontWeight(.semibold)
+                            HStack(alignment: .firstTextBaseline, spacing: 4) {
+                                Image(systemName: "exclamationmark.triangle").accessibilityHidden(true)
+                                Text(PathStatistics.relayHint)
+                                    .fixedSize(horizontal: false, vertical: true)
+                                    .padding(.vertical, 2)
+                            }
+                            .font(.footnote.weight(.semibold)).foregroundStyle(Color.nearviewControl)
                         }
                         Text(path.baselineReading)
                         Text(path.delayReading)

@@ -132,9 +132,25 @@ private struct KeyRow: Layout {
     }
 }
 
+struct ModifierKeyAccessibility: ViewModifier {
+    let code: UInt16
+    let name: String
+    let held: Bool
+    func body(content: Content) -> some View {
+        content
+            .accessibilityIdentifier(name)
+            .accessibilityLabel([224: "Control", 225: "Shift", 226: "Option", 227: "Command"][code] ?? name)
+            .accessibilityValue(held ? "Held" : "Released")
+            .accessibilityHint(held ? "Releases this modifier." : "Holds this modifier until released.")
+            .accessibilityAddTraits(held ? .isSelected : [])
+            .accessibilityShowsLargeContentViewer()
+    }
+}
+
 struct DevBar: View {
     @ObservedObject var input: PhoneInput
     @ObservedObject var library: MacroLibrary
+    @AccessibilityFocusState private var manageFocused: Bool
     let disconnect: () -> Void
     @Environment(\.verticalSizeClass) private var vertical
     @Environment(\.dynamicTypeSize) private var typeSize
@@ -150,7 +166,8 @@ struct DevBar: View {
                 .frame(minWidth: 40, minHeight: 44).frame(maxWidth: .infinity)
                 .background(fill, in: RoundedRectangle(cornerRadius: 9))
                 .padding(.horizontal, 2).contentShape(.rect)
-        }.accessibilityLabel(name).accessibilityShowsLargeContentViewer()
+        }.accessibilityLabel(name).accessibilityHint("Sends this key to the Mac.")
+            .accessibilityShowsLargeContentViewer()
     }
     @ViewBuilder private var basics: some View {
         key("Esc") { input.tapKey(41) }
@@ -184,8 +201,7 @@ struct DevBar: View {
                         if held { Capsule().fill(.white).frame(width: 16, height: 2).padding(.bottom, 5) }
                     }
                     .padding(.horizontal, 2).contentShape(.rect)
-            }.accessibilityValue(held ? "Held" : "Released")
-                .accessibilityAddTraits(held ? .isSelected : []).accessibilityShowsLargeContentViewer()
+            }.modifier(ModifierKeyAccessibility(code: code, name: name, held: held))
         }
     }
     private var manage: some View {
@@ -194,12 +210,14 @@ struct DevBar: View {
                 .background(fill, in: RoundedRectangle(cornerRadius: 9))
                 .padding(.horizontal, 2).contentShape(.rect)
         }.accessibilityLabel("Manage macros").accessibilityShowsLargeContentViewer()
+            .accessibilityFocused($manageFocused)
+            .accessibilityHint("Edits local shortcuts and snippets. Releases held input.")
     }
     @ViewBuilder private var favorites: some View {
         ForEach(library.items) { item in
             let short = typeSize.isAccessibilitySize || (!compact && typeSize >= .xxLarge)
             key(library.displayTitle(item, abbreviated: short)) { input.run(item) }
-                .accessibilityLabel(item.name).accessibilityHint("Run macro")
+                .accessibilityLabel(item.name).accessibilityHint("Runs this macro on the Mac.")
         }
     }
     private func strip<Content: View>(@ViewBuilder content: () -> Content) -> some View {
@@ -237,9 +255,11 @@ struct DevBar: View {
         // Match the compact command bars, while the editing sheets below
         // retain the full Dynamic Type range.
         .buttonStyle(.plain).font(.subheadline.weight(.medium)).dynamicTypeSize(...DynamicTypeSize.xxxLarge)
-        .padding(.vertical, 6).frame(maxWidth: .infinity).background(.bar)
+        .padding(.vertical, 6).frame(maxWidth: .infinity).background(Color(uiColor: .systemBackground))
         .accessibilityElement(children: .contain).accessibilityLabel("Dev keys and macros")
-        .sheet(isPresented: $input.managing) { MacroManager(library: library, disconnect: disconnect) }
+        .sheet(isPresented: $input.managing, onDismiss: { manageFocused = true }) {
+            MacroManager(library: library, disconnect: disconnect)
+        }
     }
 }
 
@@ -252,9 +272,10 @@ private struct MacroDisconnect: View {
                 .font(.body.weight(.medium)).foregroundStyle(Color.nearviewDisconnect)
                 .frame(maxWidth: .infinity, minHeight: 48).contentShape(Rectangle())
         }
-        .buttonStyle(.plain).background(.bar).overlay(alignment: .top) { Divider() }
+        .buttonStyle(.plain).background(Color(uiColor: .systemBackground)).overlay(alignment: .top) { Divider() }
         .dynamicTypeSize(...DynamicTypeSize.xxxLarge).accessibilityShowsLargeContentViewer()
         .tint(Color.nearviewDisconnect).accessibilityIdentifier("macro-list-end")
+        .accessibilityHint("Ends this connection and releases held keys and buttons.")
     }
 }
 
@@ -263,8 +284,22 @@ private struct MacroManager: View {
     let disconnect: () -> Void
     @Environment(\.dismiss) private var dismiss
     @State private var draft: MacroDraft?
+    @State private var editMode = EditMode.inactive
     var body: some View {
-        NavigationStack {
+        VStack(spacing: 0) {
+            SessionSheetHeader("Quick macros") {
+                Button {
+                    editMode = editMode.isEditing ? .inactive : .active
+                } label: {
+                    Text(editMode.isEditing ? "Finish" : "Edit").foregroundStyle(Color.nearviewAction)
+                        .frame(minWidth: 44, minHeight: 44).contentShape(.rect)
+                }.accessibilityHint("Toggles reordering and deletion.")
+            } trailing: {
+                Button { dismiss() } label: {
+                    Text("Done").foregroundStyle(Color.nearviewAction)
+                        .frame(minWidth: 44, minHeight: 44).contentShape(.rect)
+                }.keyboardShortcut(.cancelAction)
+            }
             List {
                 Section {
                     ForEach(library.items) { item in
@@ -275,8 +310,8 @@ private struct MacroManager: View {
                                 Text(item.name).foregroundStyle(.primary)
                                 Spacer()
                                 Image(systemName: "pencil").accessibilityHidden(true)
-                            }.contentShape(Rectangle())
-                        }.accessibilityHint("Edit macro")
+                            }.frame(minHeight: 44).contentShape(Rectangle())
+                        }.accessibilityHint("Edits this macro on this device.")
                     }.onMove(perform: library.move).onDelete(perform: library.remove)
                     Button {
                         draft = MacroDraft()
@@ -293,16 +328,9 @@ private struct MacroManager: View {
                 }
                 if !library.problem.isEmpty { Text(library.problem) }
             }
-            .navigationTitle("Quick macros").navigationBarTitleDisplayMode(.inline)
             .safeAreaInset(edge: .bottom, spacing: 0) { MacroDisconnect(action: disconnect) }
-            .toolbar {
-                ToolbarItem(placement: .topBarLeading) { EditButton() }
-                ToolbarItem(placement: .confirmationAction) {
-                    Button("Done") { dismiss() }.tint(Color.nearviewAction)
-                }
-            }
             .sheet(item: $draft) { MacroEditor(draft: $0, library: library, disconnect: disconnect) }
-        }
+        }.environment(\.editMode, $editMode)
     }
 }
 
@@ -315,87 +343,96 @@ private struct MacroEditor: View {
     @FocusState private var focus: Field?
     @Environment(\.verticalSizeClass) private var heightClass
     @ScaledMetric(relativeTo: .body) private var fieldSize: CGFloat = 17
-    // In landscape the keyboard's accessory strip sits above the reported
-    // keys. Leave space for the full baseline and descenders on a small phone.
-    private var entrySize: CGFloat { heightClass == .compact ? min(fieldSize, 32) : fieldSize }
-    private var fieldAnchor: UnitPoint { heightClass == .compact ? .top : .center }
-    private var fields: some View {
-        Form {
+    private var compact: Bool { heightClass == .compact }
+    // Keep the same field and first responder through rotation. Both editors
+    // occupy the first line in compact height, even with the keyboard hidden.
+    // No scroll animation or keyboard notification can move them under a strip.
+    private var editors: some View {
+        let layout = compact ? AnyLayout(HStackLayout(spacing: 12)) : AnyLayout(VStackLayout(spacing: 8))
+        return layout {
             TextField("Name", text: $draft.label)
-                .font(.system(size: entrySize))
-                .focused($focus, equals: .name).id(Field.name)
+                .font(.system(size: compact ? min(fieldSize, 32) : fieldSize))
+                .focused($focus, equals: .name)
                 .accessibilityLabel("Macro name").accessibilityIdentifier("macro-name")
+                .accessibilityHint("A local name of up to 28 characters.")
+                .submitLabel(draft.isText ? .next : .done)
+                .onSubmit { focus = draft.isText ? .snippet : nil }
+                .frame(minHeight: 44).padding(.horizontal, 12).padding(.vertical, 4)
+                .background(Color(uiColor: .secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 12))
+            if draft.isText {
+                TextField("Snippet", text: $draft.snippet)
+                    .font(.system(size: compact ? min(fieldSize, 32) : fieldSize, design: .monospaced))
+                    .focused($focus, equals: .snippet)
+                    .submitLabel(.done).onSubmit { focus = nil }
+                    .accessibilityLabel("Short command or text").accessibilityIdentifier("macro-snippet")
+                    .accessibilityHint("One line, 512 UTF-8 bytes max. No Return. Avoid secrets.")
+                    .textInputAutocapitalization(.never).autocorrectionDisabled()
+                    .frame(minHeight: 44).padding(.horizontal, 12).padding(.vertical, 4)
+                    .background(Color(uiColor: .secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 12))
+            }
+        }
+        .textFieldStyle(.plain)
+        .padding(.horizontal, 16).padding(.top, 8)
+    }
+    private var actions: some View {
+        SessionSheetHeader("Macro") {
+            EndSessionButton(action: disconnect).accessibilityIdentifier("macro-editor-end")
+        } trailing: {
+            Button { dismiss() } label: {
+                Image(systemName: "xmark").foregroundStyle(Color.nearviewAction)
+                    .frame(width: 44, height: 44).contentShape(.rect)
+            }
+            .accessibilityLabel("Cancel").accessibilityHint("Discards unsaved changes.")
+            .keyboardShortcut(.cancelAction)
+            Button {
+                if library.upsert(draft.entry) { dismiss() }
+            } label: {
+                Image(systemName: "checkmark").fontWeight(.semibold).foregroundStyle(.white)
+                    .frame(width: 44, height: 44)
+                    .background(Color.nearviewSelected, in: Circle()).contentShape(.rect)
+            }
+            .accessibilityLabel("Save").accessibilityHint("Saves this macro on this device.")
+            .disabled(!draft.entry.valid)
+        }
+    }
+    var body: some View {
+        VStack(spacing: 0) {
+            actions
+            editors
             Picker("Type", selection: $draft.isText) {
                 Text("Keys").tag(false)
                 Text("Snippet").tag(true)
-            }.pickerStyle(.segmented)
+            }
+            .pickerStyle(.segmented).controlSize(.large)
+            .frame(minHeight: 44).padding(.horizontal, 16)
+            .onChange(of: draft.isText) { _, enabled in focus = enabled ? .snippet : nil }
             if draft.isText {
-                Section {
-                    TextField("Short command or text", text: $draft.snippet)
-                        .focused($focus, equals: .snippet).id(Field.snippet)
-                        .submitLabel(.done)
-                        .accessibilityLabel("Short command or text").accessibilityIdentifier("macro-snippet")
-                        .textInputAutocapitalization(.never).autocorrectionDisabled()
-                        .font(.system(size: entrySize, design: .monospaced))
-                        .fixedSize(horizontal: false, vertical: true)
-                } footer: {
-                    Text("Up to 512 UTF-8 bytes on one line. Enter is never added. Avoid saving secrets.")
-                        .foregroundStyle(Color.nearviewDetail)
-                }
+                ScrollView {
+                    VStack(alignment: .leading, spacing: 12) {
+                        if !compact || focus == nil {
+                            Text("One line, 512 UTF-8 bytes max. No Return. Avoid secrets.")
+                                .font(.footnote).foregroundStyle(.primary).fixedSize(horizontal: false, vertical: true)
+                        }
+                        if !library.problem.isEmpty { Text(library.problem) }
+                    }.frame(maxWidth: .infinity, alignment: .leading).padding(.horizontal, 16)
+                }.scrollDismissesKeyboard(.immediately)
             } else {
-                Picker("Key", selection: $draft.key) {
-                    ForEach(MacroDraft.keyNames, id: \.1) { name, key in Text(name).tag(key) }
-                }
-                Section("Modifiers") {
-                    ForEach(MacroDraft.modifierNames, id: \.1) { name, key in
-                        Toggle(
-                            name,
-                            isOn: Binding(
-                                get: { draft.modifiers.contains(key) },
-                                set: { draft.set(key, enabled: $0) }))
+                Form {
+                    Picker("Key", selection: $draft.key) {
+                        ForEach(MacroDraft.keyNames, id: \.1) { name, key in Text(name).tag(key) }
                     }
-                }
+                    Section("Modifiers") {
+                        ForEach(MacroDraft.modifierNames, id: \.1) { name, key in
+                            Toggle(
+                                name,
+                                isOn: Binding(
+                                    get: { draft.modifiers.contains(key) },
+                                    set: { draft.set(key, enabled: $0) }))
+                        }
+                    }
+                    if !library.problem.isEmpty { Text(library.problem) }
+                }.scrollDismissesKeyboard(.immediately)
             }
-            if !library.problem.isEmpty { Text(library.problem) }
-        }
-        .onSubmit { focus = nil }
-        .scrollDismissesKeyboard(.interactively)
-    }
-    var body: some View {
-        NavigationStack {
-            ScrollViewReader { proxy in
-                fields
-                    .onChange(of: focus) { _, current in
-                        if let current { proxy.scrollTo(current, anchor: fieldAnchor) }
-                    }
-                    .onReceive(
-                        NotificationCenter.default.publisher(for: UIResponder.keyboardDidChangeFrameNotification)
-                    ) { _ in
-                        // The landscape keyboard can cover all but one row.
-                        // Use the final frame to reveal the field and its hint.
-                        if let focus { proxy.scrollTo(focus, anchor: fieldAnchor) }
-                    }
-            }
-            .navigationTitle("Macro").navigationBarTitleDisplayMode(.inline)
-            // A bottom toolbar can sit behind the software keyboard. Keep
-            // the safety action pinned above both fields in every orientation.
-            .toolbar {
-                ToolbarItem(placement: .topBarLeading) {
-                    Button(role: .destructive, action: disconnect) {
-                        Text("Disconnect").foregroundStyle(Color.nearviewDisconnect)
-                    }.accessibilityIdentifier("macro-editor-end")
-                }
-                ToolbarItem(placement: .topBarTrailing) {
-                    Button("Cancel", systemImage: "xmark") { dismiss() }
-                        .labelStyle(.iconOnly).tint(Color.nearviewAction)
-                }
-                ToolbarItem(placement: .confirmationAction) {
-                    Button("Save", systemImage: "checkmark") {
-                        if library.upsert(draft.entry) { dismiss() }
-                    }
-                    .labelStyle(.iconOnly).tint(Color.nearviewSelected).disabled(!draft.entry.valid)
-                }
-            }
-        }
+        }.background(Color(uiColor: .systemGroupedBackground))
     }
 }

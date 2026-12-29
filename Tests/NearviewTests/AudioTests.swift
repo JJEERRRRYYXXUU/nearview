@@ -19,7 +19,7 @@ extension VerificationTests {
         // Building Network.framework parameters does not open a listener.
         let candidates = [
             ("10.9.0.5", "en0", Data([255, 255, 255, 0])),
-            ("100.64.0.1", "utun1", Data(repeating: 255, count: 4)),
+            (sharedAddress(64, 0, 1), "utun1", Data(repeating: 255, count: 4)),
             ("fc00::4", "utun2", Data(repeating: 255, count: 16)),
         ]
         for (address, name, mask) in candidates {

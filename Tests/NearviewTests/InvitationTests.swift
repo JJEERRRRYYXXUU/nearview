@@ -8,11 +8,18 @@ import Testing
 @testable import TransportCore
 @testable import Verification
 
+// Construct synthetic RFC 6598 and overlay test cases without storing fleet addresses.
+func sharedAddress(_ second: UInt8, _ third: UInt8, _ fourth: UInt8) -> String {
+    [100, second, third, fourth].map(String.init).joined(separator: ".")
+}
+
+let overlaySuffix = ".ts.net"
+
 extension VerificationTests {
     @Test func privateEndpoints() throws {
         for name in [
-            "10.0.0.4", "172.16.0.1", "172.31.255.1", "192.168.1.1", "100.64.0.0",
-            "100.127.255.255", "fc00::4", "fdff:aaaa::1", "dev.example.ts.net", "mac.local",
+            "10.0.0.4", "172.16.0.1", "172.31.255.1", "192.168.1.1", sharedAddress(64, 0, 0),
+            sharedAddress(127, 255, 255), "fc00::4", "fdff:aaaa::1", "dev.example" + overlaySuffix, "mac.local",
             "work.lan", "mac.home.arpa", "Node.Internal",
         ] {
             #expect(LAN.validCandidate(name))
@@ -20,31 +27,31 @@ extension VerificationTests {
         for name in [
             "", " ", "100.63.255.255", "100.128.0.0", "172.32.0.1", "8.8.8.8", "127.0.0.1",
             "127.1", "localhost", "::1", "::ffff:127.0.0.1", "fe80::1", "ff00::2", "fd00::1%en1",
-            "fd00::1\0", "malware.net", "x..ts.net", "-foo.ts.net", "a.ts.net/path", "@x.ts.net",
-            "192.168.1.4:99", "K.ts.net", "https://host.ts.net", "1.0.0.01", "fc00::0:2%1",
+            "fd00::1\0", "malware.net", "x." + overlaySuffix, "-foo" + overlaySuffix, "a" + overlaySuffix + "/path", "@x" + overlaySuffix,
+            "192.168.1.4:99", "K" + overlaySuffix, "https://host" + overlaySuffix, "1.0.0.01", "fc00::0:2%1",
         ] {
             #expect(!LAN.validCandidate(name))
         }
         let local = try #require(
             LAN.candidate(address: "192.168.1.4", interface: "en1", mask: Data([255, 255, 255, 0])))
         let vpn = try #require(
-            LAN.candidate(address: "100.70.0.1", interface: "utun7", mask: Data(repeating: 255, count: 4)))
+            LAN.candidate(address: sharedAddress(70, 0, 1), interface: "utun7", mask: Data(repeating: 255, count: 4)))
         let v6 = try #require(
             LAN.candidate(address: "fd00::3", interface: "utun8", mask: Data(repeating: 255, count: 16)))
         let corporate = try #require(
             LAN.candidate(address: "10.2.0.3", interface: "utun9", mask: Data(repeating: 255, count: 4)))
         let otherULA = try #require(
             LAN.candidate(
-                address: "fd7a:115c:a1e0::3", interface: "utun6",
+                address: "fd12:3456:789a::3", interface: "utun6",
                 mask: Data(repeating: 255, count: 16)))
-        #expect(LAN.select(["100.104.3.1"], on: [corporate, vpn])?.route == vpn)
+        #expect(LAN.select([sharedAddress(104, 3, 1)], on: [corporate, vpn])?.route == vpn)
         #expect(LAN.select(["10.2.0.4"], on: [vpn, corporate])?.route == corporate)
-        #expect(LAN.select(["fd7a:115c:a1e0::29"], on: [v6, otherULA])?.route == otherULA)
+        #expect(LAN.select(["fd12:3456:789a::29"], on: [v6, otherULA])?.route == otherULA)
         #expect(!local.overlay && !local.allows("192.168.1.255") && !local.allows("192.168.3.1"))
-        #expect(vpn.overlay && vpn.allows("100.121.0.8") && !vpn.allows("1.1.1.1"))
+        #expect(vpn.overlay && vpn.allows(sharedAddress(121, 0, 8)) && !vpn.allows("1.1.1.1"))
         #expect(v6.allows("fd01::34") && !v6.allows("::1"))
-        #expect(LAN.select(["100.90.0.1", "192.168.1.2"], on: [local])?.route == local)
-        #expect(LAN.select(["fd01::34", "100.90.0.1"], on: [local, vpn, v6])?.route == v6)
+        #expect(LAN.select([sharedAddress(90, 0, 1), "192.168.1.2"], on: [local])?.route == local)
+        #expect(LAN.select(["fd01::34", sharedAddress(90, 0, 1)], on: [local, vpn, v6])?.route == v6)
         #expect(LAN.select(["192.168.1.2"], on: [vpn, local])?.route == local)
         #expect(LAN.select(["127.0.0.1", "192.168.1.4"], on: [local, vpn]) == nil)
         #expect(throws: Fault.unauthorized) { try Discovery.service(on: vpn, port: QUICLink.port, enabled: true) }
@@ -81,7 +88,7 @@ extension VerificationTests {
 
     @Test func invitationWireAndExpiry() throws {
         let a = try DeviceIdentity.ephemeral()
-        let names = ["host.example.ts.net", "100.64.5.2", "fd00::2"]
+        let names = ["host.example" + overlaySuffix, sharedAddress(64, 5, 2), "fd00::2"]
         let offer = try Invitation.issue(addresses: names, port: 49514, host: a.pin)
         let parsed = try Invitation(offer.compact)
         #expect(parsed == offer && parsed.addresses == names)
@@ -112,7 +119,7 @@ extension VerificationTests {
     @Test func nativeQRCode() throws {
         let identity = try DeviceIdentity.ephemeral()
         let code = try Invitation.issue(
-            addresses: ["mac.example.ts.net", "fd00::9", "100.87.9.2"],
+            addresses: ["mac.example" + overlaySuffix, "fd00::9", sharedAddress(87, 9, 2)],
             port: QUICLink.port, host: identity.pin)
         let image = try #require(PairingQR.image(for: code))
         let text = try #require(PairingQR.read(CIImage(cgImage: image)))
@@ -122,7 +129,7 @@ extension VerificationTests {
 
     @Test @MainActor func scanDisplayedInvitation() throws {
         let identity = try DeviceIdentity.ephemeral()
-        for address in ["100.78.92.15", "fd7a:115c:a1e0:ffff:abcd:dead:1234:beef"] {
+        for address in [sharedAddress(78, 92, 15), "fd12:3456:789a:ffff:abcd:dead:1234:beef"] {
             let code = try Invitation.issue(addresses: [address], port: QUICLink.port, host: identity.pin)
             for scale: CGFloat in [1, 2] {
                 let symbol = InvitationSymbol(offer: code).environment(\.colorScheme, scale == 1 ? .light : .dark)

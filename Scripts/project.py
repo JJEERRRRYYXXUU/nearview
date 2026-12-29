@@ -155,7 +155,7 @@ for name, folder, bid in [
         settings["INFOPLIST_FILE"] = str(info)
         del settings["INFOPLIST_KEY_NSLocalNetworkUsageDescription"]
     if ios:
-        # Signing.xcconfig sets the default ID and optionally overrides it on device.
+        # Signing.xcconfig contains only the default ID and a blank team.
         del settings["PRODUCT_BUNDLE_IDENTIFIER"]
         settings.update(
             SDKROOT="iphoneos",

@@ -4,7 +4,7 @@ One attended viewer connects to the host’s selected private address, normally 
 
 ## Private endpoints and invitations
 
-An endpoint is a port in 1–65,535 and a numeric address. Accept canonical RFC 1918 IPv4, shared space `100.64.0.0/10`, or unscoped ULA IPv6 `fc00::/7`. Resolve explicit ASCII names ending in `.ts.net`, `.local`, `.lan`, `.internal`, `.home.arpa` or `.private` before dialing. Require DNS labels of 1–63 letters, digits or interior hyphens and at most 253 octets for the name. Ignore public, mapped, self and loopback answers. The iPhone has no production loopback mode. Bind the selected local address, validate both actual endpoints on readiness and revalidate the path after changes. Use the first candidate with an eligible route. Direct private subnets take precedence over point-to-point VPNs, which can have host masks. A failed path ends the session. Reconnect starts a fresh handshake.
+An endpoint is a port in 1–65,535 and a numeric address. Accept canonical RFC 1918 IPv4, RFC 6598 shared space (CGNAT), or unscoped ULA IPv6 `fc00::/7`. Resolve explicit ASCII names ending in `.ts.net`, `.local`, `.lan`, `.internal`, `.home.arpa` or `.private` before dialing. Require DNS labels of 1–63 letters, digits or interior hyphens and at most 253 octets for the name. Ignore public, mapped, self and loopback answers. The iPhone has no production loopback mode. Bind the selected local address, validate both actual endpoints on readiness and revalidate the path after changes. Use the first candidate with an eligible route. Direct private subnets take precedence over point-to-point VPNs, which can have host masks. A failed path ends the session. Reconnect starts a fresh handshake.
 
 ### Enrollment v1
 

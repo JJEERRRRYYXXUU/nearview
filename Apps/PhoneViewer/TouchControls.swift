@@ -1,3 +1,4 @@
+import ClientCore
 import InputCore
 import SwiftUI
 import UIKit
@@ -168,7 +169,13 @@ struct ControlPad: UIViewRepresentable {
             super.init(frame: .zero)
             backgroundColor = .clear
             isMultipleTouchEnabled = true
+            isAccessibilityElement = true
             accessibilityLabel = "Remote pointer"
+            accessibilityTraits = .button
+            accessibilityHint = "Clicks at the current pointer position."
+            accessibilityCustomActions = [
+                UIAccessibilityCustomAction(name: "Right click", target: self, selector: #selector(rightClick))
+            ]
             let primary = UITapGestureRecognizer(target: self, action: #selector(tap(_:)))
             let secondary = UITapGestureRecognizer(target: self, action: #selector(tap(_:)))
             secondary.numberOfTouchesRequired = 2
@@ -189,6 +196,16 @@ struct ControlPad: UIViewRepresentable {
         func updateResponder() {
             if window != nil && canBecomeFirstResponder && !isFirstResponder { becomeFirstResponder() }
             if !canBecomeFirstResponder && isFirstResponder { resignFirstResponder() }
+        }
+        override func accessibilityActivate() -> Bool {
+            guard window != nil, !input.editingLocally else { return false }
+            input.click(secondary: false)
+            return true
+        }
+        @objc private func rightClick() -> Bool {
+            guard window != nil, !input.editingLocally, !input.dragging else { return false }
+            input.click(secondary: true)
+            return true
         }
         @objc private func tap(_ gesture: UITapGestureRecognizer) {
             guard gesture.state == .ended else { return }
@@ -259,10 +276,13 @@ struct InputTools: View {
     @ViewBuilder private var pointer: some View {
         if input.mode != .inspect {
             HStack(spacing: 12) {
-                Button(input.dragging ? "Drop" : "Drag", action: input.toggleDrag)
-                    .frame(minWidth: 44, minHeight: 44).tint(input.dragging ? Color.orange : Color.accentColor)
-                Button("Right click") { input.click(secondary: true) }
-                    .frame(minHeight: 44).disabled(input.dragging)
+                Button(action: input.toggleDrag) {
+                    Text(input.dragging ? "Drop" : "Drag")
+                        .frame(minWidth: 44, minHeight: 44).contentShape(.rect)
+                }.tint(input.dragging ? Color.nearviewControl : Color.nearviewAction)
+                Button { input.click(secondary: true) } label: {
+                    Text("Right click").frame(minHeight: 44).contentShape(.rect)
+                }.disabled(input.dragging)
             }
         }
     }
@@ -277,9 +297,9 @@ struct InputTools: View {
                         Text(name).frame(minWidth: 52, minHeight: 44)
                             .foregroundStyle(held ? Color.white : Color.primary)
                             .background(
-                                held ? Color.accentColor : Color(uiColor: .tertiarySystemFill),
+                                held ? Color.nearviewSelected : Color(uiColor: .tertiarySystemFill),
                                 in: RoundedRectangle(cornerRadius: 10))
-                    }.accessibilityValue(held ? "Held" : "Released")
+                    }.modifier(ModifierKeyAccessibility(code: usb, name: name, held: held))
                 }
             }
         }
@@ -310,10 +330,13 @@ struct InputTools: View {
                     TextField("Type locally, then send", text: $draft).textFieldStyle(.roundedBorder)
                         .autocorrectionDisabled().textInputAutocapitalization(.never)
                         .accessibilityLabel("Text for the host")
-                    Button("Send") { if input.text(draft) { draft = "" } }
-                        .disabled(input.dragging || !RemoteAction.validText(draft)).frame(minWidth: 44, minHeight: 44)
+                    Button {
+                        if input.text(draft) { draft = "" }
+                    } label: {
+                        Text("Send").frame(minWidth: 44, minHeight: 44).contentShape(.rect)
+                    }.disabled(input.dragging || !RemoteAction.validText(draft))
                 }
             }
-        }.padding(.horizontal, 12).padding(.vertical, 4).frame(maxWidth: .infinity).background(.bar)
+        }.padding(.horizontal, 12).padding(.vertical, 4).frame(maxWidth: .infinity).background(Color(uiColor: .systemBackground))
     }
 }
