@@ -238,6 +238,41 @@ Text is 1–1,024 UTF-8 bytes and rejects U+0000–001F and U+007F–009F. Send 
 
 The Mac viewer expresses a primary click as an absolute position followed by down and up with the same grant and geometry. Ordering barriers keep those transitions distinct. A host-local action alone emits a grant. The host challenges roughly every 250 ms while approved. The viewer may echo only the current challenge and ID. A valid echo received before 250 ms records reachability once. An independent local tick checks consent, permissions and the current deadline before extending expiry to at most the issue time plus one second. A grant lasts at most five minutes from approval. Ordinary input and unsolicited heartbeats cannot extend it. Revoke, release, timeout and failure close input admission and release held state in reverse order. A new local action is required to regain control.
 
+## Cross-platform viewers
+
+The [Swift wire library](Sources/SharedProtocol/Wire.swift) and the [Rust wire library](Core/nearview-core/src/wire.rs) implement the same envelope. The [shared vectors](Tests/Fixtures/CoreParity.json) fix the bytes, body bounds, sender and feedback classification for every kind above. They also cover malformed segmentation, enrollment, reverse-order release, refresh throttling and the WAN controller. The [Swift tests](Tests/NearviewTests/CoreParityTests.swift) and [Rust tests](Core/nearview-core/tests/golden.rs) consume the same file. Each vector is an independent synthetic example. The [Android viewer](Apps/AndroidViewer/README.md) gets typed events and actions from [UniFFI](Core/nearview-core/bridge/src/lib.rs). Generated types never appear on the wire.
+
+The current Rust viewer advertises `nearview/2` and `nearview/1` in that order. It offers H.264, BT.709, full range and input. It offers HEVC only if hardware is available and the user permits it. Under v2 it also supports the private overlay and route hint, feedback, path reports, refinement, idle and sharing state. Opus is optional. It leaves clipboard and live display counters off. It emits an ACK after accepting a compressed frame for decode or handling a decode refusal or dependency skip. Android output has no Metal presentation timestamp. The Mac remains responsible for encoder decisions.
+
+## Proposed direct_p2p_ice_v1
+
+**Inactive design.** This is a future, explicitly enabled UDP path between two already paired peers. Neither release nor development transport offers it. The [state machine](Core/nearview-core/src/ice.rs) operates on synthetic events and monotonic nanoseconds. There is no signaling endpoint, STUN server, NAT probe, public listener, relay or change to the private address allowlist.
+
+### Version and consent
+
+Reserve ALPN `nearview/3` and capability `0x8000` for `direct_p2p_ice_v1`. Keep NVW1 framing byte 1 and the v2 channel grammar. A v1 sender omits every extension. A v2 reader discards this bit. A v3 implementation must require H.264, BT.709, `session_state_v1` and the direct bit on both sides before using a nominated path. Before QUIC, the prospective peers must authenticate their version and feature proposals through the separate exchange below. Require the same negotiated selection again over QUIC. Reject a downgrade on that path. A private session can still use its original grammar independently.
+
+Only an owner who can see Stop may initiate the exchange, for a single live sharing generation. Both sides must explicitly opt in on this attempt. No saved opt-in, enrollment, grant or return token can turn on ICE. Stop, screen lock, background, loss of the indicator or withdrawal of either consent must cancel gathering and checks, invalidate the attempt, clear held input and close any direct sockets. An ICE credential never grants control.
+
+### Candidate exchange and checks
+
+1. A future authenticated, confidential out-of-band exchange binds both existing pins, roles, one unpredictable attempt identifier, sharing generation, versions, flags, expiry and fresh credentials. Verify it before sending peer checks. Reject self, duplicate, stale, oversized and cross-attempt data. A rendezvous transport must be unable to replace either identity. The enrollment token and the ordinary pairing URI must never carry this information.
+2. Each side would gather a bounded list of UDP host and server-reflexive candidates from the socket it intends to use, following STUN (RFC 8489). Require consent before disclosing a mapped address to an agreed server or the peer. Keep at most eight candidates per side, each with an opaque nonzero ID, address family, numeric address, port, priority and type. Exclude zero ports, loopback, multicast, unspecified, mapped and scoped addresses. Private destinations still require the local route policy. Public candidates exist only inside this authenticated attempt. Never log addresses, credentials or packet contents.
+3. Follow ICE (RFC 8445) with the Mac controlling and the viewer controlled. Limit checks to candidate pairs from this exchange. Use short-term credentials, fresh STUN transactions, integrity validation, source matching, retransmission pacing and role conflict handling. Both peers send checks from the same sockets to create the UDP NAT mappings. Require successful checks in both directions and controlling-side nomination of exactly one pair. The scaffold accepts opaque candidate IDs only after a future ICE agent completes these checks.
+4. On that exact socket pair require a new pinned TLS 1.3 QUIC handshake, the authenticated v3 selection and the original sharing generation echo. Start in View Only with new geometry, input state and media queues. Additional connections would need their own authorized path and pin checks. A server-reflexive discovery response, successful STUN exchange or possession of a sharing generation alone cannot admit a session.
+5. Use authenticated consent responses with fresh transaction IDs on the nominated pair (RFC 7675). The local controller tracks each accepted response once with an increasing check serial. Require a fresh response within the shorter local limit below. A keepalive, input heartbeat or ordinary data cannot renew path consent. A changed path needs a fresh attended attempt. If direct connectivity fails, offer an explicit return to the private LAN or overlay connection.
+
+| State | Required next event | Local deadline |
+|---|---|---|
+| Disabled | Opt-in, v3 support, required flags and nonzero sharing generation | No network activity |
+| Gathering | Authenticated local and remote candidate IDs | 5 s |
+| Checking | Verified checks and nomination of those same IDs | 8 s |
+| Nominated | Pinned v3 handshake and sharing echo | 6 s |
+| Connected | Fresh consent for the same attempt and pair | 15 s from admission or last accepted response |
+| Failed or Stopped | Destroy this attempt and its credentials | Terminal |
+
+Deadlines expire at equality. Tick only checks time. Wrong generation, clock reversal, route change, stale consent and out-of-order events fail closed. Stop always wins. A wire format for signaling, service ownership, denial-of-service controls, NAT compatibility and a physical cellular trial remain [open work](ROADMAP.md).
+
 ## Clocks and telemetry
 
 Clock values use monotonic nanoseconds in the sender’s epoch. A probe records viewer send T1, host receipt T2, host reply T3 and viewer receipt T4. Following the four-timestamp method in RFC 5905 §8, compute RTT = (T4 − T1) − (T3 − T2) and host-minus-viewer offset = ((T2 − T1) + (T3 − T4)) / 2. Reject reversed local intervals, negative RTT or a viewer interval over 30 seconds. Match the latest outstanding probe. Link asymmetry biases offset. The viewer sends a probe about every half second while connected. Silence ends a host session after about four seconds and a viewer session after about six seconds, independently of the shorter input lease.

@@ -1,2 +1,4 @@
 # Preserve the CSV writer's CRLF records for byte-for-byte report verification.
 Benchmarks/*.csv -text whitespace=cr-at-eol
+# Retain the Windows Gradle launcher's published line endings.
+Apps/AndroidViewer/gradlew.bat -text whitespace=cr-at-eol

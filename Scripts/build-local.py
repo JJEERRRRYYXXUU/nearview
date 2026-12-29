@@ -84,6 +84,14 @@ if phone:
     deps["NearviewPhone"] = modules[:4] + ["ClientCore"]
 if fixtures and not phone:
     deps["NearviewMac"] = modules[:6]
+# Only the pipe-driven interoperability fixture may import test-only hooks.
+if requested == ["CorePeer"] and not fixtures:
+    out = P(".build/core-peer")
+    out.mkdir(exist_ok=True, parents=True)
+    flags[flags.index("-I") + 1] = str(out)
+    flags.append("-enable-testing")
+    apps["CorePeer"] = "Tests/Fixtures/CorePeer"
+    deps["CorePeer"] = modules
 built = {}
 
 

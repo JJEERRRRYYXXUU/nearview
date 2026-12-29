@@ -71,28 +71,59 @@ final class CompanionControls: XCTestCase {
         text.tap()
         text.typeText("pw")
         let keyboard = app.keyboards.firstMatch
-        func clearOfKeyboard() {
+        func clearOfKeyboard(reserving anchor: CGFloat? = nil) {
             for name in ["macro-editor-end", "Cancel", "Save"] { target(name) }
             XCTAssertEqual(text.label, "Short command or text")
             XCTAssertEqual(name.label, "Macro name")
             XCTAssertTrue(text.isHittable)
             XCTAssertGreaterThanOrEqual(text.frame.minY, buttons["macro-editor-end"].firstMatch.frame.maxY)
-            if keyboard.exists {
-                let strip: CGFloat = app.frame.width > app.frame.height ? 44 : 0
-                XCTAssertLessThanOrEqual(text.frame.maxY, keyboard.frame.minY - strip + 1)
-            }
+            XCTAssertTrue(keyboard.exists, "Use the software keyboard for the editor audit")
+            let viewport = app.frame
+            let keys = keyboard.frame
+            let strip: CGFloat = viewport.width > viewport.height ? 44 : 0
+            // A hardware shortcut can temporarily move the reported keyboard
+            // below the screen. Do not let the usable editor area expand.
+            let limit = min(keys.minY, anchor ?? keys.minY) - strip
+            let lowerEdge = max(name.frame.maxY, text.frame.maxY)
+            print("Editor bottom \(lowerEdge), allowed \(limit), keyboard \(keys.minY)")
+            XCTAssertLessThanOrEqual(lowerEdge, limit + 1)
         }
         clearOfKeyboard()
-        try audit("EditorPortrait", typing: true)
         text.typeText("\n")
         try audit("EditorPortraitDismissed")
         text.tap()
+        XCTAssertTrue(keyboard.waitForExistence(timeout: 3))
+        clearOfKeyboard()
+        // Rotate an already visible keyboard. A second tap can reopen the
+        // selection menu and would also conceal a lost first responder.
+        try audit("EditorPortrait", typing: true)
         XCUIDevice.shared.orientation = .landscapeLeft
-        text.tap()
+        let viewport = app.frame
+        XCTAssertGreaterThan(viewport.width, viewport.height)
+        XCTAssertTrue(keyboard.exists)
+        // Rotation changes the application bounds before the keyboard
+        // finishes its transform. Measure the settled key rows once,
+        // then check each keystroke immediately, without waiting for a fit.
+        let deadline = Date(timeIntervalSinceNow: 3)
+        var previous = CGRect.zero
+        var visibleKeys = keyboard.frame
+        func docked(_ keys: CGRect) -> Bool {
+            // The landscape key rows are inset from both screen edges.
+            keys == previous && keys.width > viewport.height && keys.height > 44
+                && abs(keys.midX - viewport.midX) < 2 && keys.minY > viewport.minY
+                && keys.maxY >= viewport.maxY - 44 && keys.maxY <= viewport.maxY + 1
+        }
+        while !docked(visibleKeys) && Date() < deadline {
+            previous = visibleKeys
+            RunLoop.current.run(until: Date(timeIntervalSinceNow: 0.05))
+            visibleKeys = keyboard.frame
+        }
+        XCTAssertTrue(docked(visibleKeys), "Landscape keyboard \(visibleKeys) in \(viewport)")
+        clearOfKeyboard(reserving: visibleKeys.minY)
         text.typeKey(.rightArrow, modifierFlags: .command)
-        clearOfKeyboard()
+        clearOfKeyboard(reserving: visibleKeys.minY)
         text.typeText("d")
-        clearOfKeyboard()
+        clearOfKeyboard(reserving: visibleKeys.minY)
         XCTAssertEqual(text.value as? String, "pwd")
         try audit("EditorLandscape", typing: true)
         text.typeText("\n")

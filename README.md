@@ -8,6 +8,8 @@ Nearview shares one Mac window or display with one Mac or iPhone over a private 
 
 [Roadmap](ROADMAP.md) · [Architecture](ARCHITECTURE.md) · [Wire protocol](PROTOCOL.md) · [Security](SECURITY.md) · [Benchmarks](BENCHMARKS.md) · [Contributing](CONTRIBUTING.md)
 
+On the local **v0.3 development branch**, the [shared Rust core](Core/nearview-core/README.md) and [Android viewer](Apps/AndroidViewer/README.md) are experimental. The Apple downloads above remain at v0.2.0. See the [verification guide](TESTING.md#shared-core-and-android) for build requirements and current limits.
+
 ## How a frame gets to the viewer
 
 ScreenCaptureKit captures the selected source. VideoToolbox encodes H.264 or HEVC in hardware. Network.framework carries video, control and input over QUIC with mutual TLS. The viewer decodes with VideoToolbox and presents through Metal. Bounded queues let the viewer show the freshest available decoded frame when it falls behind.

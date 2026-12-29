@@ -63,6 +63,8 @@ def tracked():
         if path.is_symlink() or not path.is_file():
             raise ValueError(f"Not a regular tracked file at {number}")
         inspect(name, path.read_bytes())
+        if name.endswith(".jar"):
+            artifact(path)
     print(f"Privacy audit passed for {len(names)} tracked files")
 
 
@@ -70,7 +72,7 @@ def artifact(path):
     validate_path(path.name, "release filename")
     if path.is_symlink() or not path.is_file():
         raise ValueError("Unexpected release entry")
-    if path.suffix not in {".ipa", ".zip"}:
+    if path.suffix not in {".ipa", ".zip", ".jar", ".apk", ".aab"}:
         inspect(path.name, path.read_bytes())
         return
     with zipfile.ZipFile(path) as archive:

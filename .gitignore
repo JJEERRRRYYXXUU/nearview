@@ -53,3 +53,17 @@ nearview-session-*.md
 *.ktrace
 *.profraw
 *.profdata
+
+# Shared core and Android build products. Keep generated interfaces local.
+Core/nearview-core/target/
+Apps/AndroidViewer/**/build/
+Apps/AndroidViewer/.gradle/
+Apps/AndroidViewer/.kotlin/
+Apps/AndroidViewer/.idea/
+Apps/AndroidViewer/local.properties
+Apps/AndroidViewer/**/.cxx/
+*.apk
+*.aab
+*.jks
+*.keystore
+*.iml

@@ -16,6 +16,8 @@ python3 -B Scripts/verify-report.py
 
 Swift integration tests use real hardware codecs, Metal and loopback QUIC. Report any missing hardware capability. The Python suite runs offline with the standard library. For iOS changes, also run `python3 -B Scripts/simulator.py --build-only`. See [Testing](TESTING.md) for further checks.
 
+For Rust, binding or Android changes also run `bash Scripts/check-shared.sh` and review the [Android build and device checks](Apps/AndroidViewer/README.md).
+
 For changes affecting input or session state, test View Only, revocation, abrupt disconnect and held-input release with the mock injector. Repeat [live checks](HUMAN_CHECKPOINTS.md) only on an attended system with harmless content.
 
 ## Privacy-safe reports

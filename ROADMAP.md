@@ -1,6 +1,6 @@
 # Nearview roadmap
 
-Nearview prioritizes readable text, responsive input and predictable control of an attended desktop. v0.2.0 is the private Apple release. Later milestones are plans. Each new client needs to preserve the [pairing and input safeguards](SECURITY.md) and report comparable [measurements](BENCHMARKS.md).
+Nearview prioritizes readable text, responsive input and predictable control of an attended desktop. v0.2.0 is the private Apple release. v0.3 is in local development. Later milestones are plans. Each new client needs to preserve the [pairing and input safeguards](SECURITY.md) and report comparable [measurements](BENCHMARKS.md).
 
 ## v0.1 · Released baseline
 
@@ -12,7 +12,7 @@ The release implements [negotiated extensions](PROTOCOL.md#negotiation-and-geome
 
 | Implemented | Still needs physical evidence |
 | --- | --- |
-| Private LAN and overlay routing, short-lived QR enrollment, explicit Reconnect | Camera scan, MagicDNS, tunnel reachability and Wi-Fi ↔ cellular handoff |
+| Private LAN and overlay routing, short-lived QR enrollment, same-share foreground return | Camera scan, MagicDNS, tunnel reachability and Wi-Fi ↔ cellular handoff |
 | Native Opus on an independent QUIC connection | System mix permissions, speaker and headphone delay, drop recovery on real radio links |
 | Session-only, dual-consent plain text | Paste permission behavior, private clipboard types and revocation with two devices |
 | iPhone Dev bar, editable local macros and held-key cleanup | One-handed use in both orientations and release on actual lock, Stop and link failure |
@@ -22,9 +22,16 @@ The [loopback trials](BENCHMARKS.md#v02-audio-text-and-idle-video) and [Simulato
 
 ## v0.3 · Shared core and Android viewer
 
-Move QUIC, mutual TLS, protocol state and the held-input safety ledger into a shared Rust `nearview-core`. Expose it to Swift and Kotlin with UniFFI. Keep capture, rendering, permission prompts and controls native. Verify wire compatibility, expiry and release behavior across both implementations.
+The local v0.3 branch adds [nearview-core](Core/nearview-core/README.md), a pinned UniFFI 0.33.0 bridge and a [Kotlin viewer](Apps/AndroidViewer/README.md) with minimum API 28 and target API 35. The Apple release stays on Swift. Both implementations read [the same golden vectors](Tests/Fixtures/CoreParity.json). They also communicate through a Swift test host and a Quinn viewer on loopback. These tests use generated media and a mock input sink.
 
-Build a native Kotlin viewer with MediaCodec and SurfaceView. Request `KEY_LOW_LATENCY` where supported. Compare decode time, text quality, lifecycle behavior and battery use on multiple chipsets.
+| Implemented in development | Next evidence needed |
+|---|---|
+| Private endpoint checks, mutual TLS, one-time enrollment, v1 and v2 sessions, bounded feedback and audio | Pair a physical Android viewer with the released Mac on a private LAN and an actual VPN. Check rejection on a changed pin, endpoint and sharing generation |
+| Delay controller, freshness budgets, native H.264 and HEVC SurfaceView output and stereo Opus | Build both Android ABIs, identify the hardware codec, verify low-latency settings, measure burst recovery, text clarity, speaker delay and energy use across chipsets |
+| Secure viewer window, foreground return, touch control, sticky keys and local macros | Check TalkBack, keyboard, lock, app switching, route changes, Stop while held and zero remaining keys or buttons on both endpoints |
+| Shared source and generated interfaces | Resolve the UniFFI MPL-2.0 exception before any permissive-only distribution. Keep Apple targets independent pending platform and dependency review |
+
+[`direct_p2p_ice_v1`](PROTOCOL.md#proposed-direct_p2p_ice_v1) is reserved for a future opt-in path. The [scaffold](Core/nearview-core/src/ice.rs) checks ordering, deadlines, sharing generations and consent events. Candidate gathering, authenticated signaling, STUN checks, UDP hole punching and direct media are unimplemented. Require a separate security review and measured NAT, cellular and failure cases before enabling v3.
 
 ## v0.4 · Windows host and viewer
 

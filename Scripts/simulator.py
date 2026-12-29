@@ -128,7 +128,7 @@ def fixture_build():
             shutil.copytree(
                 ROOT / directory,
                 root / directory,
-                ignore=shutil.ignore_patterns(".*", "__pycache__", "*.local.xcconfig"),
+                ignore=shutil.ignore_patterns(".*", "__pycache__", "*.local.xcconfig", "AndroidViewer"),
             )
         (root / "Scripts").mkdir()
         shutil.copyfile(ROOT / "Scripts/project.py", root / "Scripts/project.py")

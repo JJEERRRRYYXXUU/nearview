@@ -1,0 +1,39 @@
+[workspace]
+members = [".", "bridge", "bindgen"]
+resolver = "2"
+
+[workspace.package]
+version = "0.3.0-dev"
+edition = "2021"
+rust-version = "1.88"
+license = "Apache-2.0"
+publish = false
+
+[workspace.dependencies]
+uniffi = { version = "=0.33.0", default-features = false }
+
+[package]
+name = "nearview-core"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+base64 = "0.22"
+getrandom = "0.4"
+hmac = "0.12"
+if-addrs = "0.16"
+quinn = { version = "0.11", default-features = false, features = ["runtime-tokio", "rustls-ring"] }
+rcgen = { version = "0.14", default-features = false, features = ["ring"] }
+rustls = { version = "0.23", default-features = false, features = ["std", "ring"] }
+sha2 = "0.10"
+subtle = "2.6"
+thiserror = "2"
+time = "0.3"
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "sync", "time", "net", "io-util"] }
+zeroize = "1"
+
+[dev-dependencies]
+serde_json = "1"

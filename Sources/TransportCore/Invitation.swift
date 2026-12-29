@@ -50,6 +50,10 @@ public struct Invitation: Equatable, CustomStringConvertible, CustomDebugStringC
             .replacingOccurrences(of: "=", with: "")
     }
     public init(_ compact: String) throws {
+        try self.init(compact, at: Self.now)
+    }
+    /// A fixed clock for the cross-language conformance tests.
+    init(_ compact: String, at now: UInt64) throws {
         guard compact.utf8.count <= 2800, compact.hasPrefix(Self.prefix) else { throw Fault.format }
         var base64 = compact.dropFirst(Self.prefix.count).replacingOccurrences(of: "-", with: "+")
             .replacingOccurrences(of: "_", with: "/")
@@ -71,7 +75,7 @@ public struct Invitation: Equatable, CustomStringConvertible, CustomDebugStringC
         }
         try reader.end()
         try self.init(addresses: addresses, port: port, host: host, expires: expires, token: token)
-        guard valid, self.compact == compact else { throw Fault.stale }
+        guard valid(at: now), self.compact == compact else { throw Fault.stale }
     }
 }
 

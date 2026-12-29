@@ -1,0 +1,698 @@
+{
+  "frames": [
+    {
+      "kind": 1,
+      "session": 7,
+      "id": 1,
+      "body": "7fff",
+      "hex": "4e5657310101000000000000000000070000000000000001000000027fff",
+      "min": 2,
+      "max": 2,
+      "host": false,
+      "viewer": true,
+      "feedback": false
+    },
+    {
+      "kind": 2,
+      "session": 7,
+      "id": 1,
+      "body": "000000000000000903c0021c",
+      "hex": "4e56573101020000000000000000000700000000000000010000000c000000000000000903c0021c",
+      "min": 12,
+      "max": 12,
+      "host": true,
+      "viewer": false,
+      "feedback": false
+    },
+    {
+      "kind": 3,
+      "session": 7,
+      "id": 1,
+      "body": "010103c0021c3c0a010100046764002a000368e200",
+      "hex": "4e565731010300000000000000000007000000000000000100000015010103c0021c3c0a010100046764002a000368e200",
+      "min": 16,
+      "max": 12320,
+      "host": true,
+      "viewer": false,
+      "feedback": false
+    },
+    {
+      "kind": 4,
+      "session": 7,
+      "id": 1,
+      "body": "0000000000000001010000000265ab",
+      "hex": "4e56573101040000000000000000000700000000000000010000000f0000000000000001010000000265ab",
+      "min": 14,
+      "max": 4194313,
+      "host": true,
+      "viewer": false,
+      "feedback": false
+    },
+    {
+      "kind": 5,
+      "session": 7,
+      "id": 1,
+      "body": "01",
+      "hex": "4e56573101050000000000000000000700000000000000010000000101",
+      "min": 1,
+      "max": 1,
+      "host": false,
+      "viewer": true,
+      "feedback": false
+    },
+    {
+      "kind": 6,
+      "session": 7,
+      "id": 88,
+      "body": "0000000000000058",
+      "hex": "4e5657310106000000000000000000070000000000000058000000080000000000000058",
+      "min": 8,
+      "max": 8,
+      "host": false,
+      "viewer": true,
+      "feedback": true
+    },
+    {
+      "kind": 7,
+      "session": 7,
+      "id": 88,
+      "body": "0000000000000058000000000000005f0000000000000060",
+      "hex": "4e5657310107000000000000000000070000000000000058000000180000000000000058000000000000005f0000000000000060",
+      "min": 24,
+      "max": 24,
+      "host": true,
+      "viewer": false,
+      "feedback": true
+    },
+    {
+      "kind": 8,
+      "session": 7,
+      "id": 200,
+      "body": "",
+      "hex": "4e56573101080000000000000000000700000000000000c800000000",
+      "min": 0,
+      "max": 0,
+      "host": false,
+      "viewer": true,
+      "feedback": false
+    },
+    {
+      "kind": 9,
+      "session": 7,
+      "id": 8,
+      "body": "",
+      "hex": "4e565731010900000000000000000007000000000000000800000000",
+      "min": 0,
+      "max": 0,
+      "host": true,
+      "viewer": true,
+      "feedback": false
+    },
+    {
+      "kind": 10,
+      "session": 7,
+      "id": 2,
+      "body": "00000000000000120000000000000009",
+      "hex": "4e565731010a0000000000000000000700000000000000020000001000000000000000120000000000000009",
+      "min": 16,
+      "max": 16,
+      "host": true,
+      "viewer": false,
+      "feedback": true
+    },
+    {
+      "kind": 11,
+      "session": 7,
+      "id": 70,
+      "body": "000000000000005a",
+      "hex": "4e565731010b00000000000000000007000000000000004600000008000000000000005a",
+      "min": 8,
+      "max": 8,
+      "host": true,
+      "viewer": false,
+      "feedback": true
+    },
+    {
+      "kind": 12,
+      "session": 7,
+      "id": 70,
+      "body": "000000000000005a",
+      "hex": "4e565731010c00000000000000000007000000000000004600000008000000000000005a",
+      "min": 8,
+      "max": 8,
+      "host": false,
+      "viewer": true,
+      "feedback": true
+    },
+    {
+      "kind": 13,
+      "session": 7,
+      "id": 2,
+      "body": "000000000000001200000000000000090100e001",
+      "hex": "4e565731010d00000000000000000007000000000000000200000014000000000000001200000000000000090100e001",
+      "min": 17,
+      "max": 1043,
+      "host": false,
+      "viewer": true,
+      "feedback": true
+    },
+    {
+      "kind": 14,
+      "session": 7,
+      "id": 3,
+      "body": "0000000000000012000000000000000905ffffffffffffff9c0000000000001000",
+      "hex": "4e565731010e000000000000000000070000000000000003000000210000000000000012000000000000000905ffffffffffffff9c0000000000001000",
+      "min": 17,
+      "max": 1043,
+      "host": false,
+      "viewer": true,
+      "feedback": true
+    },
+    {
+      "kind": 15,
+      "session": 7,
+      "id": 19,
+      "body": "",
+      "hex": "4e565731010f00000000000000000007000000000000001300000000",
+      "min": 0,
+      "max": 0,
+      "host": false,
+      "viewer": true,
+      "feedback": true
+    },
+    {
+      "kind": 16,
+      "session": 7,
+      "id": 30,
+      "body": "0000000000000012",
+      "hex": "4e565731011000000000000000000007000000000000001e000000080000000000000012",
+      "min": 8,
+      "max": 8,
+      "host": true,
+      "viewer": false,
+      "feedback": true
+    },
+    {
+      "kind": 17,
+      "session": 7,
+      "id": 2,
+      "body": "000000000000000a050002d0",
+      "hex": "4e56573101110000000000000000000700000000000000020000000c000000000000000a050002d0",
+      "min": 12,
+      "max": 12,
+      "host": true,
+      "viewer": false,
+      "feedback": false
+    },
+    {
+      "kind": 18,
+      "session": 7,
+      "id": 88,
+      "body": "0000000000000058000000320000002e000000040000a6040202",
+      "hex": "4e56573101120000000000000000000700000000000000580000001a0000000000000058000000320000002e000000040000a6040202",
+      "min": 26,
+      "max": 26,
+      "host": false,
+      "viewer": true,
+      "feedback": true
+    },
+    {
+      "kind": 19,
+      "session": 7,
+      "id": 88,
+      "body": "0000000000000058000000000000005f0000000000000060000000440000003f00000005000000000201",
+      "hex": "4e56573101130000000000000000000700000000000000580000002a0000000000000058000000000000005f0000000000000060000000440000003f00000005000000000201",
+      "min": 42,
+      "max": 42,
+      "host": true,
+      "viewer": false,
+      "feedback": true
+    },
+    {
+      "kind": 20,
+      "session": 7,
+      "id": 1,
+      "body": "00000000000001900000000000000001010000000265ab",
+      "hex": "4e56573101140000000000000000000700000000000000010000001700000000000001900000000000000001010000000265ab",
+      "min": 22,
+      "max": 4194321,
+      "host": true,
+      "viewer": false,
+      "feedback": false
+    },
+    {
+      "kind": 21,
+      "session": 7,
+      "id": 1,
+      "body": "000000000000000903c0021c981f",
+      "hex": "4e56573101150000000000000000000700000000000000010000000e000000000000000903c0021c981f",
+      "min": 14,
+      "max": 14,
+      "host": true,
+      "viewer": false,
+      "feedback": false
+    },
+    {
+      "kind": 22,
+      "session": 7,
+      "id": 1,
+      "body": "",
+      "hex": "4e565731011600000000000000000007000000000000000100000000",
+      "min": 0,
+      "max": 0,
+      "host": false,
+      "viewer": true,
+      "feedback": false
+    },
+    {
+      "kind": 23,
+      "session": 7,
+      "id": 4,
+      "body": "00000000000001c8fcfffe",
+      "hex": "4e56573101170000000000000000000700000000000000040000000b00000000000001c8fcfffe",
+      "min": 9,
+      "max": 1283,
+      "host": true,
+      "viewer": false,
+      "feedback": false
+    },
+    {
+      "kind": 24,
+      "session": 7,
+      "id": 88,
+      "body": "010000000000000000000000000000000000000100000001000000020000134c00000000",
+      "hex": "4e565731011800000000000000000007000000000000005800000024010000000000000000000000000000000000000100000001000000020000134c00000000",
+      "min": 36,
+      "max": 36,
+      "host": true,
+      "viewer": true,
+      "feedback": true
+    },
+    {
+      "kind": 25,
+      "session": 7,
+      "id": 1,
+      "body": "0000000000000011",
+      "hex": "4e5657310119000000000000000000070000000000000001000000080000000000000011",
+      "min": 8,
+      "max": 8,
+      "host": true,
+      "viewer": true,
+      "feedback": false
+    },
+    {
+      "kind": 26,
+      "session": 7,
+      "id": 2,
+      "body": "0000000000000011000000000000005164656d6f20c2b720e5ad97",
+      "hex": "4e565731011a0000000000000000000700000000000000020000001b0000000000000011000000000000005164656d6f20c2b720e5ad97",
+      "min": 17,
+      "max": 262160,
+      "host": true,
+      "viewer": true,
+      "feedback": false
+    },
+    {
+      "kind": 27,
+      "session": 7,
+      "id": 88,
+      "body": "010100000000b3b0000079180000a028000002d000000002",
+      "hex": "4e565731011b00000000000000000007000000000000005800000018010100000000b3b0000079180000a028000002d000000002",
+      "min": 24,
+      "max": 24,
+      "host": true,
+      "viewer": true,
+      "feedback": true
+    },
+    {
+      "kind": 28,
+      "session": 7,
+      "id": 1,
+      "body": "",
+      "hex": "4e565731011c00000000000000000007000000000000000100000000",
+      "min": 0,
+      "max": 0,
+      "host": true,
+      "viewer": true,
+      "feedback": false
+    },
+    {
+      "kind": 29,
+      "session": 7,
+      "id": 1,
+      "body": "000000000000000c",
+      "hex": "4e565731011d00000000000000000007000000000000000100000008000000000000000c",
+      "min": 8,
+      "max": 8,
+      "host": true,
+      "viewer": true,
+      "feedback": false
+    },
+    {
+      "kind": 30,
+      "session": 7,
+      "id": 1,
+      "body": "",
+      "hex": "4e565731011e00000000000000000007000000000000000100000000",
+      "min": 0,
+      "max": 0,
+      "host": true,
+      "viewer": false,
+      "feedback": true
+    },
+    {
+      "kind": 31,
+      "session": 7,
+      "id": 88,
+      "body": "0103010000bb800000000000000000000000000000000000000000000000280000000000004b0000000000000038400000000000002ee0",
+      "hex": "4e565731011f000000000000000000070000000000000058000000370103010000bb800000000000000000000000000000000000000000000000280000000000004b0000000000000038400000000000002ee0",
+      "min": 55,
+      "max": 55,
+      "host": true,
+      "viewer": true,
+      "feedback": true
+    }
+  ],
+  "pair": {
+    "now": 1700000000,
+    "host": "24981c99a8a03528d51b115ed3547275",
+    "viewer": "8ee9d2ef32959ffd4c852d418d96787e",
+    "expires": 1700000060,
+    "proof": "ed0be598f7594a9432ce7dd24b070b04297dc56e695d7ba0eccad0443ea24b5d",
+    "valid": "nearview://pair/AQAAAABlU_E8wWokmByZqKA1KNUbEV7TVHJ1AQIDBAUGBwgJCgsMDQ4PEBESExQVFhcYBQgxMC4xLjIuMwoxMDAuNzAuMC43B2ZkMDE6OjUMU3R1ZGlvLmxvY2FsC3Rlc3QudHMubmV0",
+    "invalid": [
+      "nearview://pair/AQAAAABlU_E8wWokmByZqKA1KNUbEV7TVHJ1AQIDBAUGBwgJCgsMDQ4PEBESExQVFhcYBQgxMC4xLjIuMwoxMDAuNzAuMC43B2ZkMDE6OjUMU3R1ZGlvLmxvY2FsC3Rlc3QudHMubmV0=",
+      "nearview://pair/AQAAAABlU_E8wWokmByZqKA1KNUbEV7TVHJ1AQIDBAUGBwgJCgsMDQ4PEBESExQVFhcYBQgxMC4xLjIuMwoxMDAuNzAuMC43B2ZkMDE6OjUMU3R1ZGlvLmxvY2FsC3Rlc3QudHMubmV0?",
+      "nearview://pair/AQAAAABlU_E8wWokmByZqKA1KNUbEV7TVHJ1AQIDBAUGBwgJCgsMDQ4PEBESExQVFhcYBQgxMC4xLjIuMwoxMDAuNzAuMC43B2ZkMDE6OjUMU3R1ZGlvLmxvY2FsC3Rlc3QudHMubm",
+      "nearview://pair/AQAAAABlU_E8wWokmByZqKA1KNUbEV7TVHJ1AQIDBAUGBwgJCgsMDQ4PEBESExQVFhcYAA",
+      "nearview://pair/AQAAAABlU_E8wWokmByZqKA1KNUbEV7TVHJ1AQIDBAUGBwgJCgsMDQ4PEBESExQVFhcYAQkxMjcuMC4wLjE",
+      "nearview://pair/AQAAAABlU_E8wWokmByZqKA1KNUbEV7TVHJ1AQIDBAUGBwgJCgsMDQ4PEBESExQVFhcYAQkxOTIuMC4yLjE",
+      "nearview://pair/AQAAAABlU_E8wWokmByZqKA1KNUbEV7TVHJ1AQIDBAUGBwgJCgsMDQ4PEBESExQVFhcYAQdmZTgwOjoy",
+      "nearview://pair/AQAAAABlU_E8wWokmByZqKA1KNUbEV7TVHJ1AQIDBAUGBwgJCgsMDQ4PEBESExQVFhcYAgp0ZXN0LmxvY2FsClRFU1QubG9jYWw",
+      "nearview://pair/AQAAAABlU_E8wWokmByZqKA1KNUbEV7TVHJ1AQIDBAUGBwgJCgsMDQ4PEBESExQVFhcYAgdmZDAwOjo1CWZkMDA6MDo6NQ",
+      "nearview://pair/AQAAAABlU_E8wWokmByZqKA1KNUbEV7TVHJ1AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAQp0ZXN0LmxvY2Fs",
+      "nearview://pair/AQAAAABlU_EAwWokmByZqKA1KNUbEV7TVHJ1AQIDBAUGBwgJCgsMDQ4PEBESExQVFhcYAQp0ZXN0LmxvY2Fs",
+      "nearview://pair/AQAAAABlU_F5wWokmByZqKA1KNUbEV7TVHJ1AQIDBAUGBwgJCgsMDQ4PEBESExQVFhcYAQp0ZXN0LmxvY2Fs",
+      "nearview://pair/AQAAAABlU_E8AAAkmByZqKA1KNUbEV7TVHJ1AQIDBAUGBwgJCgsMDQ4PEBESExQVFhcYAQp0ZXN0LmxvY2Fs"
+    ],
+    "addresses": {
+      "10.2.3.4": true,
+      "192.168.0.4": true,
+      "172.31.0.9": true,
+      "fd00::5": true,
+      "fc00::3": true,
+      "Host.Local": true,
+      "screen.home.arpa": true,
+      "mac.internal": true,
+      "mac.lan": true,
+      "office.private": true,
+      "10.0.00.1": false,
+      "0.0.0.0": false,
+      "172.32.3.5": false,
+      "fd00::4%en0": false,
+      "[fd00::4]": false,
+      "::ffff:10.1.2.3": false,
+      "::": false,
+      "test.example": false,
+      "host..local": false,
+      "-test.local": false,
+      "test.local.": false,
+      "a_b.lan": false,
+      "file:///": false
+    }
+  },
+  "ledger": [
+    {
+      "press": [
+        224,
+        225,
+        -1,
+        4,
+        -2
+      ],
+      "release": [
+        -2,
+        4,
+        -1,
+        225,
+        224
+      ]
+    },
+    {
+      "press": [
+        227,
+        82,
+        -2
+      ],
+      "release": [
+        -2,
+        82,
+        227
+      ]
+    },
+    {
+      "press": [
+        -1,
+        226,
+        40
+      ],
+      "release": [
+        40,
+        226,
+        -1
+      ]
+    }
+  ],
+  "budgets": [
+    {
+      "kbps": 1200,
+      "window": 18000,
+      "picture": 18000,
+      "refine": 2400,
+      "quantum": 1200,
+      "duration": 8000000
+    },
+    {
+      "kbps": 1525,
+      "window": 22800,
+      "picture": 22800,
+      "refine": 3600,
+      "quantum": 1200,
+      "duration": 6295081
+    },
+    {
+      "kbps": 3450,
+      "window": 51600,
+      "picture": 51600,
+      "refine": 8400,
+      "quantum": 2400,
+      "duration": 2782608
+    },
+    {
+      "kbps": 4800,
+      "window": 72000,
+      "picture": 72000,
+      "refine": 12000,
+      "quantum": 3600,
+      "duration": 2000000
+    },
+    {
+      "kbps": 10000,
+      "window": 150000,
+      "picture": 96000,
+      "refine": 16800,
+      "quantum": 7200,
+      "duration": 960000
+    },
+    {
+      "kbps": 14000,
+      "window": 210000,
+      "picture": 96000,
+      "refine": 16800,
+      "quantum": 8400,
+      "duration": 685714
+    }
+  ],
+  "abr": [
+    {
+      "t": 0,
+      "ms": 40,
+      "minimum": 40000,
+      "srtt": 40000,
+      "queue": 0,
+      "jitter": 0,
+      "kbps": 4800
+    },
+    {
+      "t": 400,
+      "ms": 40,
+      "minimum": 40000,
+      "srtt": 40000,
+      "queue": 0,
+      "jitter": 0,
+      "kbps": 5200
+    },
+    {
+      "t": 500,
+      "ms": 140,
+      "minimum": 40000,
+      "srtt": 60000,
+      "queue": 20000,
+      "jitter": 12500,
+      "kbps": 3725
+    },
+    {
+      "t": 510,
+      "ms": 240,
+      "minimum": 40000,
+      "srtt": 96000,
+      "queue": 56000,
+      "jitter": 23438,
+      "kbps": 3725
+    },
+    {
+      "t": 720,
+      "ms": 160,
+      "minimum": 40000,
+      "srtt": 108800,
+      "queue": 68800,
+      "jitter": 30508,
+      "kbps": 2025
+    },
+    {
+      "t": 850,
+      "ms": 120,
+      "minimum": 40000,
+      "srtt": 111040,
+      "queue": 71040,
+      "jitter": 31694,
+      "kbps": 1200
+    },
+    {
+      "t": 22000,
+      "ms": 40,
+      "minimum": 40000,
+      "srtt": 40000,
+      "queue": 0,
+      "jitter": 0,
+      "kbps": 1200
+    },
+    {
+      "t": 22400,
+      "ms": 40,
+      "minimum": 40000,
+      "srtt": 40000,
+      "queue": 0,
+      "jitter": 0,
+      "kbps": 1325
+    }
+  ],
+  "reject": {
+    "magic": "4e0057310101000000000000000000070000000000000001000000027fff",
+    "version": "4e5657310201000000000000000000070000000000000001000000027fff",
+    "unknownKind": "4e5657310120000000000000000000070000000000000001000000027fff",
+    "reserved": "4e5657310101000100000000000000070000000000000001000000027fff",
+    "noSession": "4e5657310101000000000000000000000000000000000001000000027fff",
+    "zeroId": "4e5657310101000000000000000000070000000000000000000000027fff",
+    "badHelloId": "4e5657310101000000000000000000070000000000000002000000027fff",
+    "emptyHello": "4e5657310101000000000000000000070000000000000001000000007fff",
+    "oversizeVideo": "4e56573101040000000000000000000700000000000000010100000f0000000000000001010000000265ab",
+    "probeID": "4e5657310106000000000000000000070000000000000058000000080000000000000057",
+    "echoID": "4e5657310107000000000000000000070000000000000058000000180000000000000057000000000000005f0000000000000060",
+    "badShareID": "4e565731011d00000000000000000007000000000000000200000008000000000000000c",
+    "shortHeader": "4e5657310101000000000000000000070000000000000001000000",
+    "shortBody": "4e5657310101000000000000000000070000000000000001000000027f",
+    "trailingPartial": "4e5657310101000000000000000000070000000000000001000000027fff4e"
+  },
+  "continuity": [
+    {
+      "sequence": 1,
+      "sync": false,
+      "now": 1,
+      "decision": "refresh"
+    },
+    {
+      "sequence": 2,
+      "sync": false,
+      "now": 2,
+      "decision": "skip"
+    },
+    {
+      "sequence": 3,
+      "sync": true,
+      "now": 3,
+      "decision": "decode"
+    },
+    {
+      "sequence": 4,
+      "sync": false,
+      "now": 4,
+      "decision": "decode"
+    },
+    {
+      "sequence": 6,
+      "sync": false,
+      "now": 5,
+      "decision": "skip"
+    },
+    {
+      "sequence": 7,
+      "sync": false,
+      "now": 250000000,
+      "decision": "skip"
+    },
+    {
+      "sequence": 8,
+      "sync": false,
+      "now": 250000001,
+      "decision": "refresh"
+    },
+    {
+      "sequence": 9,
+      "sync": true,
+      "now": 250000002,
+      "decision": "decode"
+    },
+    {
+      "sequence": 9,
+      "sync": true,
+      "now": 250000003,
+      "decision": "skip"
+    },
+    {
+      "sequence": 12,
+      "sync": true,
+      "now": 250000004,
+      "decision": "decode"
+    },
+    {
+      "sequence": 13,
+      "sync": false,
+      "now": 251000000,
+      "decision": "decode"
+    }
+  ],
+  "transition": [
+    {"t":0,"ms":5,"age":0,"loss":0,"heat":0,"active":true,"wan":false,"rate":15000,"limit":3,"refine":true,"backlogUS":87000},
+    {"t":250,"ms":6,"age":0,"loss":0,"heat":2,"active":true,"wan":false,"rate":10000,"limit":3,"refine":true,"backlogUS":87000},
+    {"t":500,"ms":7,"age":85,"loss":0,"heat":0,"active":true,"wan":false,"rate":4000,"limit":3,"refine":true,"backlogUS":87000},
+    {"t":750,"ms":5,"age":0,"loss":0,"heat":0,"active":true,"wan":false,"rate":4000,"limit":3,"refine":true,"backlogUS":87000},
+    {"t":5750,"ms":5,"age":0,"loss":0,"heat":0,"active":true,"wan":false,"rate":6000,"limit":3,"refine":true,"backlogUS":87000},
+    {"t":6000,"ms":108,"age":0,"loss":0,"heat":0,"active":true,"wan":false,"rate":2000,"limit":3,"refine":true,"backlogUS":87000},
+    {"t":6119,"ms":100,"age":0,"loss":0,"heat":0,"active":true,"wan":false,"rate":2000,"limit":3,"refine":true,"backlogUS":87000},
+    {"t":6120,"ms":96,"age":0,"loss":0,"heat":0,"active":true,"wan":true,"rate":2625,"limit":1,"refine":false,"backlogUS":90000},
+    {"t":6250,"ms":212,"age":0,"loss":0,"heat":0,"active":true,"wan":true,"rate":1425,"limit":1,"refine":false,"backlogUS":78600},
+    {"t":6600,"ms":55,"age":0,"loss":0,"heat":0,"active":false,"wan":true,"rate":1425,"limit":1,"refine":false,"backlogUS":78600},
+    {"t":6950,"ms":43,"age":0,"loss":0.09,"heat":0,"active":true,"wan":true,"rate":1200,"limit":1,"refine":false,"backlogUS":78600},
+    {"t":7350,"ms":37,"age":0,"loss":0,"heat":3,"active":true,"wan":true,"rate":1200,"limit":1,"refine":false,"backlogUS":78600},
+    {"t":28000,"ms":41,"age":0,"loss":0,"heat":0,"active":true,"wan":true,"rate":1200,"limit":4,"refine":true,"backlogUS":42657},
+    {"t":28399,"ms":41,"age":0,"loss":0,"heat":0,"active":true,"wan":true,"rate":1200,"limit":4,"refine":true,"backlogUS":42714},
+    {"t":28400,"ms":41,"age":0,"loss":0,"heat":0,"active":true,"wan":true,"rate":1325,"limit":4,"refine":true,"backlogUS":42770},
+    {"t":28800,"ms":41,"age":0,"loss":0,"heat":0,"active":true,"wan":true,"rate":1450,"limit":4,"refine":true,"backlogUS":42826},
+    {"t":29200,"ms":41,"age":0,"loss":0,"heat":0,"active":true,"wan":true,"rate":1575,"limit":4,"refine":true,"backlogUS":42882},
+    {"t":50000,"ms":6,"age":0,"loss":0,"heat":0,"active":true,"wan":true,"rate":1700,"limit":2,"refine":true,"backlogUS":77938},
+    {"t":51999,"ms":4,"age":0,"loss":0,"heat":0,"active":true,"wan":true,"rate":1825,"limit":2,"refine":true,"backlogUS":79993},
+    {"t":52000,"ms":5,"age":0,"loss":0,"heat":0,"active":true,"wan":false,"rate":15000,"limit":3,"refine":true,"backlogUS":87000},
+    {"t":52500,"ms":4,"age":0,"loss":0.12,"heat":0,"active":true,"wan":false,"rate":6000,"limit":3,"refine":true,"backlogUS":87000}
+  ]
+}

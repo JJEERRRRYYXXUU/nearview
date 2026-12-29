@@ -11,8 +11,14 @@ import zipfile
 
 ROOT = Path(__file__).resolve().parents[1]
 OUT = ROOT / ".build/handoff"
-NAME = "Nearview-v0.2-source.zip"
-FOLDERS = {"Apps", "Sources", "Tests", "Scripts", "Nearview.xcodeproj", "Benchmarks"}
+NAME = "Nearview-v0.3-dev-source.zip"
+WRAPPER = "Apps/AndroidViewer/gradle/wrapper/gradle-wrapper.jar"
+WRAPPER_SHA256 = "498495120a03b9a6ab5d155f5de3c8f0d986a449153702fb80fc80e134484f17"
+ANDROID_FILES = {
+    WRAPPER, "Apps/AndroidViewer/gradlew", "Apps/AndroidViewer/gradlew.bat",
+    "Apps/AndroidViewer/gradle/wrapper/gradle-wrapper.properties", "Apps/AndroidViewer/gradle.properties",
+}
+FOLDERS = {"Apps", "Core", "Sources", "Tests", "Scripts", "Nearview.xcodeproj", "Benchmarks"}
 ROOT_FILES = {".gitattributes", ".gitignore", ".swift-format", "altstore-source.json", "LICENSE", "Package.swift"}
 TYPES = {".swift", ".py", ".sh", ".pbxproj", ".xcscheme", ".plist", ".json", ".csv", ".md"}
 
@@ -45,17 +51,26 @@ def source_index():
             and not p.name.startswith("nearview-session-"),
             "Local artifact in index",
         )
+        check(not {"target", ".gradle", ".kotlin", "build", ".cxx"}.intersection(p.parts), "Build artifact")
         if len(p.parts) == 1:
             check(path in ROOT_FILES or p.suffix == ".md", "Unexpected root file")
         else:
             check(
                 path in {".github/workflows/ci.yml", ".github/workflows/release.yml"}
+                or path in ANDROID_FILES
+                or (p.parts[:2] == ("Core", "nearview-core") and p.suffix in {".rs", ".toml", ".lock"})
+                or (p.parts[:2] == ("Apps", "AndroidViewer") and p.suffix in {".kt", ".kts", ".xml"})
                 or (p.parts[0] in FOLDERS and (p.suffix in TYPES or path == "Apps/PhoneViewer/Signing.xcconfig")),
                 "Unexpected project file",
             )
         check(int(git("cat-file", "-s", oid)) <= 5_000_000, "Large staged file")
         body = git("cat-file", "blob", oid)
         check((ROOT / p).read_bytes() == body, "Index and local bytes differ")
+        if path == WRAPPER:
+            # Only Gradle's published, checksum-verified wrapper may be binary.
+            check(hashlib.sha256(body).hexdigest() == WRAPPER_SHA256, "Gradle wrapper changed")
+            entries[path] = (mode, body)
+            continue
         text = body.decode("utf-8")
         check(
             "\0" not in text and "/Users" + "/" not in text and "BEGIN PRIVATE" + " KEY" not in text,
@@ -63,7 +78,8 @@ def source_index():
         )
         entries[path] = (mode, body)
     check(
-        ROOT_FILES <= entries.keys() and FOLDERS <= {Path(k).parts[0] for k in entries}, "Incomplete project"
+        (ROOT_FILES | ANDROID_FILES | {"Core/nearview-core/Cargo.lock"}) <= entries.keys()
+        and FOLDERS <= {Path(k).parts[0] for k in entries}, "Incomplete project"
     )
     return entries
 

@@ -35,6 +35,15 @@ class PrivacyTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 validate_path(path, "test")
 
+    def test_compressed_wrapper_and_android_members_scanned(self):
+        with tempfile.TemporaryDirectory() as directory:
+            for extension in ("jar", "apk", "aab"):
+                path = Path(directory) / ("fixture." + extension)
+                with zipfile.ZipFile(path, "w", compression=zipfile.ZIP_DEFLATED) as package:
+                    package.writestr("classes.dex", b"/Use" + b"rs/private")
+                with self.assertRaisesRegex(ValueError, "home directory"):
+                    artifact(path)
+
     def test_compressed_executable_scanned(self):
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory) / "test.ipa"
