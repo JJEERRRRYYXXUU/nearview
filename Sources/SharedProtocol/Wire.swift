@@ -61,9 +61,30 @@ public enum Kind: UInt8, CaseIterable {
     case metricsProbe = 18
     case metricsEcho = 19
     case timedPicture = 20
+    case accepted = 21
+    case audioJoin = 22
+    case opus = 23
+    case featureStats = 24
+    case textConsent = 25
+    case textPayload = 26
+    case pathStats = 27
+    case feedbackJoin = 28
+    case sharing = 29
+    case endSharing = 30
+    case audioStats = 31
     public var range: ClosedRange<Int> {
         switch self {
         case .hello: return 2...2
+        case .accepted: return 14...14
+        case .pathStats: return 24...24
+        case .feedbackJoin, .endSharing: return 0...0
+        case .sharing: return 8...8
+        case .audioStats: return AudioStatistics.size...AudioStatistics.size
+        case .featureStats: return 36...36
+        case .textConsent: return 8...8
+        case .textPayload: return 17...(16 + TextPolicy.maximum)
+        case .audioJoin: return 0...0
+        case .opus: return 9...(8 + OpusPacket.maximumBytes)
         case .view, .geometry: return 12...12
         case .config: return 16...12320
         case .picture: return 14...(AccessUnit.maxSize + 9)
@@ -78,13 +99,29 @@ public enum Kind: UInt8, CaseIterable {
         case .refresh, .close, .release: return 0...0
         }
     }
-    public var fromClient: Bool {
+    public var usesFeedback: Bool {
         switch self {
-        case .hello, .ack, .probe, .metricsProbe, .refresh, .close, .heartbeat, .input, .motion, .release: return true
+        case .grant, .challenge, .heartbeat, .input, .motion, .release, .revoke,
+            .probe, .echo, .metricsProbe, .metricsEcho, .pathStats, .featureStats, .audioStats, .endSharing:
+            return true
         default: return false
         }
     }
-    public var fromHost: Bool { self == .close || !fromClient }
+    public var fromClient: Bool {
+        switch self {
+        case .sharing, .audioStats, .pathStats, .feedbackJoin, .textConsent, .textPayload, .hello, .audioJoin,
+            .featureStats, .ack, .probe,
+            .metricsProbe, .refresh,
+            .close, .heartbeat, .input, .motion, .release:
+            return true
+        default: return false
+        }
+    }
+    public var fromHost: Bool {
+        self == .sharing || self == .audioStats || self == .pathStats || self == .feedbackJoin || self == .close
+            || self == .featureStats || self == .textConsent
+            || self == .textPayload || !fromClient
+    }
 }
 public struct Packet: Equatable {
     public static let header = 28, magic: UInt32 = 0x4e56_5731
@@ -92,7 +129,7 @@ public struct Packet: Equatable {
     public init(_ kind: Kind, session: UInt64, id: UInt64, body: Data = Data()) throws {
         guard session > 0, id > 0, kind.range.contains(body.count) else { throw Fault.bounds }
         switch kind {
-        case .hello, .view:
+        case .hello, .view, .accepted, .audioJoin, .feedbackJoin, .sharing, .endSharing:
             guard id == 1 else { throw Fault.malformed }
         case .probe, .echo, .metricsProbe, .metricsEcho:
             var clock = Reader(body)
@@ -132,8 +169,13 @@ public struct Packet: Equatable {
 public struct Framer {
     private var pending = Data()
     private var head: (Kind, UInt64, UInt64, Int)?
+    private let audioOnly: Bool?
+    private let feedbackOnly: Bool
     public var retained: Int { pending.count }
-    public init() {}
+    public init(audioOnly: Bool? = nil, feedbackOnly: Bool = false) {
+        self.audioOnly = audioOnly
+        self.feedbackOnly = feedbackOnly
+    }
     public mutating func push(_ segment: Data) throws -> [Packet] {
         guard segment.count <= 65536 else { throw Fault.bounds }
         pending.append(segment)
@@ -142,6 +184,13 @@ public struct Framer {
             if head == nil {
                 guard pending.count >= Packet.header else { break }
                 head = try Packet.parseHeader(pending.prefix(Packet.header))
+                if let audioOnly, let kind = head?.0, (kind == .audioJoin || kind == .opus) != audioOnly {
+                    throw Fault.unauthorized
+                }
+                if let kind = head?.0 {
+                    if feedbackOnly && !kind.usesFeedback && kind != .feedbackJoin { throw Fault.unauthorized }
+                    if audioOnly != nil && !feedbackOnly && kind == .feedbackJoin { throw Fault.unauthorized }
+                }
                 pending.removeFirst(Packet.header)
             }
             guard let (kind, s, id, length) = head, pending.count >= length else { break }
@@ -154,13 +203,34 @@ public struct Framer {
     }
     public func finish() throws { guard head == nil, pending.isEmpty else { throw Fault.malformed } }
 }
-public struct Capabilities: OptionSet {
+public struct Capabilities: OptionSet, Sendable {
     public let rawValue: UInt16
     public init(rawValue: UInt16) { self.rawValue = rawValue }
     public static let h264 = Self(rawValue: 1), hevc = Self(rawValue: 2), fullRange = Self(rawValue: 4),
         bt709 = Self(rawValue: 8)
     public static let interaction = Self(rawValue: 16)
     public static let metrics = Self(rawValue: 32)
+    public static let overlayDirectConnect = Self(rawValue: 1 << 6)
+    public static let audioOpusV1 = Self(rawValue: 1 << 7)
+    public static let clipboardTextV1 = Self(rawValue: 1 << 8)
+    public static let staticTextRefineV1 = Self(rawValue: 1 << 9)
+    public static let idlePowerSaveV1 = Self(rawValue: 1 << 10)
+    public static let pathStatsV1 = Self(rawValue: 1 << 11)
+    public static let feedbackStreamV1 = Self(rawValue: 1 << 12)
+    /// Present in a viewer offer only for a private overlay destination.
+    public static let viaOverlay = Self(rawValue: 1 << 13)
+    /// Optional sharing lifetime and audio counters. Never confers input or clipboard consent.
+    public static let sessionStateV1 = Self(rawValue: 1 << 14)
+    public var exchangesAudioStatus: Bool { contains([.sessionStateV1, .audioOpusV1]) }
+    public static let legacy: Self = [.phone, .metrics]
+    public static let extensionsV2: Self = [
+        .overlayDirectConnect, .audioOpusV1, .clipboardTextV1, .staticTextRefineV1, .idlePowerSaveV1,
+        .pathStatsV1, .feedbackStreamV1, .sessionStateV1,
+    ]
+    public var exchangesStatistics: Bool {
+        !isDisjoint(with: [.audioOpusV1, .staticTextRefineV1, .idlePowerSaveV1])
+    }
+    public static let known: Self = [.legacy, .extensionsV2, .viaOverlay]
     public static let viewer: Self = [.h264, .hevc, .fullRange, .bt709]
     public static let phone: Self = [.viewer, .interaction]
     public var wire: Data {
@@ -170,9 +240,9 @@ public struct Capabilities: OptionSet {
     }
     public init(wire: Data) throws {
         var r = Reader(wire)
-        rawValue = try r.read(UInt16.self)
+        rawValue = try r.read(UInt16.self) & Self.known.rawValue
         try r.end()
-        guard self.isSubset(of: [.phone, .metrics]), contains(.bt709), contains(.h264) else { throw Fault.unsupported }
+        guard contains(.bt709), contains(.h264) else { throw Fault.unsupported }
     }
     public func supports(_ spec: VideoSpec) -> Bool {
         contains(spec.preset.hevc ? .hevc : .h264) && contains(.bt709) && (!spec.fullRange || contains(.fullRange))

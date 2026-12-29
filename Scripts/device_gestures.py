@@ -6,6 +6,7 @@ import os
 import plistlib
 import runpy
 import secrets
+import shutil
 import subprocess
 import tempfile
 import uuid
@@ -17,9 +18,13 @@ from device import BUILD, REPORTS, Device, check, signing, stage
 TARGET = "NearviewGestures"
 
 
-def make_project(folder, team, bundle, request):
+def make_project(folder, team, bundle, request, simulator=False):
     """Generate both test targets in a disposable tree. Never edit the real scheme."""
     stage(folder, generate=False)
+    if simulator:
+        shutil.copyfile(
+            folder / "Tests/Fixtures/Simulator/Interaction.swift", folder / "Apps/PhoneViewer/Application.swift"
+        )
     previous = Path.cwd()
     try:
         base = runpy.run_path(str(folder / "Scripts/project.py"))
@@ -39,7 +44,7 @@ def make_project(folder, team, bundle, request):
         "touch",
         "PBXFileReference",
         lastKnownFileType="sourcecode.swift",
-        path="Tests/Fixtures/Device/Gestures.swift",
+        path=f"Tests/Fixtures/{'Simulator' if simulator else 'Device'}/Gestures.swift",
         sourceTree="SOURCE_ROOT",
     )
     objects[base["root"]]["children"].append(source)
@@ -71,7 +76,7 @@ def make_project(folder, team, bundle, request):
         IPHONEOS_DEPLOYMENT_TARGET="17.4",
         TARGETED_DEVICE_FAMILY="1",
         TEST_TARGET_NAME="NearviewPhone",
-        SUPPORTED_PLATFORMS="iphoneos",
+        SUPPORTED_PLATFORMS="iphonesimulator" if simulator else "iphoneos",
         LD_RUNPATH_SEARCH_PATHS=["$(inherited)", "@executable_path/Frameworks", "@loader_path/Frameworks"],
     )
     dep = add("touch-target", "PBXTargetDependency", target=app)
@@ -106,7 +111,7 @@ def make_project(folder, team, bundle, request):
         buildConfiguration="Release",
         shouldUseLaunchSchemeArgsEnv="NO",
         systemAttachmentLifetime="deleteOnSuccess",
-        userAttachmentLifetime="deleteOnSuccess",
+        userAttachmentLifetime="keepAlways" if simulator else "deleteOnSuccess",
     )
     chosen = XML.SubElement(
         XML.SubElement(action, "Testables"), "TestableReference", skipped="NO", parallelizable="NO"

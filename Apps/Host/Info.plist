@@ -7,6 +7,6 @@
 		<string>_nearview._udp</string>
 	</array>
 	<key>NSLocalNetworkUsageDescription</key>
-	<string>Share a selected window or display with one paired viewer on your local network. Discovery is optional.</string>
+	<string>Share a selected window or display with one paired viewer on your LAN or private VPN. Discovery is optional.</string>
 </dict>
 </plist>

@@ -29,7 +29,13 @@ def check(value, why):
 
 
 def signing():
-    private = ROOT / "Apps/PhoneViewer/Signing.local.xcconfig"
+    override = os.environ.get("XCODE_XCCONFIG_FILE")
+    if override:
+        private = Path(override)
+    else:
+        choices = list((ROOT / "Apps/PhoneViewer").glob("*.local.xcconfig"))
+        check(len(choices) == 1, "Choose the device configuration with XCODE_XCCONFIG_FILE")
+        private = choices[0]
     settings = private.read_text()
 
     def setting(key):

@@ -3,6 +3,7 @@
 
 import argparse
 import json
+import math
 from pathlib import Path
 import os
 import plistlib
@@ -19,6 +20,7 @@ OUT = ROOT / ".build" / "ios-pass"
 APP = "com.example.nearview.ios"
 PROBE = "local.nearview.simulatorchecks"
 STEPS = ("portrait", "panned", "zoomed", "left", "right", "restored")
+EXTRA_STEPS = ("overlay", "dev-portrait", "macros", "dev-landscape")
 
 
 def check(condition, detail):
@@ -103,6 +105,8 @@ def validate_bundle(info, bundle):
     check(
         info["NSBonjourServices"] == ["_nearview._udp"]
         and info["NSLocalNetworkUsageDescription"].strip()
+        and info.get("NSCameraUsageDescription", "").strip()
+        and "NSMicrophoneUsageDescription" not in info
         and not info.get("UIBackgroundModes")
         and not info["UIApplicationSceneManifest"]["UIApplicationSupportsMultipleScenes"]
         and info["CADisableMinimumFrameDurationOnPhone"] is True,
@@ -177,7 +181,7 @@ def exchange(directory, host):
     token.unlink()
     check(re.fullmatch(b"[0-9A-F]{32}", pin), "Bad viewer certificate label")
     host.stdin.write(pin + b"\n")
-    host.stdin.close()
+    host.stdin.flush()
     with selectors.DefaultSelector() as sel:
         sel.register(host.stdout, selectors.EVENT_READ)
         check(sel.select(timeout=14), "Synthetic host failed to start")
@@ -203,17 +207,25 @@ def stream(device, app, folder, hevc=False):
         "background",
         "passed",
         *STEPS,
-        *["ack-" + k for k in STEPS],
+        *EXTRA_STEPS,
+        *["ack-" + k for k in STEPS + EXTRA_STEPS],
     ]:
         (directory / ("nv-" + name)).unlink(missing_ok=True)
     pid = launch(device, PROBE, restart=True)
-    args = [ROOT / ".build/native/nearview-lab", "phone-source"]
+    args = [ROOT / ".build/native/nearview-lab", "phone-source", "--companion"]
     if hevc:
         args += ["--hevc"]
     evidence = {}
     with subprocess.Popen(args, cwd=folder, stdin=subprocess.PIPE, stdout=subprocess.PIPE) as host:
         try:
             exchange(directory, host)
+            def inspect(name):
+                sample = json.loads(wait_for(directory, name).read_text())
+                screenshot(device, folder, name)
+                evidence[name] = sample
+                (directory / ("nv-ack-" + name)).touch()
+
+            inspect("overlay")
             for name in STEPS:
                 state = wait_for(directory, name)
                 sample = json.loads(state.read_text())
@@ -228,6 +240,10 @@ def stream(device, app, folder, hevc=False):
                 ack = directory / "nv-answer"
                 ack.write_text(str(marker))
                 ack.replace(directory / ("nv-ack-" + name))
+            host.stdin.write(b"exercise-mock\n")
+            host.stdin.close()
+            for name in EXTRA_STEPS[1:]:
+                inspect(name)
             wait_for(directory, "ready")
             launch(device, "com.apple.Preferences")
             background = json.loads(wait_for(directory, "background").read_text())
@@ -240,9 +256,12 @@ def stream(device, app, folder, hevc=False):
             screenshot(device, folder, "resume")
             check(launch(device, PROBE) == pid, "Probe crashed after resume")
             evidence["background"] = background
-            match = re.fullmatch(r"Encoded (\d+) frames without granting input", host_result)
+            match = re.fullmatch(
+                r"Encoded (\d+) frames with 1 refinement, (\d+) Opus packets and 0 held keys", host_result
+            )
             check(match is not None, "Missing source readback")
             evidence["encoded"] = int(match[1])
+            evidence["opus"] = int(match[2])
             evidence["codec"] = "HEVC" if hevc else "H.264"
             validate_stream(evidence)
             (folder / "results.json").write_text(json.dumps(evidence, indent=2, sort_keys=True) + "\n")
@@ -257,7 +276,57 @@ def stream(device, app, folder, hevc=False):
             subprocess.run(["xcrun", "simctl", "terminate", device, PROBE], check=False, timeout=20)
 
 
+def safe_stream_values(value):
+    """Saved streams contain only bounded numeric measurements and fixed status labels."""
+    if isinstance(value, dict):
+        return all(safe_stream_values(item) for item in value.values())
+    if isinstance(value, list):
+        return all(safe_stream_values(item) for item in value)
+    if type(value) is bool:
+        return True
+    if type(value) in (float, int):
+        return -(2**63) < value < 2**64 and math.isfinite(value)
+    return value in ("H.264", "HEVC", "yes", "no", "unknown", "dark", "light")
+
+
+def validate_companion(data):
+    check(safe_stream_values(data), "Unexpected content in simulator evidence")
+    check(set(data) == set(STEPS + EXTRA_STEPS) | {"background", "codec", "encoded", "opus", "resume"},
+          "Unexpected companion fields")
+    check(data["overlay"] == {"candidates": 3, "qr": True, "invalidRejected": True}, "Pairing review")
+    portrait = data["dev-portrait"]
+    check(set(portrait) == {
+        "portrait", "ctrlHeld", "muted", "decodedOpus", "markers", "activeKbps", "idleKbps",
+        "refinements", "repeatedVideo",
+    }, "Unexpected portrait fields")
+    end = data["resume"]
+    check(
+        all(type(v) is int and v >= 0 for v in
+            (data["opus"], end["decodedOpus"], end["toneMarkers"], end["audioDrops"]))
+        and data["opus"] >= end["decodedOpus"] >= end["toneMarkers"] >= portrait["markers"]
+        and end["decodedOpus"] >= portrait["decodedOpus"],
+        "Invalid final Opus counts",
+    )
+    check(
+        all(portrait[k] is True for k in ("portrait", "ctrlHeld", "muted"))
+        and 100 <= portrait["decodedOpus"] <= data["opus"] and portrait["markers"] >= 100,
+        "Portrait dev keys and muted Opus",
+    )
+    check(
+        portrait["refinements"] == 1 and portrait["repeatedVideo"] == portrait["idleKbps"] == 0
+        and portrait["activeKbps"] > 0,
+        "Static refinement and idle video",
+    )
+    check(data["macros"] == {"saved": True, "count": 5}, "Macro persistence")
+    check(
+        data["dev-landscape"] == dict(landscape=True, cmdHeld=True, macroRestored=True, viewOnlyBlocked=True),
+        "Landscape dev keys",
+    )
+
+
 def validate_stream(data):
+    if "opus" in data or any(k in data for k in EXTRA_STEPS):
+        validate_companion(data)
     last_id = 0
     last_submitted = 0
     original = data["portrait"]
@@ -309,10 +378,12 @@ def validate_stream(data):
     end = data["resume"]
     startup = end["startup"]
     check(
-        0 < startup["firstSubmittedID"] <= original["marker"]
+        all(type(v) is int for v in startup.values())
+        and 0 < startup["firstSubmittedID"] <= original["marker"]
         and 0 <= startup["maxSetupGapUS"] <= startup["setupWaitUS"] < 15_000_000
         and 0 < startup["maxMainGapUS"] < 15_000_000
-        and min(startup["firstDecodeToSubmitUS"], startup["visibleToSubmitUS"]) >= 0,
+        and 0 <= startup["firstDecodeToSubmitUS"] < 15_000_000
+        and 0 <= startup["visibleToSubmitUS"] < 15_000_000,
         "Invalid first-frame observations",
     )
     check(data["background"] == {"covered": True, "disconnected": True}, "No verified background veil")
@@ -338,6 +409,76 @@ def validate_verification(results):
     for name, codec in [("h264", "H.264"), ("hevc", "HEVC")]:
         check(results[name]["codec"] == codec, "Wrong codec")
         validate_stream(results[name])
+
+
+def simulator_report(runs):
+    """Render only allowlisted numeric observations from the v0.2 Simulator checks."""
+    check(len(runs) == 2 and {r["device"] for r in runs} == {"iPhone-17e", "iPhone-18-Pro"}, "Missing phone")
+    lines = [
+        "| Simulator | Codec | Verified frames | GPU completions | Opus sent / decoded | Tone markers | Drops | Idle kb/s |",
+        "| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: |",
+    ]
+    first_draw = []
+    for run in runs:
+        check(
+            set(run) == {"Xcode", "device", "runtime", "launch", "h264", "hevc"}
+            and run["runtime"] == "com.apple.CoreSimulator.SimRuntime.iOS-27-3"
+            and re.fullmatch(r"Xcode 27\.3\nBuild version [A-Z0-9a-z]{4,9}", run["Xcode"]),
+            "Unexpected runtime or toolchain",
+        )
+        validate_verification(run)
+        for name in ("h264", "hevc"):
+            stream = run[name]
+            check("opus" in stream, "Missing companion evidence")
+            for step in STEPS:
+                row = stream[step]
+                check(
+                    set(row) == {
+                        "appearance", "decoded", "failures", "frame", "gpu", "hwDecode", "invalid", "marker",
+                        "pan", "patches", "presented", "submitted", "verified", "window", "zoom",
+                    }
+                    and row["hwDecode"] in ("yes", "no", "unknown")
+                    and row["appearance"] == ("light" if name == "h264" else "dark"),
+                    "Unexpected viewport evidence",
+                )
+            end = stream["resume"]
+            check(
+                set(end) == {
+                    "audioDrops", "cleared", "decoded", "decodedOpus", "failures", "gpu", "hwDecode", "invalid",
+                    "matchedScreens", "presented", "startup", "submitted", "toneMarkers", "verified",
+                }
+                and set(end["startup"]) == {
+                    "firstDecodeToSubmitUS", "firstSubmittedID", "maxMainGapUS", "maxSetupGapUS",
+                    "setupWaitUS", "visibleToSubmitUS",
+                },
+                "Unexpected summary fields",
+            )
+            dev = stream["dev-portrait"]
+            first_draw.append((end["startup"], run["device"].replace("-", " "), stream["codec"]))
+            lines.append(
+                f"| {run['device'].replace('-', ' ')} | {stream['codec']} | {end['verified']:,} | "
+                f"{end['gpu']:,} | {stream['opus']:,} / {end['decodedOpus']:,} | {end['toneMarkers']:,} | "
+                f"{end['audioDrops']} | {dev['idleKbps']} |"
+            )
+    first_ms = [stats["firstDecodeToSubmitUS"] / 1000 for stats, _, _ in first_draw]
+    slowest, phone, codec = max(first_draw, key=lambda row: row[0]["maxMainGapUS"])
+    return "\n\n".join([
+        "### iOS 27.3 Simulator checks",
+        "Both [native runs](Benchmarks/ios-simulator-v02.json) launched Debug and Release. A separate "
+        "fixture used the phone interface with generated video and muted stereo tones over loopback. "
+        "H.264 ran in light appearance and HEVC in dark.",
+        "\n".join(lines),
+        f"Time from first decode to first Metal submission was {min(first_ms):.2f}–{max(first_ms):.2f} ms. "
+        f"During startup the longest gap between 8 ms main-actor checks was "
+        f"{slowest['maxMainGapUS'] / 1000:.2f} ms ({phone}, {codec}). This check spans connection setup "
+        "through first GPU completion and includes OS scheduling. It cannot measure steady-state frame pacing.",
+        "Every stream verified one refinement, zero repeated idle frames, QR decoding and private address "
+        "review, portrait and landscape developer controls, macro persistence, View Only, background cover "
+        "and disconnect with zero held keys. GPU counts measure completed command buffers. Simulator "
+        "cannot establish physical presentation times, hardware decode, network roaming or speaker latency. "
+        "See [additional runs under load](DESIGN.md#additional-iphone-17e-checks-under-load) and "
+        "[device checks](HUMAN_CHECKPOINTS.md#v02-device-pass).",
+    ])
 
 
 def build_reader():
@@ -390,7 +531,16 @@ def main():
     parser.add_argument(
         "--build-only", action="store_true", help="Compile both apps without touching a simulator"
     )
+    sizes = parser.add_mutually_exclusive_group()
+    sizes.add_argument(
+        "--large-type", action="store_true", help="Use larger text and Increase Contrast on a fresh iPhone"
+    )
+    sizes.add_argument(
+        "--accessibility-type", action="store_true", help="Use maximum text size and contrast on a fresh iPhone"
+    )
     args = parser.parse_args()
+    if args.device and (args.large_type or args.accessibility_type):
+        parser.error("Large text testing always uses a disposable simulator")
     OUT.mkdir(parents=True, exist_ok=True)
     app = build(ROOT)
     release = build(ROOT, configuration="Release")
@@ -430,6 +580,12 @@ def main():
             sim("boot", device)
             booted_here = True
         sim("bootstatus", device, timeout=240)
+        if args.large_type or args.accessibility_type:
+            size = ("accessibility-" if args.accessibility_type else "") + "extra-extra-extra-large"
+            sim("ui", device, "content_size", size)
+            sim("ui", device, "increase_contrast", "enabled")
+            check(sim("ui", device, "content_size") == size, "Text size did not change")
+            check(sim("ui", device, "increase_contrast") == "enabled", "Contrast did not change")
         folder = Path(tempfile.mkdtemp(prefix="native-", dir=OUT))
         print("Local results", folder, flush=True)
         results = {

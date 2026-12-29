@@ -1,3 +1,4 @@
+import ClientCore
 import InputCore
 import SwiftUI
 import UIKit
@@ -16,13 +17,26 @@ enum TextMode: String, CaseIterable {
     @Published var mode = TouchMode.trackpad
     @Published var textMode = TextMode.host
     @Published private(set) var dragging = false
-    @Published private(set) var sticky = Set<UInt16>()
+    @Published private(set) var keys = DeveloperKeys()
+    var sticky: Set<UInt16> { keys.sticky }
+    @Published private(set) var showDev = false
+    @Published var managing = false
+    @Published private var optionsVisible = false
+    var editingLocally: Bool { managing || optionsVisible }
+    func setOptionsVisible(_ visible: Bool) {
+        if visible { releaseLocal() }
+        optionsVisible = visible
+    }
+    @Published private(set) var hint = ""
+    let library = MacroLibrary()
     private var physical = Set<UInt16>()
     private var inferred = Set<UInt16>()
     private weak var remote: RemoteController?
     func use(_ control: RemoteController?) {
         releaseLocal()
         remote = control
+        showDev = false
+        managing = false
         mode = .trackpad
         textMode = .host
     }
@@ -30,25 +44,47 @@ enum TextMode: String, CaseIterable {
         if dragging { remote?.submit(.button(.primary, false)) }
         for key in physical.union(sticky).sorted() { remote?.submit(.key(key, false)) }
         physical.removeAll()
-        sticky.removeAll()
+        if !sticky.isEmpty { keys.clear() }
+        if !hint.isEmpty { hint = "" }
         inferred.removeAll()
-        dragging = false
+        if dragging { dragging = false }
     }
     func toggle(_ usb: UInt16) {
-        if sticky.contains(usb) {
-            sticky.remove(usb)
-            if !physical.contains(usb) { remote?.submit(.key(usb, false)) }
-        } else {
-            if !physical.contains(usb) { remote?.submit(.key(usb, true)) }
-            sticky.insert(usb)
-        }
+        guard !editingLocally else { return }
+        _ = keys.toggle(usb, physical: physical, remote: remote)
+        hint = ""
+    }
+    func toggleDev() {
+        guard !editingLocally, remote?.interactive == true else { return }
+        releaseLocal()
+        if mode == .inspect { mode = .trackpad }
+        textMode = .host
+        showDev.toggle()
+    }
+    func manageMacros() {
+        guard !editingLocally, showDev, remote?.interactive == true else { return }
+        releaseLocal()
+        managing = true
+    }
+    func tapKey(_ key: UInt16) {
+        guard !editingLocally, !dragging, showDev else { return }
+        hint = keys.tap(key, physical: physical, remote: remote) ? "" : "Release held keys first."
+    }
+    func run(_ macro: DevMacro) {
+        guard macro.valid, !editingLocally, !dragging, showDev else { return }
+        hint = keys.perform(macro.action, physical: physical, remote: remote) ? "" : "Release held keys first."
+    }
+    func interrupt() {
+        run(DevMacro.defaults[0])
     }
     func key(_ press: UIPress, down: Bool) {
         guard let key = press.key, let usage = UInt16(exactly: key.keyCode.rawValue) else { return }
         handleKey(usage, flags: key.modifierFlags, down: down)
     }
     func handleKey(_ usb: UInt16, flags: UIKeyModifierFlags, down: Bool) {
-        guard textMode == .host, RemoteAction.validUSB(usb) else { return }
+        guard !editingLocally, remote?.interactive == true, textMode == .host, RemoteAction.validUSB(usb) else {
+            return
+        }
         if usb >= 224 {
             inferred.remove(usb)
             setKey(usb, down: down)
@@ -82,10 +118,11 @@ enum TextMode: String, CaseIterable {
         if change && !sticky.contains(usb) { remote?.submit(.key(usb, down)) }
     }
     func toggleDrag() {
-        guard let remote, remote.submit(.button(.primary, !dragging)) else { return }
+        guard !editingLocally, let remote, remote.submit(.button(.primary, !dragging)) else { return }
         dragging.toggle()
     }
     func click(secondary: Bool) {
+        guard !editingLocally else { return }
         guard !dragging else {
             toggleDrag()
             return
@@ -94,12 +131,17 @@ enum TextMode: String, CaseIterable {
         if remote?.submit(.button(which, true)) == true { remote?.submit(.button(which, false)) }
     }
     func position(_ point: CGPoint, in viewport: Viewport) -> Bool {
-        guard let valid = try? viewport.content(at: point) else { return false }
+        guard !editingLocally, let valid = try? viewport.content(at: point) else { return false }
         return remote?.submit(.absolute(valid)) == true
     }
-    func move(_ delta: CGPoint, scroll: Bool) { remote?.delta(x: delta.x, y: delta.y, scroll: scroll) }
+    func move(_ delta: CGPoint, scroll: Bool) {
+        guard !editingLocally else { return }
+        remote?.delta(x: delta.x, y: delta.y, scroll: scroll)
+    }
     func text(_ text: String) -> Bool {
-        guard !dragging, physical.isEmpty, sticky.isEmpty, textMode == .client, RemoteAction.validText(text) else {
+        guard !editingLocally, !dragging, physical.isEmpty, sticky.isEmpty, textMode == .client,
+            RemoteAction.validText(text)
+        else {
             return false
         }
         return remote?.submit(.text(text)) == true
@@ -127,7 +169,13 @@ struct ControlPad: UIViewRepresentable {
             super.init(frame: .zero)
             backgroundColor = .clear
             isMultipleTouchEnabled = true
+            isAccessibilityElement = true
             accessibilityLabel = "Remote pointer"
+            accessibilityTraits = .button
+            accessibilityHint = "Clicks at the current pointer position."
+            accessibilityCustomActions = [
+                UIAccessibilityCustomAction(name: "Right click", target: self, selector: #selector(rightClick))
+            ]
             let primary = UITapGestureRecognizer(target: self, action: #selector(tap(_:)))
             let secondary = UITapGestureRecognizer(target: self, action: #selector(tap(_:)))
             secondary.numberOfTouchesRequired = 2
@@ -140,7 +188,7 @@ struct ControlPad: UIViewRepresentable {
             for gesture in [primary, secondary, drag, scroll] { addGestureRecognizer(gesture) }
         }
         required init?(coder: NSCoder) { nil }
-        override var canBecomeFirstResponder: Bool { input.textMode == .host }
+        override var canBecomeFirstResponder: Bool { input.textMode == .host && !input.editingLocally }
         override func didMoveToWindow() {
             super.didMoveToWindow()
             updateResponder()
@@ -148,6 +196,16 @@ struct ControlPad: UIViewRepresentable {
         func updateResponder() {
             if window != nil && canBecomeFirstResponder && !isFirstResponder { becomeFirstResponder() }
             if !canBecomeFirstResponder && isFirstResponder { resignFirstResponder() }
+        }
+        override func accessibilityActivate() -> Bool {
+            guard window != nil, !input.editingLocally else { return false }
+            input.click(secondary: false)
+            return true
+        }
+        @objc private func rightClick() -> Bool {
+            guard window != nil, !input.editingLocally, !input.dragging else { return false }
+            input.click(secondary: true)
+            return true
         }
         @objc private func tap(_ gesture: UITapGestureRecognizer) {
             guard gesture.state == .ended else { return }
@@ -218,10 +276,13 @@ struct InputTools: View {
     @ViewBuilder private var pointer: some View {
         if input.mode != .inspect {
             HStack(spacing: 12) {
-                Button(input.dragging ? "Drop" : "Drag", action: input.toggleDrag)
-                    .frame(minWidth: 44, minHeight: 44).tint(input.dragging ? Color.orange : Color.accentColor)
-                Button("Right click") { input.click(secondary: true) }
-                    .frame(minHeight: 44).disabled(input.dragging)
+                Button(action: input.toggleDrag) {
+                    Text(input.dragging ? "Drop" : "Drag")
+                        .frame(minWidth: 44, minHeight: 44).contentShape(.rect)
+                }.tint(input.dragging ? Color.nearviewControl : Color.nearviewAction)
+                Button { input.click(secondary: true) } label: {
+                    Text("Right click").frame(minHeight: 44).contentShape(.rect)
+                }.disabled(input.dragging)
             }
         }
     }
@@ -236,9 +297,9 @@ struct InputTools: View {
                         Text(name).frame(minWidth: 52, minHeight: 44)
                             .foregroundStyle(held ? Color.white : Color.primary)
                             .background(
-                                held ? Color.accentColor : Color(uiColor: .tertiarySystemFill),
+                                held ? Color.nearviewSelected : Color(uiColor: .tertiarySystemFill),
                                 in: RoundedRectangle(cornerRadius: 10))
-                    }.accessibilityValue(held ? "Held" : "Released")
+                    }.modifier(ModifierKeyAccessibility(code: usb, name: name, held: held))
                 }
             }
         }
@@ -269,10 +330,13 @@ struct InputTools: View {
                     TextField("Type locally, then send", text: $draft).textFieldStyle(.roundedBorder)
                         .autocorrectionDisabled().textInputAutocapitalization(.never)
                         .accessibilityLabel("Text for the host")
-                    Button("Send") { if input.text(draft) { draft = "" } }
-                        .disabled(input.dragging || !RemoteAction.validText(draft)).frame(minWidth: 44, minHeight: 44)
+                    Button {
+                        if input.text(draft) { draft = "" }
+                    } label: {
+                        Text("Send").frame(minWidth: 44, minHeight: 44).contentShape(.rect)
+                    }.disabled(input.dragging || !RemoteAction.validText(draft))
                 }
             }
-        }.padding(.horizontal, 12).padding(.vertical, 4).frame(maxWidth: .infinity).background(.bar)
+        }.padding(.horizontal, 12).padding(.vertical, 4).frame(maxWidth: .infinity).background(Color(uiColor: .systemBackground))
     }
 }

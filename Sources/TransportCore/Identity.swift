@@ -4,8 +4,8 @@ import Security
 import SharedProtocol
 
 /// The owner compares both fingerprints out of band. This is a pin, never a password.
-public struct Fingerprint: Equatable {
-    fileprivate let bytes: Data
+public struct Fingerprint: Equatable, Sendable {
+    let bytes: Data
     public init(certificate: SecCertificate) {
         bytes = Data(SHA256.hash(data: SecCertificateCopyData(certificate) as Data).prefix(16))
     }

@@ -47,9 +47,29 @@ public enum ReadinessChecks {
             "Apps/Host/NearviewHost.swift",
             [
                 "ScreenCaptureKitSource(", "Publisher(", "HostControl(",
-                "enableFromLocalAction()", "showIndicator()", "pub.start()", "old?.stop()", "Button(\"Stop\")",
+                "enableFromLocalAction()", "showIndicator()", "ArmedHost(", "arm.start{", "old?.stop()",
+                "Button(\"Stop\")",
             ])
-        try expect("Sources/HostCore/Capture.swift", ["SCStream(", "startCapture()", "stopCapture()"])
+        try expect(
+            "Sources/HostCore/Capture.swift",
+            [
+                "SCStream(", "startCapture()", "stopCapture()", "config.capturesAudio=audio",
+                "config.sampleRate=48_000", "config.channelCount=2", "config.excludesCurrentProcessAudio=true",
+                "addStreamOutput(self,type:.audio,sampleHandlerQueue:audioQueue)",
+            ])
+        try expect(
+            "Sources/HostCore/ArmedHost.swift",
+            [
+                ".idleSystemSleepDisabled", "beginActivity(", "endActivity(", "next.onDrained=", "old?.endSharing()",
+            ])
+        try expect(
+            "Sources/ClientCore/AudioPlayback.swift",
+            [
+                "trysession.setCategory(.playback,mode:.default)",
+                "trysession.setActive(true)", "AVAudioSession.interruptionNotification",
+                "AVAudioSession.routeChangeNotification", "AVAudioSession.mediaServicesWereResetNotification",
+                "player.connect(node,to:player.mainMixerNode,format:format)", "AVAudioSourceNode(format:format)",
+            ])
         try expect(
             "Sources/HostCore/MacInput.swift",
             [
@@ -78,6 +98,7 @@ public enum ReadinessChecks {
             "Sources/MediaCore/Codec.swift",
             [
                 "init(_config:VideoConfig,hardwareRequired:Bool=true)",
+                "#ifos(iOS)&&!targetEnvironment(simulator)guardhardwareRequiredelse{throwFault.hardware}#endif",
                 "ifhardwareRequired{options[kVTVideoDecoderSpecification_RequireHardwareAcceleratedVideoDecoder]=true}",
             ])
         try expect(
@@ -85,6 +106,7 @@ public enum ReadinessChecks {
             [
                 "!route.loopback", "NWPathMonitor()", "path.usesInterfaceType(.wifi)",
                 "path.usesInterfaceType(.cellular)",
+                "returning.suspend()", "returning.resume()", "returning.cancel()", "ReconnectingPhone(model:model)",
                 "tryprepare(stream)", "PrivacyEvents(model:model)", "window.addSubview(mask)", "disconnect()",
                 "tryawaitVideoCanvas.preparePhoneMetal()", "!model.rendererReady", "model.viewport.zoomIn()",
             ])

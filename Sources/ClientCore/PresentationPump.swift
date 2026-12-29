@@ -25,6 +25,8 @@ public final class PresentationPump: @unchecked Sendable {
     // The serial queue owns the following fields. Earlier presentation callbacks
     // retain only the frame ID, not a queue of decoded pixel buffers.
     private var submitted: RawFrame?
+    private var awaitingDisplay: UInt64?
+    private var displayTicket: UInt64 = 0
     private var retryID: UInt64 = 0
     private var retries = 0, backoffs = 0
 
@@ -154,6 +156,20 @@ public final class PresentationPump: @unchecked Sendable {
                     if didSubmit {
                         #if !targetEnvironment(simulator)
                         submitted = frame
+                        if trace.features.path.snapshot?.link == .wan {
+                            // Keep the mailbox replaceable until the previous
+                            // presentation actually completes. A lost callback
+                            // must not wedge a reattached or occluded surface.
+                            awaitingDisplay = id
+                            displayTicket &+= 1
+                            let ticket = displayTicket
+                            queue.asyncAfter(deadline: .now() + .milliseconds(60)) { [weak self] in
+                                guard let self, self.displayTicket == ticket, self.awaitingDisplay == id else { return }
+                                self.trace.mark(.displayFallback)
+                                self.awaitingDisplay = nil
+                                self.finish()
+                            }
+                        }
                         if retryID != id {
                             retryID = id
                             retries = 0
@@ -161,7 +177,9 @@ public final class PresentationPump: @unchecked Sendable {
                         #endif
                     } else {
                         trace.mark(.gpuBusy, id)
-                        inbox.restore(frame, consumer: before.subscriber)
+                        if !inbox.restore(frame, consumer: before.subscriber), let newer = inbox.pendingID, newer > id {
+                            trace.dropForFreshness(.viewer)
+                        }
                         delayed = true
                     }
                 } catch {
@@ -176,7 +194,7 @@ public final class PresentationPump: @unchecked Sendable {
             queue.asyncAfter(deadline: .now() + .milliseconds(1 << backoffs)) { [weak self] in self?.finish() }
         } else {
             backoffs = 0
-            finish()
+            if awaitingDisplay == nil { finish() }
         }
     }
     private func finish() {
@@ -186,6 +204,10 @@ public final class PresentationPump: @unchecked Sendable {
         wake()
     }
     private func completed(id: UInt64, shown: Bool) {
+        if awaitingDisplay == id {
+            awaitingDisplay = nil
+            finish()
+        }
         guard submitted?.id == id else { return }
         guard !shown, !state.snapshot.stopped, retries < 2 else {
             submitted = nil

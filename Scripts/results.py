@@ -472,6 +472,20 @@ def report(data, folder):
                 json.loads((folder / "vsync.json").read_text()),
             )
         )
+    if (folder / "companion.json").is_file():
+        from companion import report as companion_report
+        from simulator import simulator_report
+
+        lines[:1] = [
+            "# Nearview software benchmarks",
+            companion_report(json.loads((folder / "companion.json").read_text())),
+            simulator_report(json.loads((folder / "ios-simulator-v02.json").read_text())),
+            "## v0.1 measurements",
+        ]
+    if (folder / "wan.json").is_file():
+        from wan import report as wan_report
+
+        lines.insert(1, wan_report(json.loads((folder / "wan.json").read_text())))
     (folder.parent / "BENCHMARKS.md").write_text("\n\n".join(lines) + "\n")
 
 

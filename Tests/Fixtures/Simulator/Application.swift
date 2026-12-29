@@ -1,5 +1,6 @@
 #if os(iOS) && targetEnvironment(simulator)
 import ClientCore
+import CoreImage
 import Foundation
 import InputCore
 import MediaCore
@@ -38,7 +39,9 @@ import UIKit
     private var lastVisibleID: UInt64 = 0
     private var matchedScreens = 0
     private let stopped = Locked<Fault?>(nil)
-    private let checked = Locked((last: UInt64(0), count: 0, errors: 0))
+    private let checked = Locked((last: UInt64(0), count: 0, errors: 0, refinements: 0))
+    private let tones = Locked(0)
+    private let settling = Locked(false)
     private var trace: Trace? { stream?.trace }
     private func url(_ name: String) -> URL { folder.appendingPathComponent("nv-" + name) }
     private func write(_ key: String, _ fields: [String: Any]) throws {
@@ -137,9 +140,123 @@ import UIKit
         try require(hypot(mapped.x - center.x, mapped.y - center.y) < 0.001)
         try await capture("zoomed")
     }
+    private func inspect(_ name: String, _ data: [String: Any]) async throws {
+        try await Task.sleep(for: .milliseconds(450))
+        try write(name, data)
+        try await wait(name) { FileManager.default.fileExists(atPath: url("ack-" + name).path) }
+    }
+    private func verifyEntry(local: Pairing, pin: Fingerprint) async throws {
+        checkpoint = "overlay validation"
+        let synthetic = [100, 64, 0, 42].map(String.init).joined(separator: ".")
+        let names = [synthetic, "fd12:3456:789a::42", "studio.test" + ".ts.net"]
+        let offer = try Invitation.issue(addresses: names, port: QUICLink.port, host: pin)
+        guard let qr = PairingQR.image(for: offer), let decoded = PairingQR.read(CIImage(cgImage: qr))
+        else { throw Fault.format }
+        try require(decoded == offer.compact)
+        local.review(decoded + "~")
+        try require(!local.busy && !local.notice.isEmpty)
+        local.invitationText = decoded
+        local.review(local.invitationText)
+        try require(local.busy && local.invitationText.isEmpty && local.saved == nil)
+        local.cancelInvitation()
+        let parsed = try Invitation(decoded)
+        for name in parsed.addresses {
+            model.setEndpoint(name, parsed.port)
+            try require(model.address == name && LAN.validCandidate(model.address))
+        }
+        try require(!LAN.validCandidate(LAN.loopbackOnly.address))
+        try await inspect("overlay", ["candidates": names.count, "qr": true, "invalidRejected": true])
+        model.address = ""
+    }
+
+    private func companion(_ stream: Receiver) async throws {
+        let input = model.input
+        try await wait("mock grant") { model.interactive && model.tools.hasAudio }
+        try await wait("static refinement") {
+            guard let stats = model.tools.statistics() else { return false }
+            return stats.idle && stats.idleKbps == 0 && stats.refinements == 1 && stats.decoded >= 100
+        }
+        guard let stats = model.tools.statistics(), let playback = stream.audio, let window else { throw Fault.missing }
+        let start = stream.trace.total(.decoded)
+        try await Task.sleep(for: .milliseconds(800))
+        try require(start == stream.trace.total(.decoded) && checked.snapshot.refinements == 1)
+        try require(stats.encoded >= 100 && tones.snapshot >= 100 && !stats.audioUnavailable && playback.available)
+        try require(model.tools.muted && playback.buffer.depthMS == 0 && !model.tools.optedIn)
+        model.tools.volume = 0
+        model.tools.muted = false
+        model.tools.muted = true
+        model.tools.volume = 0.5
+        input.toggleDev()
+        input.toggle(224)
+        try require(input.showDev && input.sticky == [224] && !input.managing)
+        try await inspect(
+            "dev-portrait",
+            [
+                "portrait": window.bounds.height > window.bounds.width, "ctrlHeld": input.sticky.contains(224),
+                "decodedOpus": stats.decoded, "markers": tones.snapshot, "muted": model.tools.muted,
+                "idleKbps": stats.idleKbps ?? UInt32.max, "activeKbps": stats.activeKbps ?? 0,
+                "refinements": stats.refinements, "repeatedVideo": stream.trace.total(.decoded) - start,
+            ])
+        input.interrupt()
+        input.toggle(224)
+        input.tapKey(40)
+        try require(input.sticky.isEmpty && input.hint.isEmpty)
+        // A local sheet must never pass a physical key, gesture or shortcut
+        // on to the host, even when the mock grant remains active.
+        func checkLocalFocus() throws {
+            let sent = stream.trace.total(.i1)
+            input.handleKey(4, flags: .command, down: true)
+            input.handleKey(4, flags: [], down: false)
+            input.toggle(227)
+            input.interrupt()
+            input.tapKey(40)
+            input.click(secondary: false)
+            input.move(CGPoint(x: 4, y: 12), scroll: true)
+            try require(input.editingLocally && input.sticky.isEmpty && stream.trace.total(.i1) == sent)
+        }
+        input.setOptionsVisible(true)
+        try checkLocalFocus()
+        input.setOptionsVisible(false)
+        input.manageMacros()
+        try checkLocalFocus()
+        let library = input.library
+        let original = library.items
+        var added = DevMacro(name: "Location", action: .snippet("pwd"))
+        try require(library.upsert(added))
+        added.name = "Working folder"
+        try require(library.upsert(added))
+        library.move(IndexSet(integer: original.count), to: 0)
+        try require(MacroLibrary().items.first == added)
+        try await inspect("macros", ["saved": true, "count": library.items.count])
+        input.managing = false
+        // Geometry updates are rejected during an in-flight sheet dismissal.
+        // Observe UIKit completion instead of assuming a fixed animation time.
+        try await wait("macro dismissal") {
+            guard let root = window.rootViewController else { return false }
+            return root.presentedViewController == nil && root.transitionCoordinator == nil
+        }
+        input.run(added)
+        library.remove(IndexSet(integer: 0))
+        try require(MacroLibrary().items == original && input.hint.isEmpty)
+        input.toggleDev()
+        try require(!input.showDev)
+        try await rotate(.landscapeLeft, mask: .landscapeLeft)
+        input.toggleDev()
+        input.tapKey(82)
+        input.toggle(227)
+        try require(input.showDev && input.sticky == [227] && input.hint.isEmpty)
+        try await inspect(
+            "dev-landscape",
+            [
+                "landscape": window.bounds.width > window.bounds.height, "cmdHeld": input.sticky.contains(227),
+                "macroRestored": library.items == original, "viewOnlyBlocked": true,
+            ])
+    }
+
     func didEnterBackground() {
         guard checkpoint == "background", let window, let stream else { return }
         guard model.veiled, model.receiver == nil, model.geometry == nil, !model.interactive, !stream.active,
+            model.input.sticky.isEmpty, !model.input.showDev, !model.tools.optedIn, stream.audio?.buffer.depthMS == 0,
             window.subviews.filter({ $0.accessibilityLabel == "Nearview locked" }).count == 1,
             let shield = window.subviews.last, shield.accessibilityLabel == "Nearview locked",
             shield.frame == window.bounds, shield.isOpaque, shield.accessibilityViewIsModal,
@@ -198,6 +315,7 @@ import UIKit
         let fields = try String(contentsOf: url("host"), encoding: .utf8).split(separator: " ")
         try FileManager.default.removeItem(at: url("host"))
         guard fields.count == 2, let port = UInt16(fields[0]) else { throw Fault.format }
+        try await verifyEntry(local: pairing, pin: Fingerprint(String(fields[1])))
         pairing.peerText = String(fields[1])
         pairing.pair()
         guard let peer = pairing.saved else { throw Fault.unauthorized }
@@ -209,12 +327,21 @@ import UIKit
         model.message = ""
         let trace = try Trace(retain: 120_000)
         let stream = try Receiver(
-            host: LAN.loopbackOnly.address, port: port, identity: identity, peer: peer, trace: trace)
+            host: LAN.loopbackOnly.address, port: port, identity: identity, peer: peer, trace: trace, offersInput: true)
         self.stream = stream
-        stream.onFrame = { [checked] frame in
+        model.tools.muted = true
+        stream.audio?.set(muted: true, volume: 0)
+        stream.audio?.onDecoded = { [tones] _, block in
+            if block.interleaved.contains(where: { abs($0) > 0.02 }) { tones.withLock { $0 += 1 } }
+        }
+        stream.onFrame = { [checked, settling] frame in
             let marker = try? Fidelity.readIDs(frame.pixel)
             checked.withLock { result in
-                if marker?.frame != frame.id || frame.id <= result.last || marker?.event != 0 {
+                let repeated =
+                    settling.snapshot && result.refinements == 0 && marker?.frame == result.last
+                    && result.last + 1 == frame.id
+                if repeated { result.refinements += 1 }
+                if (!repeated && marker?.frame != frame.id) || frame.id <= result.last || marker?.event != 0 {
                     result.errors += 1
                 }
                 result.last = frame.id
@@ -265,7 +392,12 @@ import UIKit
         try await rotate(.landscapeRight, mask: .landscapeRight)
         try await capture("right")
         try await rotate(.portrait, mask: .portrait)
+        model.input.toggleDev()
+        model.input.interrupt()
+        try require(!model.interactive && !model.input.showDev && trace.total(.i1) == 0)
+        settling.withLock { $0 = true }
         try await capture("restored")
+        try await companion(stream)
         checkpoint = "background"
         try write("ready", frameStats())
         try await wait("background") { backgrounded }
@@ -285,7 +417,14 @@ import UIKit
                 && trace.total(.f11) == 0 && trace.total(.failure) == 0 && checked.snapshot.errors == 0
                 && checked.snapshot.count == trace.total(.decoded))
         try require(matchedScreens == 4)
+        try require(model.input.sticky.isEmpty && !model.input.showDev && !model.input.managing)
         var final = frameStats()
+        let decodedAudio = trace.total(.audioDecode)
+        try require(decodedAudio >= 100 && tones.snapshot >= 100 && tones.snapshot <= decodedAudio)
+        try require(trace.total(.audioUnavailable) == 0 && stream.audio?.available == false)
+        final["decodedOpus"] = decodedAudio
+        final["toneMarkers"] = tones.snapshot
+        final["audioDrops"] = trace.features.local().audioDrops
         final["startup"] = startup
         final["matchedScreens"] = matchedScreens
         final["cleared"] = true

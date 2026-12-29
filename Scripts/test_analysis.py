@@ -16,6 +16,93 @@ class AnalysisTests(unittest.TestCase):
             p.write_text("".join(json.dumps(x) + "\n" for x in rows))
             return analyze(p, require_media=strict)
 
+    def test_path_feedback_and_counters(self):
+        rows = [dict(ns=i, stage=stage, count=value) for i, (stage, value) in enumerate([
+            ("linkClass", 0), ("targetKbps", 15000), ("linkClass", 1), ("targetKbps", 4800),
+            ("queueDelayUS", 123), ("srttUS", 95_100), ("rttUS", 102_400), ("minRTTUS", 74_400),
+            ("jitterUS", 4200), ("queueDelayUS", 20_700), ("highRTT", 1), ("targetKbps", 3450),
+            ("targetKbps", 3450), ("targetKbps", 3725), ("wanBudget", 72_000), ("codedAttemptBytes", 80_000),
+            ("freshnessTotal", 17),
+        ])]
+        rows += [dict(ns=100, stage=s) for s in ("freshnessDrop", "freshnessDrop", "refinementDeferred",
+                                                  "refinementSkipped", "recoveryRequested", "encoderSkipped")]
+        p = self.read(rows[::-1])["path"]
+        self.assertEqual(p["link"], "WAN / Overlay")
+        self.assertTrue(p["high_rtt_possible_relay"])
+        self.assertEqual((p["target_kbps"]["latest"], p["rate_cuts"], p["rate_increases"]), (3725, 2, 1))
+        self.assertEqual((p["rtt_ms"]["latest"], p["queue_delay_ms"]["p95"]), (102.4, 20.7))
+        self.assertEqual(p["srtt_ms"]["median"], 95.1)
+        self.assertEqual((p["reported_freshness_total"], p["local_freshness_drops"]), (17, 2))
+        self.assertEqual((p["deferred_refinements"], p["skipped_refinements"], p["recoveries"]), (1, 1, 1))
+        self.assertEqual(p["window_bytes"]["latest"], 72_000)
+
+    def test_missing_path_sample_is_not_zero(self):
+        p = self.read([dict(stage="linkClass", count=0, ns=0)])["path"]
+        self.assertEqual(p["link"], "LAN")
+        self.assertIsNone(p["queue_delay_ms"])
+        self.assertIsNone(p["high_rtt_possible_relay"])
+        self.assertNotIn("path", self.read([dict(stage="probe", ns=1, count=140)]))
+
+    def test_path_records_are_closed(self):
+        for stage, count in (("highRTT", 2), ("linkClass", True), ("targetKbps", 0), ("freshnessTotal", 2**32),
+                             ("srttUS", 0), ("rttUS", "name"), ("queueDelayUS", 30_000_001),
+                             ("wanBudget", 19000), ("encoderSkipped", 1)):
+            with self.subTest(stage=stage), self.assertRaises(ValueError):
+                self.read([dict(stage=stage, count=count, ns=0)])
+        with self.assertRaises(ValueError):
+            self.read([dict(stage="linkClass", count=1, ns=0, address="hidden")])
+
+    def test_opus_and_idle_counters(self):
+        result = self.read([
+            dict(stage="videoActive", ns=0),
+            dict(stage="videoBytes", ns=500, count=1024),
+            dict(stage="audioCapture", ns=1000, frame=1),
+            dict(stage="audioEncode", ns=501000, frame=1),
+            dict(stage="audioReceive", ns=601000, frame=1),
+            dict(stage="audioDecode", ns=651000, frame=1),
+            dict(stage="audioDrop", ns=700000, count=4),
+            dict(stage="audioDepth", ns=710000, count=20),
+            dict(stage="refined", ns=720000, frame=7),
+            dict(stage="videoIdle", ns=1_000_000_000),
+            dict(stage="videoEnd", ns=3_000_000_000),
+        ])
+        self.assertEqual(result["audio"]["depth_ms"]["max"], 20)
+        self.assertEqual(result["audio"]["drops"], 4)
+        self.assertEqual(result["ms"]["audioCapture-audioEncode"]["median"], 0.5)
+        self.assertEqual(result["ms"]["audioReceive-audioDecode"]["median"], 0.05)
+        self.assertEqual(result["video_activity"]["bits_per_second"], dict(active=8192, idle=0))
+        self.assertEqual(result["video_activity"]["saving_percent"], 100)
+        self.assertEqual(result["video_activity"]["refinements"], 1)
+
+    def test_idle_does_not_hide_adjacent_freezes(self):
+        rows = [
+            dict(stage="videoActive", ns=0),
+            dict(stage="F9", ns=0, frame=1),
+            dict(stage="videoIdle", ns=120_000_000),
+            dict(stage="videoActive", ns=880_000_000),
+            dict(stage="F9", ns=1_100_000_000, frame=2),
+            dict(stage="videoIdle", ns=1_110_000_000),
+            dict(stage="videoActive", ns=2_100_000_000),
+            dict(stage="F9", ns=2_110_000_000, frame=3),
+        ]
+        result = self.read(rows)
+        self.assertEqual(result["video_activity"]["idle_intervals_ms"], [[120, 880], [1110, 2100]])
+        self.assertEqual(result["freeze_gaps_ms"], [120, 220])
+        self.assertEqual(result["freeze_total_ms"], 340)
+        # A separate viewer clock contains no authoritative host transitions.
+        self.assertEqual(self.read([r for r in rows if r["stage"] == "F9"])["freeze_gaps_ms"], [1100, 1010])
+
+    def test_text_and_audio_redaction(self):
+        rows = [dict(stage=stage, ns=10, count=2) for stage in ("textSent", "textReceived")]
+        self.assertEqual(self.read(rows)["clipboard"]["size_buckets"], {"2": 2})
+        for extra in [dict(text="canary"), dict(hash="digest"), dict(count=1234), dict(event=17), dict(frame=42)]:
+            with self.assertRaises(ValueError):
+                self.read([{**rows[0], **extra}])
+        for stage in ["audioCapture", "audioEncode", "audioDecode"]:
+            for key in ["pcm", "opus", "samples", "count", "text"]:
+                with self.assertRaises(ValueError):
+                    self.read([dict(stage=stage, ns=10, frame=1, **{key: 111})])
+
     def test_percentiles(self):
         self.assertEqual(summary(list(range(1, 101))), dict(n=100, median=50, p95=95, p99=99, max=100))
         self.assertIsNone(summary([]))

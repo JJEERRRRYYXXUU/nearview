@@ -1,0 +1,44 @@
+import tempfile
+import unittest
+import zipfile
+from pathlib import Path
+
+from privacy_audit import artifact, inspect, validate_path
+
+
+class PrivacyTests(unittest.TestCase):
+    def test_personal_markers_are_fatal_in_both_encodings(self):
+        values = [
+            "/Use" + "rs/example",
+            "a" + "@example.org",
+            "12AB" + "CDE345",
+            "A" * 8 + "-" + "1" * 16,
+            "b" * 8 + "-" + "-".join(["2" * 4] * 3) + "-" + "4" * 12,
+            "DEVICE_ID=" + "0" * 40,
+            ".".join(["100", "64", "0", "7"]),
+            ":".join(["fd7a", "115c", "a1e0", "", "4"]),
+            "host" + ".ts.net",
+            "-----BEGIN " + "PRIVATE KEY-----",
+        ]
+        for value in values:
+            for encoding in ("utf-8", "utf-16le"):
+                with self.assertRaises(ValueError):
+                    inspect("fixture", value.encode(encoding))
+
+    def test_source_and_permission_metadata(self):
+        inspect("fixture", b"method@0:8Q16" + b"Q24Q32")
+        inspect("fixture", b"HashedAuthenticationCodeV AA6" + b"SHA256V")
+        with self.assertRaises(ValueError):
+            inspect("fixture", b"team=AA6" + b"SHA256V")
+        inspect("fixture", b"SHA256SUMS.txt\nDEVELOPMENT_TEAM =\ncom.example.nearview.ios")
+        for path in ("../foo", "Payload/Test.app/embedded.mobileprovision", ".build/test", "a.local.xcconfig"):
+            with self.assertRaises(ValueError):
+                validate_path(path, "test")
+
+    def test_compressed_executable_scanned(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "test.ipa"
+            with zipfile.ZipFile(path, "w", compression=zipfile.ZIP_DEFLATED) as package:
+                package.writestr("Payload/Test.app/Test", b"\0" * 256 + b"/Use" + b"rs/fixture")
+            with self.assertRaisesRegex(ValueError, "home directory"):
+                artifact(path)

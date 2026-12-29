@@ -210,6 +210,9 @@ def main():
             "vsync-first.json",
             "vsync.json",
             "wifi.json",
+            "companion.json",
+            "wan.json",
+            "ios-simulator-v02.json",
         ]:
             if (folder / name).exists():
                 (target / name).write_bytes((folder / name).read_bytes())

@@ -28,11 +28,27 @@ import TransportCore
         Window("Nearview Host", id: "host") {
             HostView(model: owner, pairing: pairing)
                 .onAppear { owner.refreshInterfaces() }
-                .onDisappear { owner.stop() }
+                .onDisappear {
+                    pairing.cancelInvitation()
+                    owner.stop()
+                }
+                .onReceive(
+                    NSWorkspace.shared.notificationCenter.publisher(for: NSWorkspace.sessionDidResignActiveNotification)
+                ) { _ in
+                    pairing.cancelInvitation()
+                    owner.stop(.userSwitch)
+                }
+                .onReceive(NSWorkspace.shared.notificationCenter.publisher(for: NSWorkspace.willSleepNotification)) {
+                    _ in
+                    pairing.cancelInvitation()
+                    owner.stop(.sleep)
+                }
                 .onReceive(NotificationCenter.default.publisher(for: NSApplication.willHideNotification)) { _ in
+                    pairing.cancelInvitation()
                     owner.stop()
                 }
                 .onReceive(NotificationCenter.default.publisher(for: NSApplication.willTerminateNotification)) { _ in
+                    pairing.cancelInvitation()
                     owner.stop()
                 }
         }.defaultSize(width: 600, height: 660)

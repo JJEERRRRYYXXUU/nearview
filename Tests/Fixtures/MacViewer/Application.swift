@@ -41,7 +41,7 @@ import TransportCore
                 hostMetrics = trace.metrics
                 let source = try SyntheticFrameSource(spec, trace: trace)
                 let pub = try Publisher(
-                    source: source, spec: spec, lan: .loopbackOnly, port: 0, identity: host,
+                    source: ToneSource(video: source), spec: spec, lan: .loopbackOnly, port: 0, identity: host,
                     peer: key.pin, trace: trace)
                 server = pub
                 model.host = LAN.loopbackOnly.address
@@ -128,6 +128,10 @@ import TransportCore
             host.latency(.rtt) != nil, host.latency(.encode) != nil,
             receiver.trace.total(comparison ? .f10 : .f11) > presentations
         else { exit(19) }
+        guard model.tools.hasAudio, model.tools.muted, model.tools.canSync, !model.tools.optedIn,
+            receiver.audio?.buffer.depthMS == 0, s.features.decoded >= 60,
+            s.features.encoded > 0, !s.features.audioUnavailable, host.features.decoded > 0
+        else { exit(25) }
         if comparison {
             guard
                 s.viewer?.display == .sampleBuffer && s.metalFPS == nil && s.latency(.source) == nil

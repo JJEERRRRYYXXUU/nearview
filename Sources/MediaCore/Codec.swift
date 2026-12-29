@@ -11,10 +11,13 @@ private func flag(_ session: VTSession, _ key: CFString) -> Bool? {
     return value as? Bool
 }
 
+public enum EncodeDisposition: Error { case skipped }
+
 public struct EncoderTuning: Sendable, Equatable {
     public var zeroDelay: Bool
     public var prioritizeSpeed: Bool
     public var limitNetworkBursts = false
+    public var wanBudget: WANBudget?
     public init(zeroDelay: Bool = false, prioritizeSpeed: Bool = false) {
         self.zeroDelay = zeroDelay
         self.prioritizeSpeed = prioritizeSpeed
@@ -55,6 +58,9 @@ public final class VideoEncoder {
     private var delayStatus: OSStatus?, speedStatus: OSStatus?
     private var completions = 0
     private var rateLimitSet = false
+    private var lastTick: Int64 = 0
+    private var wanBudget: WANBudget?
+    private let limitNetworkBursts: Bool
     /// Return the actual VideoToolbox readback for the 100 ms window.
     private var windowBytes: Int? {
         guard rateLimitSet else { return nil }
@@ -86,6 +92,7 @@ public final class VideoEncoder {
     }
     public init(_ spec: VideoSpec, hardwareRequired: Bool = true, tuning: EncoderTuning = .standard) throws {
         self.spec = spec
+        limitNetworkBursts = tuning.limitNetworkBursts
         var options: [CFString: Any] = [kVTVideoEncoderSpecification_EnableHardwareAcceleratedVideoEncoder: true]
         if hardwareRequired { options[kVTVideoEncoderSpecification_RequireHardwareAcceleratedVideoEncoder] = true }
         if spec.preset.lowLatency { options[kVTVideoEncoderSpecification_EnableLowLatencyRateControl] = true }
@@ -102,8 +109,8 @@ public final class VideoEncoder {
             kVTCompressionPropertyKey_RealTime: true,
             kVTCompressionPropertyKey_AllowFrameReordering: false,
             kVTCompressionPropertyKey_ExpectedFrameRate: spec.fps,
-            kVTCompressionPropertyKey_MaxKeyFrameInterval: spec.fps * 2,
-            kVTCompressionPropertyKey_AverageBitRate: spec.mbps * 1_000_000,
+            kVTCompressionPropertyKey_MaxKeyFrameInterval: spec.fps * (tuning.wanBudget == nil ? 2 : 6),
+            kVTCompressionPropertyKey_AverageBitRate: (tuning.wanBudget?.kbps ?? spec.mbps * 1000) * 1000,
             kVTCompressionPropertyKey_ProfileLevel: spec.preset.hevc
                 ? kVTProfileLevel_HEVC_Main_AutoLevel : kVTProfileLevel_H264_High_4_2,
             kVTCompressionPropertyKey_YCbCrMatrix: kCVImageBufferYCbCrMatrix_ITU_R_709_2,
@@ -125,38 +132,91 @@ public final class VideoEncoder {
                 session, key: kVTCompressionPropertyKey_PrioritizeEncodingSpeedOverQuality,
                 value: kCFBooleanTrue)
         }
-        if tuning.limitNetworkBursts, !spec.preset.lowLatency {
+        if let budget = tuning.wanBudget {
+            wanBudget = budget
+            setWindow(budget.windowBytes)
+        } else if tuning.limitNetworkBursts, !spec.preset.lowLatency {
             // A 1080p keyframe alone could fill the LAN's three-frame ACK
             // window. Request a short peak limit alongside the adaptive average.
             // Keep at least 375 kB of room even on the lower bitrate rungs.
-            let limits = [NSNumber(value: max(375_000, spec.mbps * 25_000)), NSNumber(value: 0.1)]
-            rateLimitSet =
-                VTSessionSetProperty(
-                    session, key: kVTCompressionPropertyKey_DataRateLimits, value: limits as CFArray) == noErr
+            setWindow(max(375_000, spec.mbps * 25_000))
         }
         try check(VTCompressionSessionPrepareToEncodeFrames(session))
     }
     deinit { VTCompressionSessionInvalidate(session) }
+    private func setWindow(_ bytes: Int?) {
+        // Some low-latency hardware presets decline a peak-rate hint.
+        // The publisher also enforces a byte budget on the actual output.
+        let limits: [NSNumber] = bytes.map { [NSNumber(value: $0), NSNumber(value: 0.1)] } ?? []
+        let result = VTSessionSetProperty(
+            session, key: kVTCompressionPropertyKey_DataRateLimits, value: limits as CFArray)
+        rateLimitSet = result == noErr && bytes != nil
+    }
+    /// Called only on the serial encoder queue, including when an apparent
+    /// LAN connection is reclassified after its first RTT observations.
+    public func setTarget(kbps: Int, wan: Bool) throws {
+        guard (1000...30_000).contains(kbps) else { throw Fault.bounds }
+        let budget = wan ? WANBudget(kbps: kbps) : nil
+        guard budget == nil || budget?.kbps == kbps else { throw Fault.bounds }
+        if (wanBudget != nil) != wan {
+            try check(
+                VTSessionSetProperty(
+                    session, key: kVTCompressionPropertyKey_MaxKeyFrameInterval,
+                    value: NSNumber(value: spec.fps * (wan ? 6 : 2))))
+        }
+        let expanding = kbps > (wanBudget?.kbps ?? spec.mbps * 1000)
+        let changed = wanBudget != budget
+        let cap =
+            budget?.windowBytes
+            ?? (limitNetworkBursts && !spec.preset.lowLatency ? max(375_000, spec.mbps * 25_000) : nil)
+        if changed && expanding { setWindow(cap) }
+        try applyKbps(kbps)
+        if changed && !expanding { setWindow(cap) }
+        wanBudget = budget
+    }
     public func setBitrate(_ mbps: Int) throws {
         guard (1...30).contains(mbps) else { throw Fault.bounds }
+        try setTarget(kbps: mbps * 1000, wan: false)
+    }
+    /// Spend extra bits on the residual of the stationary picture. Throwing
+    /// away the reference with a forced IDR can blur already sharp text.
+    /// The network burst cap, GOP and active-motion rate stay in force.
+    public func refine(_ frame: RawFrame, activeRate: Int) throws -> AccessUnit {
+        guard (1...30).contains(activeRate) else { throw Fault.bounds }
+        let original = wanBudget?.kbps ?? activeRate * 1000
+        try applyKbps(wanBudget == nil ? min(60_000, original * 4) : original * 11 / 10)
+        let unit: AccessUnit
+        do { unit = try encode(frame) } catch {
+            try? applyKbps(original)
+            throw error
+        }
+        try applyKbps(original)
+        return unit
+    }
+    private func applyKbps(_ kbps: Int) throws {
         try check(
             VTSessionSetProperty(
-                session, key: kVTCompressionPropertyKey_AverageBitRate, value: NSNumber(value: mbps * 1_000_000)))
+                session, key: kVTCompressionPropertyKey_AverageBitRate, value: NSNumber(value: kbps * 1000)))
     }
     public func encode(_ frame: RawFrame, forceIDR: Bool = false) throws -> AccessUnit {
         guard frame.id > 0, frame.id < UInt64(Int64.max), spec.matches(frame.pixel, allowBGRA: true) else {
             throw Fault.format
         }
-        let pts = CMTime(value: Int64(frame.id), timescale: Int32(spec.fps))
+        // A bounded keyframe retry keeps the same source ID but must use a
+        // later codec timestamp. No discarded attempt reaches the wire.
+        guard lastTick < Int64.max else { throw Fault.bounds }
+        // A skipped capture is not extra bitrate credit for the next access unit.
+        lastTick = wanBudget != nil ? lastTick + 1 : max(lastTick + 1, Int64(frame.id))
+        let pts = CMTime(value: lastTick, timescale: Int32(spec.fps))
         let properties: CFDictionary? = forceIDR ? [kVTEncodeFrameOptionKey_ForceKeyFrame: true] as CFDictionary : nil
         let done = DispatchSemaphore(value: 0)
-        let output = Locked<(OSStatus, CMSampleBuffer?)>((-1, nil))
+        let output = Locked<(OSStatus, VTEncodeInfoFlags, CMSampleBuffer?)>((-1, [], nil))
         try check(
             VTCompressionSessionEncodeFrame(
                 session, imageBuffer: frame.pixel, presentationTimeStamp: pts,
                 duration: CMTime(value: 1, timescale: Int32(spec.fps)), frameProperties: properties, infoFlagsOut: nil
-            ) { status, _, sample in
-                output.withLock { $0 = (status, sample) }
+            ) { status, flags, sample in
+                output.withLock { $0 = (status, flags, sample) }
                 done.signal()
             })
         if done.wait(timeout: .now() + 0.012) != .success {
@@ -164,8 +224,9 @@ public final class VideoEncoder {
             try check(VTCompressionSessionCompleteFrames(session, untilPresentationTimeStamp: pts))
             guard done.wait(timeout: .now() + 2) == .success else { throw Fault.timeout }
         }
-        let (status, result) = output.snapshot
+        let (status, flags, result) = output.snapshot
         try check(status)
+        if flags.contains(.frameDropped) { throw EncodeDisposition.skipped }
         guard let sample = result, sample.presentationTimeStamp == pts, let block = sample.dataBuffer,
             let format = sample.formatDescription
         else { throw Fault.format }
@@ -182,6 +243,13 @@ public final class VideoEncoder {
 }
 
 public final class VideoDecoder {
+    public static var supportsHEVC: Bool {
+        #if targetEnvironment(simulator)
+        return true
+        #else
+        return VTIsHardwareDecodeSupported(kCMVideoCodecType_HEVC)
+        #endif
+    }
     private let session: VTDecompressionSession
     private let format: CMVideoFormatDescription
     public let config: VideoConfig
@@ -189,6 +257,10 @@ public final class VideoDecoder {
     public private(set) var needsSync = true
     public var hardware: Bool? { flag(session, kVTDecompressionPropertyKey_UsingHardwareAcceleratedVideoDecoder) }
     public init(_ config: VideoConfig, hardwareRequired: Bool = true) throws {
+        // Keep the device invariant here as well as at the receiver call site.
+        #if os(iOS) && !targetEnvironment(simulator)
+        guard hardwareRequired else { throw Fault.hardware }
+        #endif
         self.config = config
         format = try config.makeFormat()
         let attrs: [CFString: Any] = [

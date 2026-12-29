@@ -28,7 +28,7 @@ jobs:
   analyzers:
     name: Python analyzers and project checks
     runs-on: macos-latest
-    timeout-minutes: 10
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -39,3 +39,11 @@ jobs:
         run: python3 -B Scripts/check-project.py
       - name: Verify benchmark tables
         run: python3 -B Scripts/verify-report.py
+      - name: Check for local identifiers and paths
+        run: python3 -B Scripts/privacy_audit.py
+      - name: Verify release packages on main before tagging
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        run: |
+          set -euo pipefail
+          tag=$(python3 -c 'import json; print("v" + json.load(open("altstore-source.json"))["apps"][0]["versions"][0]["version"])')
+          python3 -B Scripts/release.py "$tag" --preflight

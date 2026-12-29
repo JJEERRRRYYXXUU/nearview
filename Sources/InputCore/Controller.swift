@@ -84,6 +84,30 @@ public final class RemoteController: @unchecked Sendable {
         }
         return true
     }
+    /// A chord cannot continue under a new grant if the host revokes and
+    /// reapproves while its transitions are in flight. Abort a partial send
+    /// with a release so a successful down never depends on a later tap.
+    @discardableResult public func sequence(_ actions: [RemoteAction]) -> Bool {
+        let original = state.snapshot
+        guard original.available, original.token != 0, (1...10).contains(actions.count) else { return false }
+        for action in actions {
+            guard
+                transmitAction({ current in
+                    guard current.token == original.token, current.generation == original.generation else { return nil }
+                    return action
+                })
+            else {
+                let release = state.withLock { s -> Bool in
+                    guard s.token == original.token else { return false }
+                    s.token = 0
+                    return true
+                }
+                if release, let packet = try? Packet(.release, session: session, id: nonce()) { _ = transmit(packet) }
+                return false
+            }
+        }
+        return true
+    }
     private func transmitAction(_ prepare: (inout State) -> RemoteAction?) -> Bool {
         let now = Mono.ns
         let message = state.withLock { s -> Packet? in

@@ -5,7 +5,9 @@ from pathlib import Path
 from unittest import TestCase
 from unittest.mock import patch
 
-from simulator import APP, PROBE, device_info, validate_bundle, validate_stream, validate_verification
+from simulator import (
+    APP, PROBE, device_info, simulator_report, validate_bundle, validate_stream, validate_verification,
+)
 
 
 class SimulatorTests(TestCase):
@@ -23,6 +25,35 @@ class SimulatorTests(TestCase):
                 self.assertEqual(result["runtime"], "com.apple.CoreSimulator.SimRuntime.iOS-27-3")
                 self.assertEqual(result["h264"]["portrait"]["appearance"], "light")
                 self.assertEqual(result["hevc"]["portrait"]["appearance"], "dark")
+
+    def test_companion_replay(self):
+        runs = json.loads((Path(__file__).resolve().parents[1] / "Benchmarks/ios-simulator-v02.json").read_text())
+        self.assertEqual({r["device"] for r in runs}, {"iPhone-17e", "iPhone-18-Pro"})
+        report = simulator_report(runs)
+        self.assertIn("Opus sent / decoded", report)
+        startup = [run[c]["resume"]["startup"] for run in runs for c in ("h264", "hevc")]
+        self.assertIn(f"{max(row['maxMainGapUS'] for row in startup) / 1000:.2f} ms", report)
+        with patch.dict(startup[0], {"firstDecodeToSubmitUS": True}), self.assertRaises(RuntimeError):
+            simulator_report(runs)
+        for target in (runs[0], runs[0]["h264"]["left"], runs[0]["hevc"]["resume"]["startup"]):
+            with patch.dict(target, {"name": "unexpected"}), self.assertRaises(RuntimeError):
+                simulator_report(runs)
+        for result in runs:
+            self.assertEqual(result["runtime"], "com.apple.CoreSimulator.SimRuntime.iOS-27-3")
+            validate_verification(result)
+            for codec in ("h264", "hevc"):
+                stream = result[codec]
+                self.assertIn("opus", stream)
+                for section, fields in (
+                    ("dev-portrait", {"idleKbps": 1}), ("dev-portrait", {"markers": 0}),
+                    ("dev-portrait", {"muted": "private"}), ("resume", {"hwDecode": "private"}),
+                    ("portrait", {"frame": [0, 2, float("nan"), 3]}),
+                    ("macros", {"text": "private"}), ("overlay", {"qr": False}),
+                    ("resume", {"decodedOpus": 0}), ("dev-landscape", {"viewOnlyBlocked": False}),
+                ):
+                    with self.subTest(section=section, fields=fields), patch.dict(stream[section], fields):
+                        with self.assertRaises(RuntimeError):
+                            validate_stream(stream)
 
     def test_iphone_only(self):
         runtime = self.run_record["runtime"]
@@ -46,6 +77,7 @@ class SimulatorTests(TestCase):
             "MinimumOSVersion": "17.4",
             "NSBonjourServices": ["_nearview._udp"],
             "NSLocalNetworkUsageDescription": "Connect on Wi-Fi",
+            "NSCameraUsageDescription": "Scan a pairing code",
             "CADisableMinimumFrameDurationOnPhone": True,
             "UIApplicationSceneManifest": {"UIApplicationSupportsMultipleScenes": False},
             "UISupportedInterfaceOrientations": [
@@ -58,6 +90,8 @@ class SimulatorTests(TestCase):
             ("CFBundleSupportedPlatforms", ["iPhoneOS"]),
             ("NSBonjourServices", []),
             ("NSLocalNetworkUsageDescription", " "),
+            ("NSCameraUsageDescription", ""),
+            ("NSMicrophoneUsageDescription", "Record"),
             ("UIBackgroundModes", ["audio"]),
             ("UIApplicationSceneManifest", {"UIApplicationSupportsMultipleScenes": True}),
             ("UISupportedInterfaceOrientations", ["UIInterfaceOrientationPortrait"]),

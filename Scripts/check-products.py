@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Read-only checks for the locally built Mac apps and the Catalyst cross-check executable."""
+"""Inspect Mac, Catalyst and optionally unsigned device builds, without launching the apps."""
 
 from pathlib import Path
 import argparse
@@ -20,7 +20,19 @@ def output(*args):
 
 
 def product(name, platform):
-    if platform == "Catalyst":
+    if platform == "iPhoneOS":
+        app = Path(".build/unsigned/Build/Products/Release-iphoneos") / (name + ".app")
+        binary = app / name
+        info = plistlib.loads((app / "Info.plist").read_bytes())
+        check(
+            info["CFBundleSupportedPlatforms"] == ["iPhoneOS"] and info["UIDeviceFamily"] == [1]
+            and info["MinimumOSVersion"] == "17.4" and info["CFBundleShortVersionString"] == "0.2.0"
+            and info["NSLocalNetworkUsageDescription"].strip() and info["NSCameraUsageDescription"].strip()
+            and not info.get("UIBackgroundModes") and "NSMicrophoneUsageDescription" not in info
+            and not (app / "embedded.mobileprovision").exists() and not (app / "_CodeSignature").exists(),
+            "Unexpected iPhoneOS build, permission or signing metadata",
+        )
+    elif platform == "Catalyst":
         binary = Path(".build/catalyst") / name
     else:
         app = Path(".build/apps") / (name + ".app")
@@ -28,7 +40,8 @@ def product(name, platform):
         subprocess.run(["codesign", "--verify", "--strict", str(app)], check=True)
         info = plistlib.loads((app / "Contents/Info.plist").read_bytes())
         check(
-            info["CFBundleExecutable"] == name and info["NSLocalNetworkUsageDescription"],
+            info["CFBundleExecutable"] == name and info["NSLocalNetworkUsageDescription"]
+            and info["CFBundleShortVersionString"] == "0.2.0",
             name + " bundle metadata",
         )
         if name == "NearviewHost":
@@ -44,10 +57,12 @@ def product(name, platform):
         "/PrivateFrameworks/" not in deps and "/.build/" not in "\n".join(deps.splitlines()[1:]),
         name + " nonportable linkage",
     )
-    for framework in ["VideoToolbox", "Network", "Security"]:
+    for framework in ["VideoToolbox", "Network", "Security", "AudioToolbox", "CoreImage"]:
         check(framework + ".framework" in deps, f"{name} missing {framework}")
     symbols = output("nm", "-u", binary)
     required = [
+        "_AudioConverterNew",
+        "_AudioConverterFillComplexBuffer",
         "_SecItemAdd",
         "_SecItemCopyMatching",
         "_SecItemDelete",
@@ -69,6 +84,8 @@ def product(name, platform):
     else:
         required.extend(
             [
+                "_OBJC_CLASS_$_AVAudioEngine",
+                "_OBJC_CLASS_$_AVAudioSourceNode",
                 "_MTLCreateSystemDefaultDevice",
                 "_VTDecompressionSessionCreate",
                 "_kVTVideoDecoderSpecification_RequireHardwareAcceleratedVideoDecoder",
@@ -81,7 +98,9 @@ def product(name, platform):
             "_CGEventPost" not in symbols and "ScreenCaptureKit.framework" not in deps,
             name + " viewer unexpectedly owns capture or input posting",
         )
-    if platform != "Catalyst":
+    if platform == "iPhoneOS":
+        required.extend(["DataScannerViewController", "_OBJC_CLASS_$_AVCaptureDevice"])
+    if platform == "macOS":
         required.extend(["_CGPreflightScreenCaptureAccess", "_AXIsProcessTrusted"])
     for marker in required:
         check(marker in symbols, name + " missing linked symbol " + marker)
@@ -107,6 +126,9 @@ def product(name, platform):
         "WiFiSource",
         "wifi-source",
         "PhoneSource",
+        "ToneSource",
+        "CompanionChecks",
+        "TouchFixture",
         "nv-viewer",
         "nv-host",
         "BenchmarkWindow",
@@ -117,11 +139,11 @@ def product(name, platform):
 
 def repository():
     for example in [
-        "Apps/PhoneViewer/Signing.local.xcconfig",
+        "Apps/PhoneViewer/example.local.xcconfig",
         ".build/toolchain/bin/swift",
         ".build/ios-pass/native-example/h264/portrait.png",
         ".build/apps/NearviewHost.app/Contents/MacOS/NearviewHost",
-        ".build/handoff/Nearview-v0.1-source.zip",
+        ".build/handoff/Nearview-v0.2-source.zip",
         ".build/reports/nearview-session-test.md",
         ".build/reports/wifi-check/trial/phone.json",
         ".build/wifi/DerivedData/Build/Products/Release-iphoneos/NearviewPhone.app",
@@ -176,9 +198,12 @@ if __name__ == "__main__":
         action="store_true",
         help="Check just the two built Mac apps. This works on a source copy without Git metadata or Catalyst.",
     )
+    parser.add_argument("--iphoneos", action="store_true", help="Also verify the unsigned iPhone Release build")
     args = parser.parse_args()
     product("NearviewHost", "macOS")
     product("NearviewMac", "macOS")
+    if args.iphoneos:
+        product("NearviewPhone", "iPhoneOS")
     if not args.mac_only:
         product("NearviewPhone", "Catalyst")
         repository()

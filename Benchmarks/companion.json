@@ -1,0 +1,370 @@
+[
+  {
+    "activeKbps": 4601,
+    "audioDrops": 0,
+    "codec": "h264_realtime",
+    "dirtyToActiveMS": 0.003791,
+    "dirtyToDecodeMS": 7.940166,
+    "finalMotionEdgeMAE": 0.523233339250143,
+    "idleCallbacks": 65,
+    "idleFrames": 0,
+    "idleKbps": 0,
+    "refinedEdgeMAE": 0.37750478275447213,
+    "refinementCount": 1,
+    "videoMS": {
+      "n": 172,
+      "p50": 6.768416,
+      "p95": 7.7955
+    }
+  },
+  {
+    "activeKbps": 4595,
+    "audioDrops": 0,
+    "codec": "h264_realtime",
+    "dirtyToActiveMS": 0.00325,
+    "dirtyToDecodeMS": 8.114083,
+    "finalMotionEdgeMAE": 0.5348115465151062,
+    "idleCallbacks": 65,
+    "idleFrames": 0,
+    "idleKbps": 0,
+    "opusDecodeMS": {
+      "n": 452,
+      "p50": 0.265041,
+      "p95": 0.337708
+    },
+    "refinedEdgeMAE": 0.3848913151859607,
+    "refinementCount": 1,
+    "simulatedRenderMS": {
+      "n": 451,
+      "p50": 19.897166,
+      "p95": 22.732875
+    },
+    "videoMS": {
+      "n": 171,
+      "p50": 6.776542,
+      "p95": 7.737708
+    }
+  },
+  {
+    "activeKbps": 4064,
+    "audioDrops": 0,
+    "codec": "hevc_realtime",
+    "dirtyToActiveMS": 0.003917,
+    "dirtyToDecodeMS": 9.210458,
+    "finalMotionEdgeMAE": 0.39050697197404494,
+    "idleCallbacks": 65,
+    "idleFrames": 0,
+    "idleKbps": 0,
+    "refinedEdgeMAE": 0.3338806382265349,
+    "refinementCount": 1,
+    "videoMS": {
+      "n": 172,
+      "p50": 7.565958,
+      "p95": 8.136833
+    }
+  },
+  {
+    "activeKbps": 4043,
+    "audioDrops": 0,
+    "codec": "hevc_realtime",
+    "dirtyToActiveMS": 0.003833,
+    "dirtyToDecodeMS": 9.087875,
+    "finalMotionEdgeMAE": 0.3898020739854422,
+    "idleCallbacks": 65,
+    "idleFrames": 0,
+    "idleKbps": 0,
+    "opusDecodeMS": {
+      "n": 452,
+      "p50": 0.260042,
+      "p95": 0.318125
+    },
+    "refinedEdgeMAE": 0.3423521786818227,
+    "refinementCount": 1,
+    "simulatedRenderMS": {
+      "n": 450,
+      "p50": 19.841542,
+      "p95": 21.915875
+    },
+    "videoMS": {
+      "n": 171,
+      "p50": 7.593083,
+      "p95": 8.0675
+    }
+  },
+  {
+    "activeKbps": 4041,
+    "audioDrops": 0,
+    "codec": "hevc_realtime",
+    "dirtyToActiveMS": 0.002958,
+    "dirtyToDecodeMS": 8.069125,
+    "finalMotionEdgeMAE": 0.3898020739854422,
+    "idleCallbacks": 65,
+    "idleFrames": 0,
+    "idleKbps": 0,
+    "opusDecodeMS": {
+      "n": 452,
+      "p50": 0.242,
+      "p95": 0.322083
+    },
+    "refinedEdgeMAE": 0.3423521786818227,
+    "refinementCount": 1,
+    "simulatedRenderMS": {
+      "n": 450,
+      "p50": 20.375041,
+      "p95": 21.935958
+    },
+    "videoMS": {
+      "n": 171,
+      "p50": 7.480958,
+      "p95": 8.078333
+    }
+  },
+  {
+    "activeKbps": 4046,
+    "audioDrops": 0,
+    "codec": "hevc_realtime",
+    "dirtyToActiveMS": 0.004,
+    "dirtyToDecodeMS": 8.733375,
+    "finalMotionEdgeMAE": 0.3898020739854422,
+    "idleCallbacks": 65,
+    "idleFrames": 0,
+    "idleKbps": 0,
+    "refinedEdgeMAE": 0.3423521786818227,
+    "refinementCount": 1,
+    "videoMS": {
+      "n": 171,
+      "p50": 7.493,
+      "p95": 8.038333
+    }
+  },
+  {
+    "activeKbps": 4596,
+    "audioDrops": 0,
+    "codec": "h264_realtime",
+    "dirtyToActiveMS": 0.00375,
+    "dirtyToDecodeMS": 8.313292,
+    "finalMotionEdgeMAE": 0.5348115465151062,
+    "idleCallbacks": 65,
+    "idleFrames": 0,
+    "idleKbps": 0,
+    "opusDecodeMS": {
+      "n": 453,
+      "p50": 0.24,
+      "p95": 0.31275
+    },
+    "refinedEdgeMAE": 0.3848913151859607,
+    "refinementCount": 1,
+    "simulatedRenderMS": {
+      "n": 451,
+      "p50": 20.32975,
+      "p95": 22.708791
+    },
+    "videoMS": {
+      "n": 171,
+      "p50": 6.619458,
+      "p95": 7.671166
+    }
+  },
+  {
+    "activeKbps": 4598,
+    "audioDrops": 0,
+    "codec": "h264_realtime",
+    "dirtyToActiveMS": 0.003875,
+    "dirtyToDecodeMS": 8.028,
+    "finalMotionEdgeMAE": 0.5348115465151062,
+    "idleCallbacks": 65,
+    "idleFrames": 0,
+    "idleKbps": 0,
+    "refinedEdgeMAE": 0.3848913151859607,
+    "refinementCount": 1,
+    "videoMS": {
+      "n": 171,
+      "p50": 6.607375,
+      "p95": 7.556208
+    }
+  },
+  {
+    "activeKbps": 4600,
+    "audioDrops": 0,
+    "codec": "h264_realtime",
+    "dirtyToActiveMS": 0.00325,
+    "dirtyToDecodeMS": 8.256542,
+    "finalMotionEdgeMAE": 0.5348115465151062,
+    "idleCallbacks": 65,
+    "idleFrames": 0,
+    "idleKbps": 0,
+    "refinedEdgeMAE": 0.3848913151859607,
+    "refinementCount": 1,
+    "videoMS": {
+      "n": 171,
+      "p50": 6.6665,
+      "p95": 7.480083
+    }
+  },
+  {
+    "activeKbps": 4595,
+    "audioDrops": 0,
+    "codec": "h264_realtime",
+    "dirtyToActiveMS": 0.002833,
+    "dirtyToDecodeMS": 7.871291,
+    "finalMotionEdgeMAE": 0.5348115465151062,
+    "idleCallbacks": 65,
+    "idleFrames": 0,
+    "idleKbps": 0,
+    "opusDecodeMS": {
+      "n": 452,
+      "p50": 0.241,
+      "p95": 0.309209
+    },
+    "refinedEdgeMAE": 0.3848913151859607,
+    "refinementCount": 1,
+    "simulatedRenderMS": {
+      "n": 450,
+      "p50": 20.830667,
+      "p95": 21.960083
+    },
+    "videoMS": {
+      "n": 171,
+      "p50": 6.622834,
+      "p95": 7.580542
+    }
+  },
+  {
+    "activeKbps": 4044,
+    "audioDrops": 0,
+    "codec": "hevc_realtime",
+    "dirtyToActiveMS": 0.0035,
+    "dirtyToDecodeMS": 8.331041,
+    "finalMotionEdgeMAE": 0.3898020739854422,
+    "idleCallbacks": 65,
+    "idleFrames": 0,
+    "idleKbps": 0,
+    "refinedEdgeMAE": 0.3423521786818227,
+    "refinementCount": 1,
+    "videoMS": {
+      "n": 171,
+      "p50": 7.470458,
+      "p95": 8.182542
+    }
+  },
+  {
+    "activeKbps": 4042,
+    "audioDrops": 0,
+    "codec": "hevc_realtime",
+    "dirtyToActiveMS": 0.003291,
+    "dirtyToDecodeMS": 9.028208,
+    "finalMotionEdgeMAE": 0.3898020739854422,
+    "idleCallbacks": 65,
+    "idleFrames": 0,
+    "idleKbps": 0,
+    "opusDecodeMS": {
+      "n": 453,
+      "p50": 0.245875,
+      "p95": 0.320291
+    },
+    "refinedEdgeMAE": 0.3423521786818227,
+    "refinementCount": 1,
+    "simulatedRenderMS": {
+      "n": 451,
+      "p50": 20.097,
+      "p95": 22.486
+    },
+    "videoMS": {
+      "n": 171,
+      "p50": 7.4675,
+      "p95": 8.023375
+    }
+  },
+  {
+    "activeKbps": 4040,
+    "audioDrops": 0,
+    "codec": "hevc_realtime",
+    "dirtyToActiveMS": 0.004625,
+    "dirtyToDecodeMS": 9.004041,
+    "finalMotionEdgeMAE": 0.3898020739854422,
+    "idleCallbacks": 65,
+    "idleFrames": 0,
+    "idleKbps": 0,
+    "opusDecodeMS": {
+      "n": 452,
+      "p50": 0.235958,
+      "p95": 0.309459
+    },
+    "refinedEdgeMAE": 0.3423521786818227,
+    "refinementCount": 1,
+    "simulatedRenderMS": {
+      "n": 450,
+      "p50": 20.418708,
+      "p95": 21.96975
+    },
+    "videoMS": {
+      "n": 171,
+      "p50": 7.474458,
+      "p95": 8.033375
+    }
+  },
+  {
+    "activeKbps": 4044,
+    "audioDrops": 0,
+    "codec": "hevc_realtime",
+    "dirtyToActiveMS": 0.004333,
+    "dirtyToDecodeMS": 9.084667,
+    "finalMotionEdgeMAE": 0.3898020739854422,
+    "idleCallbacks": 65,
+    "idleFrames": 0,
+    "idleKbps": 0,
+    "refinedEdgeMAE": 0.3423521786818227,
+    "refinementCount": 1,
+    "videoMS": {
+      "n": 171,
+      "p50": 7.501334,
+      "p95": 7.909208
+    }
+  },
+  {
+    "activeKbps": 4596,
+    "audioDrops": 0,
+    "codec": "h264_realtime",
+    "dirtyToActiveMS": 0.003292,
+    "dirtyToDecodeMS": 8.002667,
+    "finalMotionEdgeMAE": 0.5348115465151062,
+    "idleCallbacks": 65,
+    "idleFrames": 0,
+    "idleKbps": 0,
+    "opusDecodeMS": {
+      "n": 452,
+      "p50": 0.237708,
+      "p95": 0.310542
+    },
+    "refinedEdgeMAE": 0.3848913151859607,
+    "refinementCount": 1,
+    "simulatedRenderMS": {
+      "n": 450,
+      "p50": 20.803125,
+      "p95": 21.3
+    },
+    "videoMS": {
+      "n": 171,
+      "p50": 6.650834,
+      "p95": 7.764542
+    }
+  },
+  {
+    "activeKbps": 4597,
+    "audioDrops": 0,
+    "codec": "h264_realtime",
+    "dirtyToActiveMS": 0.003625,
+    "dirtyToDecodeMS": 8.265625,
+    "finalMotionEdgeMAE": 0.5348115465151062,
+    "idleCallbacks": 65,
+    "idleFrames": 0,
+    "idleKbps": 0,
+    "refinedEdgeMAE": 0.3848913151859607,
+    "refinementCount": 1,
+    "videoMS": {
+      "n": 171,
+      "p50": 6.660958,
+      "p95": 7.727333
+    }
+  }
+]

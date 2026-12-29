@@ -1,0 +1,172 @@
+#!/usr/bin/env python3
+"""Build and inspect a private Nearview release, without credentials or publication."""
+
+import argparse
+import hashlib
+import json
+from pathlib import Path
+import os
+import plistlib
+import subprocess
+import sys
+import tempfile
+import zipfile
+
+from altstore import ROOT, SOURCE_FILE, TAG, require, read_ipa, validate
+from privacy_audit import artifact, tracked
+
+BUILD = ROOT / ".build"
+MACS = ("NearviewHost", "NearviewMac")
+
+
+def command(*args, **kwargs):
+    subprocess.run(args, cwd=ROOT, check=True, **kwargs)
+
+
+def build(folder, product, tag):
+    phone = product == "NearviewPhone"
+    platform, sdk = ("iOS", "iphoneos") if phone else ("macOS", "macosx")
+    data = folder / sdk
+    # Ignore injected machine overrides. Do not ask Xcode to access an account.
+    env = {k: v for k, v in os.environ.items() if k not in {
+        "XCODE_XCCONFIG_FILE", "DEVELOPMENT_TEAM", "CODE_SIGN_IDENTITY", "PROVISIONING_PROFILE_SPECIFIER",
+        "GH_TOKEN", "GITHUB_TOKEN",
+    }}
+    args = [
+        "xcodebuild", "-quiet", "-project", "Nearview.xcodeproj", "-scheme", product, "-configuration", "Release",
+        "-sdk", sdk, "-destination", f"generic/platform={platform}", "-derivedDataPath", data,
+        "-disableAutomaticPackageResolution", "CODE_SIGNING_ALLOWED=NO", "CODE_SIGNING_REQUIRED=NO",
+        "CODE_SIGN_IDENTITY=", "DEVELOPMENT_TEAM=", "PROVISIONING_PROFILE_SPECIFIER=", "ARCHS=arm64",
+        "ONLY_ACTIVE_ARCH=NO", "COMPILER_INDEX_STORE_ENABLE=NO",
+        "build",
+    ]
+    print(f"Building {product} for {platform}", flush=True)
+    command(*args, env=env)
+    result = data / "Build/Products" / ("Release-iphoneos" if phone else "Release") / (product + ".app")
+    require(result.is_dir() and not result.is_symlink(), "No Release app")
+    contents = result if phone else result / "Contents"
+    info = plistlib.loads((contents / "Info.plist").read_bytes())
+    require(info["CFBundleShortVersionString"] == tag[1:] and info["CFBundleExecutable"] == product,
+            "Tag must match Xcode marketing version")
+    binary = (contents if phone else contents / "MacOS") / product
+    require(not any(path.is_symlink() or path.name in {"embedded.mobileprovision", "_CodeSignature"}
+                    for path in result.rglob("*")), "Unexpected signing or symlink in build")
+    libs = subprocess.check_output(["xcrun", "otool", "-L", binary], text=True).splitlines()[1:]
+    require(libs and all(line.strip().startswith(("/System/Library/Frameworks/", "/usr/lib/", "@rpath/libswift"))
+                         for line in libs), "Unexpected non-system dependency")
+    require("arm64" == subprocess.check_output(["xcrun", "lipo", "-archs", binary], text=True).strip(),
+            "Expected Apple Silicon")
+    # Release products can still contain local object paths in their debug maps.
+    command("xcrun", "strip", "-S", binary)
+    if not phone:
+        command("codesign", "--force", "--sign", "-", "--timestamp=none", result)
+        check_mac(result, product, tag)
+    return result
+
+
+def check_mac(app, product, tag):
+    command("codesign", "--verify", "--strict", "--deep", app)
+    signature = subprocess.check_output(["codesign", "-dv", "--verbose=4", app], stderr=subprocess.STDOUT)
+    require(b"Signature=adhoc" in signature and b"TeamIdentifier=not set" in signature, "Not ad-hoc signed")
+    info = plistlib.loads((app / "Contents/Info.plist").read_bytes())
+    expected = "local.nearview.host" if product == "NearviewHost" else "local.nearview.viewer"
+    require(info["CFBundleIdentifier"] == expected and info["CFBundleShortVersionString"] == tag[1:]
+            and info["CFBundleExecutable"] == product and info["LSMinimumSystemVersion"] == "14.0",
+            "Unexpected Mac bundle metadata")
+
+
+def ipa_from(app, output):
+    # A stored archive has deterministic offsets and size across zlib versions.
+    # All entries use UNIX modes, a fixed ZIP timestamp and a single Payload root.
+    with zipfile.ZipFile(output, "x", compression=zipfile.ZIP_STORED) as archive:
+        for file in sorted(app.rglob("*")):
+            if file.is_dir():
+                continue
+            entry = zipfile.ZipInfo("Payload/" + app.name + "/" + file.relative_to(app).as_posix())
+            entry.create_system = 3
+            entry.external_attr = (0o100755 if file.name == "NearviewPhone" else 0o100644) << 16
+            archive.writestr(entry, file.read_bytes())
+
+
+def checksums(files):
+    return "".join(f"{hashlib.sha256(path.read_bytes()).hexdigest()}  {path.name}\n" for path in sorted(files))
+
+
+def verify(folder, tag, preflight=False):
+    manifest = folder / SOURCE_FILE.name
+    ipa = folder / f"NearviewPhone-{tag}-unsigned.ipa"
+    archives = {folder / f"{product}-{tag}-macos.zip": product for product in MACS}
+    icon, sums = folder / "Nearview.png", folder / "SHA256SUMS.txt"
+    payload = {ipa, manifest, icon, *archives}
+    require(set(folder.iterdir()) == payload | {sums}, "Unexpected or missing release file")
+    for file in folder.iterdir():
+        artifact(file)
+    require(sums.read_text() == checksums(payload), "SHA256SUMS mismatch")
+    require(icon.read_bytes()[:8] == b"\x89PNG\r\n\x1a\n", "Missing source icon")
+    source = json.loads(manifest.read_text())
+    validate(source, ipa, tag)
+    if preflight:
+        # An Xcode change can change the byte count. Compare all other metadata
+        # before tagging, without updating the checkout or publishing anything.
+        tracked_source = json.loads(SOURCE_FILE.read_text())
+        entry = tracked_source["apps"][0]["versions"][0]
+        if entry["size"] != ipa.stat().st_size:
+            print(f"::warning::Update the feed before tagging. Hosted IPA size = {ipa.stat().st_size}")
+            entry["size"] = ipa.stat().st_size
+        require(source == tracked_source, "Feed metadata drift")
+    else:
+        require(manifest.read_bytes() == SOURCE_FILE.read_bytes(), "Release source differs from tracked source")
+    for path, product in archives.items():
+        with tempfile.TemporaryDirectory(dir=BUILD) as scratch:
+            command("ditto", "-x", "-k", path, scratch)
+            app = Path(scratch) / (product + ".app")
+            require(set(Path(scratch).iterdir()) == {app}, "Unexpected ZIP root")
+            check_mac(app, product, tag)
+    print("Verified three apps, permissions, source, icon, checksums and privacy for", tag, flush=True)
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("tag")
+    parser.add_argument("--out", type=Path, default=BUILD / "distribution")
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--preflight", action="store_true", help="Rehearse a build and report CI size changes")
+    mode.add_argument("--verify", action="store_true", help="Check a complete downloaded release")
+    mode.add_argument("--phone-only", action="store_true", help="Build the IPA before updating a source")
+    args = parser.parse_args()
+    require(TAG.fullmatch(args.tag), "Expected vMAJOR.MINOR.PATCH")
+    tracked()
+    BUILD.mkdir(exist_ok=True)
+    output = args.out.resolve()
+    if args.verify:
+        verify(output, args.tag)
+        return
+    require(BUILD.resolve() in output.parents, "Build under the ignored output directory")
+    output.mkdir(parents=True, exist_ok=True)
+    require(not any(output.iterdir()), "Choose an empty release directory")
+    with tempfile.TemporaryDirectory(dir=BUILD) as temporary:
+        work = Path(temporary)
+        phone = build(work, "NearviewPhone", args.tag)
+        ipa = output / f"NearviewPhone-{args.tag}-unsigned.ipa"
+        ipa_from(phone, ipa)
+        read_ipa(ipa, args.tag)
+        print(f"Unsigned IPA size = {ipa.stat().st_size}", flush=True)
+        if args.phone_only:
+            return
+        feed = output / SOURCE_FILE.name
+        command(sys.executable, "-B", "Scripts/update-altstore-source.py",
+                "--ipa", ipa, "--tag", args.tag, "--output", feed)
+        if not args.preflight:
+            require(feed.read_bytes() == SOURCE_FILE.read_bytes(), "Update the tracked feed before tagging")
+        command("xcrun", "swift", "Scripts/SourceIcon.swift", output / "Nearview.png")
+        for product in MACS:
+            app = build(work, product, args.tag)
+            command("ditto", "-c", "-k", "--sequesterRsrc", "--keepParent", app,
+                    output / f"{product}-{args.tag}-macos.zip")
+        listing = checksums(output.iterdir())
+        (output / "SHA256SUMS.txt").write_text(listing)
+        verify(output, args.tag, args.preflight)
+
+
+if __name__ == "__main__":
+    main()

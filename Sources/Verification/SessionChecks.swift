@@ -322,7 +322,8 @@ extension SessionChecks {
         try require(
             capabilities.contains(.metrics) && !capabilities.contains(.interaction)
                 && !Capabilities.phone.contains(.metrics), "metrics permission or phone capability changed")
-        try mustReject("unknown capability") { _ = try Capabilities(wire: Data([0, 0x4F])) }
+        let future = try Capabilities(wire: Data([0x80, 0x0F]))
+        try require(future == .viewer, "unknown bits must not grant authority")
         let m = SessionMetrics()
         m.setDisplay(.on)
         m.setDecoder(true)

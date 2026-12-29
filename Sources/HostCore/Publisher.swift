@@ -7,24 +7,60 @@ import TransportCore
 /// The host app creates one publisher only after an explicit local start action.
 /// Capture begins after a mutually authenticated hello with compatible capabilities.
 public final class Publisher: @unchecked Sendable {
+    private struct Job {
+        enum Reason { case capture, refine, recovery }
+        let frame: RawFrame
+        let reason: Reason
+    }
+    private struct Flight {
+        let started: UInt64, pacingNS: UInt64
+        let sync: Bool
+        let bytes: Int
+        var expected: UInt64 { started &+ pacingNS }
+    }
     private struct State {
+        var policy: PathController
+        var pacer = VideoPacer()
+        var sending: UInt64?
+        var needsSync = false
+        var lastRTT: UInt64 = 0
+        var deferredAt: UInt64?
+        var retries = 0
+        var cadence = VideoCadence()
+        var latest: RawFrame?
+        var encodedID: UInt64 = 0
+        var retry: Job.Reason?
         var closed = false, session: UInt64 = 0
         var link: QUICLink?
-        var pending = [UInt64: UInt64]()
+        var pending = [UInt64: Flight]()
         var refresh = RefreshGate()
         var active = false, acceptsInput = false, reportedLoss = false, metrics = false
+        var negotiated: Capabilities = []
         var thermal = 0
         var ackMS = 0.0
-        var currentRate = 0
         var lastContact: UInt64 = 0
         var firstAuth: UInt64 = 0
+        var challenge: (UInt64, Capabilities)?
+        var captureStart: Task<Void, Never>?
     }
-    private let state = Locked(State())
-    private let encoder: VideoEncoder, listener: QUICHost, source: FrameSource, trace: Trace
+    private let state: Locked<State>
+    private let supported: Capabilities
+    let sharingGeneration: UInt64?
+    var onDrained: (() -> Void)?
+    private let profile: QualityProfile
+    public let clipboard: ClipboardChannel
+    private let audio: AudioSender?
+    public var negotiated: Capabilities { state.snapshot.negotiated }
+    private let listener: QUICHost, source: FrameSource, trace: Trace
+    private let encoders: Locked<VideoEncoder>
+    private var encoder: VideoEncoder { encoders.snapshot }
+    private let preferHEVC: Bool, loopback: Bool
+    private let requested: VideoSpec
+    private let tuning: EncoderTuning
+    private var appliedKbps: Int, appliedWAN: Bool
     private var sent: VideoConfig?, sequence: UInt64 = 0
-    private var adaptation: BitrateController
     public let geometry: Geometry
-    private var worker: LatestWorker<RawFrame>!
+    private var worker: LatestWorker<Job>!
     private let monitor: DispatchSourceTimer
     public var onListening: ((UInt16) -> Void)?
     public var onViewing: ((UInt64) -> Void)?
@@ -37,42 +73,65 @@ public final class Publisher: @unchecked Sendable {
     public var acceptsInput: Bool { state.snapshot.acceptsInput }
     public var pending: Int { state.withLock { $0.pending.count } }
     public var measuredTransfer: QUICLink.Transfer? { state.snapshot.link?.measuredTransfer }
-    public var currentRate: Int { state.snapshot.currentRate }
+    public var targetKbps: Int { state.withLock { $0.policy.targetKbps } }
+    public var currentRate: Int { (targetKbps + 500) / 1000 }
+    public var path: PathStatistics { state.withLock { $0.policy.statistics } }
     public var dropped: Int { worker.replaced + trace.total(.dropped) }
     public init(
         source: FrameSource, spec: VideoSpec, lan: LAN, port: UInt16 = QUICLink.port, identity: DeviceIdentity,
-        peer: Fingerprint, trace: Trace, tuning: EncoderTuning = .standard, advertise: Bool = false
+        peer: Fingerprint, trace: Trace, tuning: EncoderTuning = .standard, advertise: Bool = false,
+        audioEnabled: Bool = true, profile: QualityProfile = .balanced, features: Capabilities = .extensionsV2,
+        preferHEVC: Bool = false, revisions: [WireRevision] = WireRevision.allCases, sharing: ArmedHost? = nil
     ) throws {
+        clipboard = ClipboardChannel(trace: trace)
+        let wantsAudio = audioEnabled && features.contains(.audioOpusV1) && source is AudioFrameSource
+        audio = wantsAudio ? try? AudioSender(trace: trace) : nil
+        if wantsAudio && audio == nil { trace.mark(.audioUnavailable) }
+        var offers = Capabilities.phone.union(trace.metrics == nil ? [] : .metrics)
+            .union(features.intersection(.extensionsV2))
+        if audio == nil { offers.remove(.audioOpusV1) }
+        if offers.contains(.pathStatsV1) { offers.insert(.viaOverlay) }
+        supported = offers
         self.source = source
+        self.profile = profile
         self.trace = trace
         geometry = try Geometry(nonce(), width: spec.width, height: spec.height)
         var options = tuning
         options.limitNetworkBursts = !lan.loopback
-        encoder = try VideoEncoder(spec, tuning: options)
+        self.preferHEVC = preferHEVC
+        loopback = lan.loopback
+        let policy = PathController(ceilingMbps: spec.mbps, overlay: lan.overlay, fps: spec.fps, loopback: lan.loopback)
+        options.wanBudget = policy.budget
+        requested = spec
+        self.tuning = options
+        state = Locked(State(policy: policy))
+        encoders = Locked(try VideoEncoder(spec, tuning: options))
+        appliedKbps = policy.targetKbps
+        appliedWAN = policy.budget != nil
         trace.metrics?.configure(spec)
-        adaptation = BitrateController(ceiling: spec.mbps)
-        listener = try QUICHost(lan: lan, port: port, identity: identity, peer: peer, advertise: advertise)
+        sharingGeneration = sharing?.generation
+        if let sharing {
+            guard sharing.lan == lan, sharing.peer == peer else { throw Fault.unauthorized }
+            listener = sharing.listener
+        } else {
+            listener = try QUICHost(
+                lan: lan, port: port, identity: identity, peer: peer, advertise: advertise, revisions: revisions)
+        }
         // An inactive dispatch source cannot be released if initialization throws.
         monitor = DispatchSource.makeTimerSource(
             queue: DispatchQueue(label: "nearview.watchdog", qos: .userInteractive))
         state.withLock {
-            $0.currentRate = spec.mbps
             $0.refresh.request()
         }
-        trace.mark(.bitrate, count: spec.mbps)
+        trace.features.path.update(policy.statistics)
+        trace.mark(.bitrate, count: currentRate)
         worker = LatestWorker(label: "nearview.encode") { [weak self] frame in self?.encode(frame) }
         monitor.schedule(deadline: .now() + 0.05, repeating: .milliseconds(50))
         monitor.setEventHandler { [weak self] in self?.tick() }
         monitor.resume()
     }
     public func start() {
-        guard
-            state.withLock({ s in
-                if s.active || s.closed { return false }
-                s.active = true
-                return true
-            })
-        else { return }
+        guard sharingGeneration == nil, begin() else { return }
         listener.onReady = { [weak self] p in self?.onListening?(p) }
         listener.onFailure = { [weak self] reason in self?.stop(reason) }
         listener.onAccept = { [weak self] link in
@@ -80,21 +139,38 @@ public final class Publisher: @unchecked Sendable {
                 link.close()
                 return
             }
-            let admitted = self.state.withLock { s in
-                guard s.active, !s.closed, s.link == nil else { return false }
-                s.link = link
-                s.firstAuth = Mono.ns
-                return true
-            }
-            guard admitted else {
-                link.close()
-                return
-            }
-            link.onPacket = { [weak self] packet in try self?.receive(packet) }
-            link.onClose = { [weak self] why in self?.stop(why) }
-            link.start()
+            self.accept(link)
         }
         listener.start()
+    }
+    private func begin() -> Bool {
+        state.withLock { s in
+            guard !s.closed, !s.active else { return false }
+            s.active = true
+            return true
+        }
+    }
+    func attach(_ link: QUICLink) {
+        guard sharingGeneration != nil, begin() else {
+            link.close()
+            return
+        }
+        accept(link)
+    }
+    private func accept(_ link: QUICLink) {
+        let admitted = state.withLock { s in
+            guard s.active, !s.closed, s.link == nil else { return false }
+            s.link = link
+            s.firstAuth = Mono.ns
+            return true
+        }
+        guard admitted else {
+            link.close()
+            return
+        }
+        link.onPacket = { [weak self] packet in try self?.receive(packet) }
+        link.onClose = { [weak self] why in self?.stop(why) }
+        link.start()
     }
     private func tick() {
         let s = state.snapshot
@@ -106,39 +182,125 @@ public final class Publisher: @unchecked Sendable {
                 stop(.timeout)
                 return
             }
-            if let oldest = s.pending.values.min(), now >= oldest, now - oldest > 2_000_000_000 {
+            if let oldest = s.pending.values.map(\.started).min(), now >= oldest, now - oldest > 2_000_000_000 {
                 stop(.timeout)
                 return
             }
         }
         onTick?(now)
+        if s.cadence.caches || s.retry != nil { settle(at: now) }
     }
+    /// Keep the original preset on LAN. On WAN request RealTime rate
+    /// control because low-latency hardware can decline the peak window.
+    public static func preferredPreset(
+        _ requested: MediaPreset, automatic: Bool, wan: Bool,
+        offered: Capabilities
+    ) -> MediaPreset {
+        let hevc = offered.contains(.hevc) && (requested.hevc || (wan && automatic))
+        if wan { return hevc ? .hevcRealtime : .h264Realtime }
+        return requested.hevc && !hevc ? .h264Realtime : requested
+    }
+
+    /// Called before capture and, on a class change, by the serial encoder
+    /// worker. A replacement begins a fresh reference chain at the same geometry.
+    private func selectEncoder(for offer: Capabilities, budget: WANBudget?) throws {
+        let desired = Self.preferredPreset(
+            requested.preset, automatic: preferHEVC,
+            wan: budget != nil, offered: offer)
+        // Build with the new rate window before PrepareToEncode. On some
+        // hardware a live LAN → WAN property change leaves the old reservoir
+        // in force and even the next predicted picture can exceed the cap.
+        guard desired != spec.preset || (budget != nil) != appliedWAN else { return }
+        var options = tuning
+        options.wanBudget = budget
+        func create(_ preset: MediaPreset) throws -> VideoEncoder {
+            let candidate = try VideoSpec(
+                width: requested.width, height: requested.height,
+                fps: requested.fps, mbps: requested.mbps, preset: preset, fullRange: requested.fullRange)
+            return try VideoEncoder(candidate, tuning: options)
+        }
+        let chosen: VideoEncoder
+        if let preferred = try? create(desired) { chosen = preferred } else { chosen = try create(.h264Realtime) }
+        encoders.withLock { $0 = chosen }
+        appliedKbps = budget?.kbps ?? requested.mbps * 1000
+        appliedWAN = budget != nil
+        trace.metrics?.configure(chosen.spec)
+    }
+
     private func receive(_ p: Packet) throws {
         let now = Mono.ns
         guard !state.snapshot.closed else { throw Fault.closed }
-        if p.kind == .hello {
-            let capability = try Capabilities(wire: p.body)
-            guard capability.supports(spec), !capability.contains(.metrics) || trace.metrics != nil else {
-                throw Fault.unsupported
+        if p.kind == .hello || p.kind == .sharing {
+            guard let link = state.snapshot.link, session == 0 else { throw Fault.state }
+            let capabilities: Capabilities
+            if p.kind == .hello {
+                guard state.snapshot.challenge == nil else { throw Fault.state }
+                capabilities = link.revision.offer(try Capabilities(wire: p.body))
+                if let sharingGeneration, capabilities.contains(.sessionStateV1), supported.contains(.sessionStateV1) {
+                    state.withLock { $0.challenge = (p.session, capabilities) }
+                    let challenge = try Packet(.sharing, session: p.session, id: 1, body: words(sharingGeneration))
+                    guard link.send(challenge) else { throw Fault.transport }
+                    return
+                }
+            } else {
+                guard let sharingGeneration, let challenge = state.snapshot.challenge, challenge.0 == p.session,
+                    p.body == words(sharingGeneration)
+                else { throw Fault.unauthorized }
+                capabilities = challenge.1
             }
+            // A route hint never changes address checks, TLS pins or the control lease.
+            let budget = state.withLock { s in
+                if capabilities.contains(.viaOverlay) && supported.contains(.viaOverlay) { s.policy.requireOverlay() }
+                return s.policy.budget
+            }
+            try selectEncoder(for: capabilities, budget: budget)
+            trace.features.path.update(path)
+            trace.recordPath()
+            let capability = try link.revision.negotiate(capabilities, supported: supported, spec: spec)
+            let reply = try link.revision.reply(session: p.session, geometry: geometry, selected: capability)
+            let cadence = VideoCadence(profile: profile, features: capability)
             try state.withLock { s in
                 guard !s.closed, s.session == 0 else { throw Fault.state }
                 s.session = p.session
+                s.negotiated = capability
+                s.cadence = cadence
                 s.lastContact = now
                 s.acceptsInput = capability.contains(.interaction)
                 s.metrics = capability.contains(.metrics)
             }
             trace.metrics?.begin(at: now)
-            try send(.view, id: 1, body: geometry.wire)
-            onViewing?(p.session)
-            Task { [weak self] in
-                guard let self, !self.state.snapshot.closed else { return }
-                do {
-                    try await self.source.start(
-                        deliver: { [weak self] frame in self?.accept(frame) },
-                        failure: { [weak self] _ in self?.stop(.hardware) })
-                    if self.state.snapshot.closed { await self.source.stop() }
-                } catch { self.stop(.hardware) }
+            // Even without idle counters, unchanged callbacks must not keep
+            // pushing a negotiated text refinement's dwell into the future.
+            source.cursor.suppressUnchanged(cadence.caches)
+            clipboard.bind(session: p.session, negotiated: capability) { [weak link] in link?.send($0) ?? false }
+            if capability.contains(.audioOpusV1), let audio, let audioSource = source as? AudioFrameSource {
+                trace.features.audio.connected(false)
+                link.onAudioStream = { [weak audio] channel in audio?.accept(channel, session: p.session) }
+                listener.enableAudio(for: link)
+                audioSource.setAudioSink { [weak audio] in audio?.capture($0) }
+            }
+            if capability.contains(.feedbackStreamV1) {
+                let session = p.session
+                try link.enableFeedback(
+                    session: session, receive: { [weak self] in try self?.receive($0) },
+                    ready: { [weak self] in
+                        guard let self, !self.state.snapshot.closed else { return }
+                        self.onViewing?(session)
+                    })
+                listener.enableFeedback(for: link)
+            }
+            guard link.send(reply) else { throw Fault.transport }
+            if !capability.contains(.feedbackStreamV1) { onViewing?(p.session) }
+            state.withLock { s in
+                guard !s.closed else { return }
+                s.captureStart = Task { [weak self] in
+                    guard let self, !Task.isCancelled, !self.state.snapshot.closed else { return }
+                    do {
+                        try await self.source.start(
+                            deliver: { [weak self] frame in self?.accept(frame) },
+                            failure: { [weak self] _ in self?.stop(.hardware) })
+                    } catch { self.stop(.hardware) }
+                }
             }
             return
         }
@@ -150,10 +312,18 @@ public final class Publisher: @unchecked Sendable {
         case .ack:
             try state.withLock { s in
                 guard let thermal = p.body.first, thermal <= 3, let sent = s.pending.removeValue(forKey: p.id),
-                    now >= sent
+                    now >= sent.started
                 else { throw Fault.malformed }
                 s.thermal = Int(thermal)
-                s.ackMS = Double(now - sent) / 1e6
+                let elapsed = now - sent.started
+                s.ackMS = Double(elapsed - min(elapsed, sent.pacingNS)) / 1e6
+                // A cold decoder and a large intra picture are poor RTT probes.
+                if !sent.sync && (!loopback || s.negotiated.contains(.viaOverlay)) {
+                    s.policy.sample(s.ackMS, at: now)
+                    s.lastRTT = now
+                    trace.features.path.update(s.policy.statistics)
+                }
+                wakeLatest(&s)
             }
         case .probe, .metricsProbe:
             guard (p.kind == .metricsProbe) == state.snapshot.metrics else { throw Fault.unsupported }
@@ -168,6 +338,42 @@ public final class Publisher: @unchecked Sendable {
                 try send(.echo, id: p.id, body: words(t1, now, Mono.ns))
                 if let rtt = state.snapshot.link?.qualitySample.rtt { trace.metrics?.transportRTT(milliseconds: rtt) }
             }
+            if negotiated.exchangesStatistics {
+                try send(.featureStats, id: p.id, body: trace.features.local().wire)
+            }
+            if negotiated.exchangesAudioStatus, let report = trace.features.audio.local {
+                try send(.audioStats, id: p.id, body: report.wire)
+            }
+            state.withLock { s in
+                if now - min(s.lastRTT, now) > 500_000_000, let ms = s.link?.qualitySample.rtt, ms > 0 {
+                    s.policy.sample(ms, at: now, active: !s.cadence.idle)
+                    s.lastRTT = now
+                }
+                trace.features.path.update(s.policy.statistics)
+            }
+            trace.recordPath()
+            if negotiated.contains(.pathStatsV1), let report = trace.features.path.local {
+                try send(.pathStats, id: p.id, body: report.wire)
+            }
+        case .audioStats:
+            guard negotiated.exchangesAudioStatus else { throw Fault.unsupported }
+            trace.features.audio.receive(try AudioStatistics(wire: p.body, from: .viewer))
+        case .pathStats:
+            guard negotiated.contains(.pathStatsV1) else { throw Fault.unsupported }
+            let report = try PathStatistics(wire: p.body, from: .viewer)
+            trace.features.path.receive(report)
+            if report.measured {
+                state.withLock { s in
+                    s.policy.sample(Double(report.latestUS) / 1000, at: now, active: !s.cadence.idle)
+                    s.lastRTT = now
+                    trace.features.path.update(s.policy.statistics)
+                }
+            }
+        case .textConsent, .textPayload:
+            try clipboard.receive(p)
+        case .featureStats:
+            guard negotiated.exchangesStatistics else { throw Fault.unsupported }
+            trace.features.receive(try FeatureStatistics(wire: p.body))
         case .refresh:
             state.withLock {
                 $0.refresh.request()
@@ -180,88 +386,326 @@ public final class Publisher: @unchecked Sendable {
         }
     }
     private func accept(_ frame: RawFrame) {
-        guard !state.snapshot.closed else { return }
-        if worker.put(frame) { trace.metrics?.drop(.host) }
+        state.withLock { s in
+            guard !s.closed else { return }
+            if s.cadence.activity(dirty: true, at: Mono.ns) { trace.mark(.videoActive) }
+            if s.cadence.caches || s.policy.budget != nil {
+                if s.retry != nil {
+                    trace.mark(.dropped, s.latest?.id)
+                    trace.dropForFreshness(.host)
+                }
+                s.latest = frame
+                s.retry = nil
+                s.deferredAt = nil
+                s.retries = 0
+            }
+            if worker.put(Job(frame: frame, reason: .capture)) { trace.dropForFreshness(.host) }
+        }
     }
-    private func encode(_ frame: RawFrame) {
-        let now = Mono.ns
-        let snapshot = state.snapshot
-        guard !snapshot.closed else { return }
-        let path = snapshot.link?.qualitySample ?? (rtt: 0, loss: 0)
-        let oldest = snapshot.pending.values.min() ?? now
-        let waiting = Double(now - min(oldest, now)) / 1e6
-        let age = max(
-            Double(now - min(now, frame.displayNS)) / 1e6, max(0, waiting - (path.rtt > 0 ? path.rtt : snapshot.ackMS)))
-        let signals = Feedback(
-            rttMS: path.rtt > 0 ? path.rtt : snapshot.ackMS, ageMS: age,
-            loss: max(path.loss, snapshot.reportedLoss ? 0.02 : 0),
-            thermal: max(snapshot.thermal, ProcessInfo.processInfo.thermalState.rawValue))
-        let rate = adaptation.observe(signals, at: now)
-        if rate != snapshot.currentRate {
-            do { try encoder.setBitrate(rate) } catch {
-                stop(.hardware)
+    /// Called only after the authority has accepted a real input packet.
+    public func noteInput() {
+        state.withLock { s in
+            guard !s.closed, s.acceptsInput else { return }
+            if s.cadence.activity(dirty: false, at: Mono.ns) { trace.mark(.videoActive) }
+        }
+    }
+    /// The watchdog does no pixel work. A dirty frame always enters the worker
+    /// immediately, even if a settle check raced its capture callback.
+    private func wakeLatest(_ s: inout State) {
+        guard !s.closed, s.policy.budget != nil, let reason = s.retry, let latest = s.latest, s.sending == nil,
+            s.pending.count < s.policy.flightLimit
+        else { return }
+        s.retry = nil
+        worker.put(Job(frame: latest, reason: reason))
+    }
+    private func settle(at now: UInt64) {
+        state.withLock { s in
+            guard !s.closed, let still = s.latest, s.pending.isEmpty else { return }
+            if let reason = s.retry {
+                s.retry = nil
+                worker.put(Job(frame: still, reason: reason))
                 return
             }
-            trace.mark(.bitrate, count: rate)
-            state.withLock { $0.currentRate = rate }
+            guard s.encodedID == still.id else { return }
+            let reason: Job.Reason
+            if s.reportedLoss {
+                guard s.refresh.consume(at: now) else { return }
+                reason = .recovery
+            } else {
+                switch s.cadence.due(at: now) {
+                case .wait: return
+                case .idle:
+                    s.cadence.enterIdle()
+                    trace.mark(.videoIdle)
+                    return
+                case .refine:
+                    guard s.policy.allowsRefinement, !s.needsSync else {
+                        if let since = s.deferredAt {
+                            if now >= since && now - since >= 800_000_000 {
+                                s.cadence.refined()
+                                trace.mark(.refinementSkipped)
+                            }
+                        } else {
+                            trace.mark(.refinementDeferred)
+                            s.deferredAt = now
+                        }
+                        return
+                    }
+                    reason = .refine
+                }
+            }
+            guard let id = source.cursor.repeatAfter(still.id) else {
+                if reason == .recovery { s.refresh.request() }
+                return
+            }
+            if reason == .refine {
+                s.cadence.refined()
+            } else {
+                s.reportedLoss = false
+                // A new capture can supersede this job before it runs. It must
+                // still repair the decoder's missing reference.
+                s.needsSync = true
+            }
+            s.retries = 0
+            let repeatFrame = RawFrame(id: id, pixel: still.pixel, displayNS: Mono.ns)
+            s.latest = repeatFrame
+            worker.put(Job(frame: repeatFrame, reason: reason))
         }
-        trace.mark(.queue, frame.id, count: snapshot.pending.count)
-        let admission = state.withLock { s -> Bool? in
-            guard !s.closed, s.session != 0, s.pending.count < 3 else { return nil }
-            let force = s.refresh.consume(at: now)
-            if force { s.reportedLoss = false }
-            return force
+    }
+    private struct Permit {
+        let force: Bool, rate: Int, budget: WANBudget?, timed: Bool
+    }
+
+    private func permit(_ job: Job, at now: UInt64) -> Permit? {
+        let snapshot = state.snapshot
+        let transport = snapshot.link?.qualitySample ?? (rtt: 0, loss: 0)
+        let thermal = max(snapshot.thermal, ProcessInfo.processInfo.thermalState.rawValue)
+        return state.withLock { s in
+            guard !s.closed, s.session != 0 else { return nil }
+            let oldest = s.pending.values.map(\.expected).min() ?? now
+            let waiting = Double(now - min(oldest, now)) / 1e6
+            let rawAge = Double(now - min(now, job.frame.displayNS)) / 1e6
+            let pathRTT = transport.rtt > 0 ? transport.rtt : s.ackMS
+            let outgoing = s.sending.flatMap { s.pending[$0] }?.expected ?? now
+            let queue = s.policy.backlog(
+                waitingMS: waiting, overdueMS: Double(now - min(now, outgoing)) / 1e6,
+                fallbackRTT: pathRTT)
+            if job.reason == .capture {
+                let captureAge = s.retries > 0 || s.policy.budget != nil ? 0 : rawAge
+                let feedback = Feedback(
+                    rttMS: pathRTT, ageMS: max(captureAge, queue),
+                    loss: max(transport.loss, s.reportedLoss ? 0.02 : 0), thermal: thermal)
+                s.policy.pressure(feedback, at: now)
+            }
+            let budget = s.policy.budget
+            let newest = s.latest?.id ?? job.frame.id
+            if job.reason != .capture && newest != job.frame.id { return nil }
+            if let budget {
+                if newest > job.frame.id { return nil }
+                let outstanding = s.pending.values.reduce(0) { $0 + $1.bytes }
+                guard s.sending == nil, s.pending.count < s.policy.flightLimit, queue < 35,
+                    s.policy.canSend(inFlightBytes: outstanding),
+                    s.pacer.available(budget, at: now, recovery: s.needsSync)
+                else { return nil }
+                if s.needsSync && !s.pending.isEmpty { return nil }
+            } else if s.pending.count >= 3 {
+                return nil
+            }
+            if job.reason == .refine && (!s.policy.allowsRefinement || (budget != nil) != appliedWAN) { return nil }
+            let refresh = job.reason == .capture && s.refresh.consume(at: now)
+            if refresh { s.reportedLoss = false }
+            return Permit(
+                force: refresh || s.needsSync || job.reason == .recovery, rate: s.policy.targetKbps,
+                budget: budget, timed: s.metrics)
         }
-        guard let force = admission else {
-            trace.mark(.dropped, frame.id)
+    }
+
+    private func discard(_ job: Job, brokenChain: Bool = false, skippedByEncoder: Bool = false) {
+        let replaced = state.withLock { s -> Bool in
+            guard !s.closed else { return false }
+            if brokenChain {
+                if !s.needsSync { trace.mark(.recoveryRequested) }
+                s.needsSync = true
+            }
+            if job.reason == .refine {
+                // The viewer already has the preceding identical picture.
+                // Repair references only on the next change, never with a
+                // large intra picture in place of a rejected refinement.
+                s.encodedID = job.frame.id
+                trace.mark(.refinementSkipped)
+                return false
+            }
+            if s.latest?.id == job.frame.id && s.retries < 8 {
+                s.retry = job.reason
+                s.retries += 1
+                return false
+            }
+            return true
+        }
+        if replaced {
+            trace.mark(.dropped, job.frame.id)
+            trace.dropForFreshness(.host)
+        } else if job.reason == .refine && (brokenChain || skippedByEncoder) {
+            trace.mark(.dropped, job.frame.id)
             trace.metrics?.drop(.host)
+        }
+    }
+
+    private func encode(_ job: Job) {
+        let frame = job.frame
+        let now = Mono.ns
+        guard !state.snapshot.closed else { return }
+        trace.mark(.queue, frame.id, count: pending)
+        guard let permit = permit(job, at: now) else {
+            discard(job)
             return
         }
         do {
+            if (permit.budget != nil) != appliedWAN {
+                try selectEncoder(for: negotiated, budget: permit.budget)
+            }
+            let encoder = self.encoder
+            if permit.rate != appliedKbps || (permit.budget != nil) != appliedWAN {
+                try encoder.setTarget(kbps: permit.rate, wan: permit.budget != nil)
+                appliedKbps = permit.rate
+                appliedWAN = permit.budget != nil
+                trace.mark(.bitrate, count: (permit.rate + 500) / 1000)
+                trace.features.path.update(path)
+                trace.recordPath()
+            }
             trace.mark(.f3, frame.id)
-            let unit = try encoder.encode(frame, forceIDR: force)
+            var unit =
+                try job.reason == .refine
+                ? encoder.refine(frame, activeRate: max(1, permit.rate / 1000))
+                : encoder.encode(frame, forceIDR: permit.force)
+            if let budget = permit.budget {
+                trace.mark(.wanBudget, count: budget.windowBytes)
+                guard
+                    let fitted = try BoundedVideo.fit(
+                        unit, frame: frame, encoder: encoder, budget: budget,
+                        refinement: job.reason == .refine, trace: trace)
+                else {
+                    discard(job, brokenChain: true)
+                    return
+                }
+                unit = fitted
+            }
             trace.mark(.f4, frame.id, count: unit.bytes.count)
-            trace.mark(.encoded, frame.id)
             if let metrics = trace.metrics, metrics.localHost.hardware == nil { metrics.setEncoder(encoder.hardware) }
-            guard let config = encoder.config, !force || unit.sync else { throw Fault.format }
+            guard let config = encoder.config, !permit.force || unit.sync else { throw Fault.format }
+            let reserved = try state.withLock { s -> Bool in
+                guard !s.closed else { throw Fault.closed }
+                let started = Mono.ns
+                var pacing: UInt64 = 0
+                if let budget = permit.budget {
+                    let outstanding = s.pending.values.reduce(0) { $0 + $1.bytes }
+                    guard budget.admits(bytes: unit.bytes.count, outstanding: outstanding) else { return false }
+                    if job.reason == .refine && s.latest?.id != frame.id { return false }
+                    if !unit.sync, let latest = s.latest, latest.id > frame.id,
+                        started - min(started, now) > 33_000_000
+                    {
+                        return false
+                    }
+                    guard s.pacer.charge(unit.bytes.count, budget: budget, at: started, sync: unit.sync) else {
+                        return false
+                    }
+                    let bytes = unit.bytes.count + Packet.header + (permit.timed ? 17 : 9)
+                    let paced = (bytes - 1) / budget.quantum * budget.quantum
+                    pacing = budget.durationNS(bytes: paced)
+                    s.sending = unit.id
+                }
+                s.pending[unit.id] = Flight(
+                    started: started, pacingNS: pacing, sync: unit.sync, bytes: unit.bytes.count)
+                s.encodedID = unit.id
+                if unit.sync { s.needsSync = false }
+                return true
+            }
+            guard reserved else {
+                discard(job, brokenChain: true)
+                return
+            }
+            // Only the accepted attempt is an encoded capture. A retry can
+            // produce several units for one ID, including a replacement IDR.
+            if job.reason == .capture { trace.mark(.encoded, frame.id) }
             if config != sent {
                 guard unit.sync else { throw Fault.format }
                 try send(.config, id: unit.id, body: config.wire)
                 sent = config
             }
             sequence += 1
-            try state.withLock { s in
-                guard !s.closed else { throw Fault.closed }
-                s.pending[unit.id] = Mono.ns
-            }
             trace.mark(.f5, unit.id)
-            let media = unit.payload(sequence: sequence, sourceNS: snapshot.metrics ? frame.displayNS : nil)
-            try send(snapshot.metrics ? .timedPicture : .picture, id: unit.id, body: media) { [trace] in
-                trace.mark(.f6, unit.id)
+            let media = unit.payload(sequence: sequence, sourceNS: permit.timed ? frame.displayNS : nil)
+            let id = unit.id
+            try send(permit.timed ? .timedPicture : .picture, id: id, body: media, budget: permit.budget) {
+                [weak self, trace] in
+                trace.mark(.f6, id)
+                if permit.budget != nil {
+                    guard let self else { return }
+                    self.state.withLock { s in
+                        if s.sending == id { s.sending = nil }
+                        self.wakeLatest(&s)
+                    }
+                }
             }
+            trace.mark(.videoBytes, count: unit.bytes.count)
+            if job.reason == .refine { trace.mark(.refined, unit.id) }
+        } catch EncodeDisposition.skipped {
+            trace.mark(.encoderSkipped)
+            discard(job, brokenChain: permit.force, skippedByEncoder: true)
         } catch { stop(error as? Fault ?? .hardware) }
     }
-    public func send(_ kind: Kind, id: UInt64, body: Data = Data(), completion: (() -> Void)? = nil) throws {
+    public func send(
+        _ kind: Kind, id: UInt64, body: Data = Data(), budget: WANBudget? = nil, completion: (() -> Void)? = nil
+    ) throws {
         let s = state.snapshot
         guard !s.closed, let link = s.link, s.session != 0 else { throw Fault.closed }
         let p = try Packet(kind, session: s.session, id: id, body: body)
-        guard link.send(p, completion: completion) else { throw Fault.transport }
+        guard link.send(p, budget: budget, completion: completion) else { throw Fault.transport }
     }
-    public func stop(_ why: Fault = .closed) {
+    public func stop(_ why: Fault = .closed) { terminate(why, end: false) }
+    func endSharing() { terminate(.closed, end: true) }
+
+    private func terminate(_ why: Fault, end: Bool) {
         let first = state.withLock { s in
             if s.closed { return false }
             s.closed = true
             s.active = false
             s.pending.removeAll()
+            s.latest = nil
+            if s.session != 0 { trace.mark(.videoEnd) }
             return true
         }
         guard first else { return }
+        let stopped = state.snapshot
         trace.metrics?.issue(.fault(why))
         monitor.cancel()
         worker.close()
-        listener.stop()
+        clipboard.close()
+        audio?.close()
+        (source as? AudioFrameSource)?.setAudioSink(nil)
+        stopped.captureStart?.cancel()
+        // Revoke and empty the held-input ledger synchronously. No new
+        // connections can start media while the old capture drains.
         onStop?(why)
-        Task { [source] in await source.stop() }
+        if end {
+            let final =
+                stopped.negotiated.contains(.sessionStateV1)
+                ? try? Packet(.endSharing, session: stopped.session, id: 1) : nil
+            listener.stop(final: final)
+        } else if sharingGeneration != nil {
+            stopped.link?.close()
+        } else {
+            listener.stop()
+        }
+        let retire = sharingGeneration != nil && !end
+        Task { [source, worker, listener, onDrained] in
+            await stopped.captureStart?.value
+            await source.stop()
+            if retire, let link = stopped.link {
+                worker?.drained()
+                listener.retire(link) { onDrained?() }
+            }
+        }
     }
     public func finalEncoderReadback() throws -> EncoderReadback {
         guard state.snapshot.closed else { throw Fault.state }

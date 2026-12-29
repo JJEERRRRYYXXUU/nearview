@@ -3,7 +3,7 @@ import QuartzCore
 
 public enum Fault: String, Error, Equatable, Sendable {
     case bounds, stale, malformed, format, unsupported, timeout, closed, missing, unauthorized, capacity, hardware,
-        transport, session, state, validation, localNetworkDenied
+        transport, session, state, validation, localNetworkDenied, hostStopped
 }
 
 public enum MediaPreset: String, CaseIterable, Codable, Sendable {
@@ -131,6 +131,10 @@ public enum Stage: String, Codable, CaseIterable {
     case f9 = "F9"
     case f10 = "F10"
     case f11 = "F11"
+    case linkClass, rttUS, minRTTUS, srttUS, jitterUS, queueDelayUS, targetKbps, highRTT, freshnessDrop, freshnessTotal
+    case wanBudget, codedAttemptBytes, encoderSkipped, refinementDeferred, refinementSkipped, recoveryRequested
+    case videoActive, videoIdle, videoBytes, videoEnd, refined, textSent, textReceived
+    case audioCapture, audioEncode, audioReceive, audioDecode, audioDepth, audioDrop, audioUnavailable
     case gpuDone, drawableWait, gpuBusy, displayFallback, displayInterval, drawableRetry, visible, hidden
     case source, captured, idle, duplicate, encoded, decoded, presented, dropped, queue, bitrate, thermal, failure,
         refresh, probe
@@ -151,6 +155,7 @@ public struct Sample: Codable {
 public final class Trace: @unchecked Sendable {
     public let origin = Mono.ns
     public let metrics: SessionMetrics?
+    public let features: FeatureMeter
     private let output: FileHandle?
     private struct State {
         var counts = [Stage: Int](), failed = false
@@ -165,6 +170,7 @@ public final class Trace: @unchecked Sendable {
     private let limit: Int
     public init(file: URL? = nil, retain: Int = 0, metrics: SessionMetrics? = nil) throws {
         self.metrics = metrics
+        features = metrics?.features ?? FeatureMeter()
         limit = min(250_000, max(0, retain))
         if let file {
             try Data().write(to: file, options: .atomic)
@@ -176,6 +182,7 @@ public final class Trace: @unchecked Sendable {
     public func mark(
         _ stage: Stage, _ frame: UInt64? = nil, event: UInt64? = nil, count: Int? = nil, at time: UInt64 = Mono.ns
     ) {
+        features.observe(stage, count: count, time: time)
         metrics?.observe(stage, frame: frame, count: count, time: time)
         let sample = Sample(
             stage: stage, ns: time >= origin ? time - origin : 0, frame: frame, event: event, count: count)
