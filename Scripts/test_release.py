@@ -2,13 +2,14 @@
 
 import hashlib
 import json
+import os
 from pathlib import Path
 import tempfile
 import unittest
 from zipfile import ZipFile
 
 from altstore import SOURCE_FILE, require_v3
-from release import checksums, verify, verify_apk
+from release import archive_app, checksums, verify, verify_apk
 
 
 class ReleaseTests(unittest.TestCase):
@@ -25,6 +26,25 @@ class ReleaseTests(unittest.TestCase):
         self.assertEqual([v["version"] for v in app["versions"]], [number, "0.2.0"])
         self.assertEqual(app["versions"][1]["size"], 3836508)
         self.assertIn("/v0.2.0/NearviewPhone-v0.2.0-unsigned.ipa", app["versions"][1]["downloadURL"])
+
+    def test_mac_zip_omits_file_owner_dates_and_extended_attributes(self):
+        app = self.folder / "NearviewMac.app"
+        binary = app / "Contents/MacOS/NearviewMac"
+        binary.parent.mkdir(parents=True)
+        binary.write_bytes(b"executable")
+        (app / "Contents/Info.plist").write_bytes(b"metadata")
+        first, second = self.folder / "first.zip", self.folder / "second.zip"
+        archive_app(app, first)
+        os.utime(binary, (1, 1))
+        archive_app(app, second)
+        self.assertEqual(first.read_bytes(), second.read_bytes())
+        with ZipFile(first) as archive:
+            paths = [f.filename for f in archive.infolist()]
+            self.assertEqual(paths, ["NearviewMac.app/Contents/Info.plist", "NearviewMac.app/Contents/MacOS/NearviewMac"])
+            for item in archive.infolist():
+                self.assertFalse(item.extra or item.comment)
+                self.assertEqual(item.date_time, (1980, 1, 1, 0, 0, 0))
+                self.assertEqual(item.external_attr >> 16, 0o100755 if item.filename == paths[1] else 0o100644)
 
     def test_missing_preview_or_extra_file(self):
         for name in ["NearviewPhone-v0.3.0-unsigned.ipa", "NearviewHost-v0.3.0-macos.zip",

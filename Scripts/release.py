@@ -82,16 +82,22 @@ def check_mac(app, product, tag):
             "Unexpected Mac bundle metadata")
 
 
-def ipa_from(app, output):
-    # A stored archive has deterministic offsets and size across zlib versions.
-    # All entries use UNIX modes, a fixed ZIP timestamp and a single Payload root.
-    with zipfile.ZipFile(output, "x", compression=zipfile.ZIP_STORED) as archive:
+def archive_app(app, output, *, phone=False):
+    # No host timestamps, owner IDs, resource forks or AppleDouble metadata.
+    # Store the IPA uncompressed for stable AltStore sizes across zlib versions.
+    prefix = ("Payload/" if phone else "") + app.name + "/"
+    executable = app / app.stem if phone else app / "Contents/MacOS" / app.stem
+    require(executable.is_file(), "Missing primary executable")
+    with zipfile.ZipFile(output, "x") as archive:
         for file in sorted(app.rglob("*")):
+            require(not file.is_symlink(), "Unexpected app symlink")
             if file.is_dir():
                 continue
-            entry = zipfile.ZipInfo("Payload/" + app.name + "/" + file.relative_to(app).as_posix())
+            require(file.is_file(), "Unexpected non-file in application")
+            entry = zipfile.ZipInfo(prefix + file.relative_to(app).as_posix())
             entry.create_system = 3
-            entry.external_attr = (0o100755 if file.name == "NearviewPhone" else 0o100644) << 16
+            entry.compress_type = zipfile.ZIP_STORED if phone else zipfile.ZIP_DEFLATED
+            entry.external_attr = (0o100755 if file == executable else 0o100644) << 16
             archive.writestr(entry, file.read_bytes())
 
 
@@ -152,6 +158,10 @@ def verify(folder, tag, preflight=False, verified_digest=None):
     else:
         require(manifest.read_bytes() == SOURCE_FILE.read_bytes(), "Release source differs from tracked source")
     for path, product in archives.items():
+        with zipfile.ZipFile(path) as archive:
+            require(not archive.comment and all(item.filename.startswith(f"{product}.app/Contents/")
+                    and not item.extra and not item.comment for item in archive.infolist()),
+                    "Unexpected Mac archive metadata or root")
         with tempfile.TemporaryDirectory(dir=BUILD) as scratch:
             command("ditto", "-x", "-k", path, scratch)
             app = Path(scratch) / (product + ".app")
@@ -185,7 +195,7 @@ def main():
         work = Path(temporary)
         phone = build(work, "NearviewPhone", args.tag)
         ipa = output / f"NearviewPhone-{args.tag}-unsigned.ipa"
-        ipa_from(phone, ipa)
+        archive_app(phone, ipa, phone=True)
         read_ipa(ipa, args.tag)
         print(f"Unsigned IPA size = {ipa.stat().st_size}", flush=True)
         if args.phone_only:
@@ -198,8 +208,7 @@ def main():
         command("xcrun", "swift", "Scripts/SourceIcon.swift", output / "Nearview.png")
         for product in MACS:
             app = build(work, product, args.tag)
-            command("ditto", "-c", "-k", "--sequesterRsrc", "--keepParent", app,
-                    output / f"{product}-{args.tag}-macos.zip")
+            archive_app(app, output / f"{product}-{args.tag}-macos.zip")
         require(args.apk.is_file() and not args.apk.is_symlink(), "Build the Android preview before packaging")
         shutil.copyfile(args.apk, output / f"NearviewAndroid-{args.tag}-debug.apk")
         listing = checksums(output.iterdir())
