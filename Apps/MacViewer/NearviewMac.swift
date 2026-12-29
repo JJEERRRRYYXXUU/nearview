@@ -56,9 +56,13 @@ import TransportCore
         PresentationSettings(drawables: .two, synchronized: syncToDisplay)
     }
     @Published var status = "Disconnected"
+    var compactStatus: String {
+        status.components(separatedBy: " · ").prefix(3).joined(separator: " · ")
+    }
     @Published var error = ""
     @Published var record = false
     @Published var receiver: Receiver?
+    @Published var displays: DisplayInventory?
     @Published var geometry: Geometry?
     private var timer: Timer?
     func connect(_ pairing: Pairing, port: UInt16? = nil) {
@@ -114,6 +118,12 @@ import TransportCore
                         self.interactive = source.interactive
                         self.status = self.access
                     }
+                }
+            }
+            stream.onDisplays = { [weak self, weak stream] list in
+                DispatchQueue.main.async {
+                    guard let self, let stream, self.receiver === stream else { return }
+                    self.displays = list
                 }
             }
             stream.onView = { [weak self, weak stream, weak actions] view in
@@ -172,6 +182,7 @@ import TransportCore
         timer = nil
         let old = receiver
         receiver = nil
+        displays = nil
         geometry = nil
         status = "Disconnected"
         old?.stop()
@@ -280,10 +291,17 @@ struct MacSession: View {
                 }
             }
             HStack {
-                Label(model.status, systemImage: model.interactive ? "cursorarrow.rays" : "lock.fill").foregroundStyle(
-                    model.interactive ? Color.orange : Color.primary
-                ).monospacedDigit().lineLimit(1)
+                let icon = model.interactive ? "cursorarrow.rays" : "lock.fill"
+                ViewThatFits(in: .horizontal) {
+                    Label(model.status, systemImage: icon).fixedSize()
+                    Label(model.compactStatus, systemImage: icon).fixedSize()
+                    Label(model.interactive ? "Clicks enabled" : "View only", systemImage: icon)
+                }.foregroundStyle(model.interactive ? Color.orange : Color.primary)
+                    .monospacedDigit().accessibilityLabel(model.status).help(model.status)
                 Spacer()
+                if let list = model.displays {
+                    DisplaySwitcher(list) { id in model.receiver?.selectDisplay(id) }
+                }
                 SessionOptions(model.tools)
                 Button("Disconnect", action: model.disconnect).keyboardShortcut(.cancelAction)
             }.padding(14).background(.bar)

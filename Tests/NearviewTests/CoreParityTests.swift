@@ -1,9 +1,16 @@
 #if canImport(Testing)
-import ClientCore
+@testable import ClientCore
+import SwiftUI
+#if NEARVIEW_NATIVE_PEER
+import NativePeer
+#endif
 import CoreImage
 import CryptoKit
 import Foundation
 #if NEARVIEW_NATIVE_PEER
+import func NearviewCore.displayInventory
+import func NearviewCore.selectDisplayPayload
+import func NearviewCore.displaySwitched
 import func NearviewCore.peerPreviewAt
 import func NearviewCore.peerTarget
 #endif
@@ -11,7 +18,7 @@ import InputCore
 import SharedProtocol
 import Testing
 @testable import TransportCore
-import Verification
+@testable import Verification
 
 private struct CoreVectors: Decodable {
     struct Frame: Decodable {
@@ -31,6 +38,17 @@ private struct CoreVectors: Decodable {
         let valid: [Record], invalid: [String]
     }
     let peerV3: Direct
+    struct Multi: Decodable {
+        let origins: [String]
+        let valid, saved: String
+    }
+    let peerV4: Multi
+    struct View: Decodable {
+        let screen, video, pan, rect, point, unit, delta, result: [Double]
+        let elapsed, sensitivity, scale: Double
+        let logicalWidth: Int
+    }
+    let viewport: [View]
     struct Pair: Decodable {
         let now: UInt64, expires: UInt64
         let host: String, viewer: String, proof: String, valid: String
@@ -95,7 +113,7 @@ extension VerificationTests {
             case .accepted:
                 let (view, selected) = try WireRevision.current.parse(packet, offered: .known)
                 #expect(view.generation == 9 && view.width == 960 && view.height == 540)
-                #expect(selected.rawValue == 0x181f)
+                #expect(selected.rawValue == 0x981f)
             case .view:
                 let (_, selected) = try WireRevision.legacy.parse(packet, offered: .known)
                 #expect(selected == .legacy)
@@ -108,6 +126,48 @@ extension VerificationTests {
             default: break
             }
         }
+    }
+
+    @Test func sharedDisplayAndMobileProjection() throws {
+        let data = try CoreVectors.read()
+        let bodies = try data.frames.suffix(3).map { try vectorBytes($0.body) }
+        let list = try DisplayInventory(wire: bodies[0])
+        let selection = try SelectDisplay(wire: bodies[1])
+        let result = try DisplaySwitched(wire: bodies[2])
+        #expect(list.active.id == 1 && list.active.scaleFactor == 2 && list.active.isBuiltIn)
+        #expect(list.wire == bodies[0] && selection.wire == bodies[1] && result.wire == bodies[2])
+        #expect(!list.permits(1) && list.permits(selection.id) && result.id == selection.id)
+        #expect(throws: Fault.malformed) { try DisplayInventory(displays: [list.active, list.active]) }
+        #if NEARVIEW_NATIVE_PEER
+        let ffi = try displayInventory(bytes: bodies[0])
+        #expect(ffi.map(\.displayId) == list.displays.map(\.id))
+        #expect(ffi.first?.scaleFactor == 2 && ffi.first?.label == "Display 1 (Built-in)")
+        #expect(try selectDisplayPayload(displayId: selection.id) == bodies[1])
+        #expect(try displaySwitched(bytes: bodies[2]).width == UInt16(result.width))
+        #endif
+        for row in data.viewport {
+            let size = CGSize(width: row.screen[0], height: row.screen[1])
+            let geometry = try Geometry(9, width: Int(row.video[0]), height: Int(row.video[1]))
+            let fit = try Viewport(size: size, geometry: geometry)
+            let view = try fit.adjusted(factor: row.scale, focus: CGPoint(x: size.width / 2, y: size.height / 2),
+                                        translation: CGSize(width: row.pan[0], height: row.pan[1]))
+            #expect(view.frame == CGRect(x: row.rect[0], y: row.rect[1], width: row.rect[2], height: row.rect[3]))
+            let p = try view.content(at: CGPoint(x: row.point[0], y: row.point[1]))
+            #expect([p.x, p.y] == row.unit)
+            let delta = try view.trackpad(CGPoint(x: row.delta[0], y: row.delta[1]), elapsedMS: row.elapsed,
+                                          logicalWidth: row.logicalWidth, sensitivity: row.sensitivity)
+            #expect(abs(delta.x - row.result[0]) < 1e-8 && abs(delta.y - row.result[1]) < 1e-8)
+        }
+        let held = MobileHeld()
+        for code: Int32 in [227, 224, 225, 226, 41, 43, 80, 58, -1] {
+            #expect(held.change(code, down: true))
+            #expect(!held.change(code, down: true))
+        }
+        #expect(held.release() == [
+            .button(.primary, false), .key(58, false), .key(80, false), .key(43, false), .key(41, false),
+            .key(226, false), .key(225, false), .key(224, false), .key(227, false),
+        ])
+        #expect(held.release().isEmpty)
     }
 
     @Test func sharedRejectedFrames() throws {
@@ -149,6 +209,81 @@ extension VerificationTests {
         for invalid in row.invalid { #expect(throws: (any Error).self) { try Invitation(invalid, at: row.now) } }
         for (candidate, expected) in row.addresses { #expect(LAN.validCandidate(candidate) == expected) }
     }
+
+    @Test func sharedMultiRelayQRAndSavedRecord() throws {
+        let vectors = try CoreVectors.read()
+        let multi = vectors.peerV4
+        var destination = try vectorBytes(vectors.peerV3.publicKey)
+        destination.append(contentsOf: [0, UInt8(multi.origins.count)])
+        for value in multi.origins {
+            destination.append(UInt8(value.utf8.count))
+            destination.append(contentsOf: value.utf8)
+        }
+        func base64(_ data: Data) -> String {
+            data.base64EncodedString().replacingOccurrences(of: "+", with: "-")
+                .replacingOccurrences(of: "/", with: "_").replacingOccurrences(of: "=", with: "")
+        }
+        #expect("nv4." + base64(destination) == multi.saved)
+        var packet = Data("NVP4".utf8) + destination
+        withUnsafeBytes(of: vectors.peerV3.expires.bigEndian) { packet.append(contentsOf: $0) }
+        packet.append(contentsOf: UInt8(0)..<24)
+        #expect("nearview://pair/4/" + base64(packet) == multi.valid)
+        let image = try #require(PairingQR.image(forCode: multi.valid))
+        #expect(PairingQR.read(CIImage(cgImage: image)) == multi.valid)
+        #if NEARVIEW_NATIVE_PEER
+        let preview = try peerPreviewAt(code: multi.valid, now: vectors.peerV3.now)
+        #expect(preview.customRelays == multi.origins)
+        #expect(try peerTarget(saved: multi.saved).fingerprint == vectors.peerV3.fingerprint)
+        #endif
+    }
+
+    #if os(macOS) && NEARVIEW_NATIVE_PEER
+    @Test @MainActor func sharedDenseRelayCodePrefillsReviewWithoutEnrollment() throws {
+        let key = try vectorBytes(CoreVectors.read().peerV3.publicKey)
+        let engine = try #require(NativePeers.engine)
+        for count in [1, 2, 8] {
+            let origins = (0..<count).map { "https://" + String(repeating: "a", count: 56) + "\($0).invalid/" }
+            let version = count == 1 ? 3 : 4
+            var raw = Data("NVP\(version)".utf8) + key
+            raw.append(0)
+            if count > 1 { raw.append(UInt8(count)) }
+            for origin in origins {
+                raw.append(UInt8(origin.utf8.count))
+                raw.append(contentsOf: origin.utf8)
+            }
+            let expiry = UInt64(Date().timeIntervalSince1970) + 110
+            withUnsafeBytes(of: expiry.bigEndian) { raw.append(contentsOf: $0) }
+            raw.append(contentsOf: UInt8(0)..<24)
+            let code = "nearview://pair/\(version)/" + raw.base64EncodedString()
+                .replacingOccurrences(of: "+", with: "-").replacingOccurrences(of: "/", with: "_")
+                .replacingOccurrences(of: "=", with: "")
+            for scale: CGFloat in [1, 2] {
+                let symbol = DirectInvitationSymbol(code: code).environment(\.colorScheme, scale == 1 ? .light : .dark)
+                let renderer = ImageRenderer(content: symbol)
+                renderer.scale = scale
+                let image = try #require(renderer.cgImage)
+                #expect(image.width <= Int(410 * scale))
+                let scanned = try #require(PairingQR.read(CIImage(cgImage: image)))
+                #expect(scanned == code)
+                let vault = Enrollment.inMemory()
+                let viewer = Pairing(.phone, vault: vault, engine: engine)
+                viewer.selectDirect(true)
+                viewer.relay = .direct
+                viewer.customRelay = "https://previous.invalid"
+                viewer.review(scanned)
+                #expect(viewer.direct && viewer.validPolicy && viewer.relay == .custom)
+                #expect(viewer.customRelay == origins.joined(separator: "\n"))
+                #expect(viewer.directOffer?.customRelays == origins)
+                #expect(!viewer.waiting && viewer.saved == nil)
+                #expect(try vault.relayPolicy() == nil)
+                viewer.cancelInvitation()
+                #expect(!viewer.busy && viewer.relay == .direct)
+                #expect(viewer.customRelay == "https://previous.invalid")
+                #expect(try vault.relayPolicy() == nil)
+            }
+        }
+    }
+    #endif
 
     @Test func sharedPeerV3CodesAndRenderedQR() throws {
         // Independently construct the canonical bytes. The binding smoke test

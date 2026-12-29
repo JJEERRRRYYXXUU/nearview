@@ -1,0 +1,26 @@
+# iroh-relay 1.7.0. Keep the filled copy private. Use one origin per region.
+enable_relay = true
+http_bind_addr = "0.0.0.0:80"
+enable_quic_addr_discovery = true
+min_protocol_version = "iroh-relay-v3"
+enable_metrics = false
+# metrics_bind_addr = "127.0.0.1:9090"
+
+# The upstream default admits any endpoint. For restricted admission,
+# replace the placeholders with both full iroh endpoint IDs and uncomment.
+# access.allowlist = ["HOST_ENDPOINT_ID", "VIEWER_ENDPOINT_ID"]
+
+[tls]
+https_bind_addr = "0.0.0.0:443"
+# Match Nearview's custom relay QAD setting. The upstream default is 7842.
+quic_bind_addr = "0.0.0.0:3478"
+hostname = "relay.example.com"
+cert_mode = "LetsEncrypt"
+cert_dir = "/var/lib/iroh-relay"
+prod_tls = true
+contact = "REPLACE_WITH_ACME_EMAIL"
+
+# Optional token bucket per connected client. Allow headroom for keyframes.
+# [limits.client.rx]
+# bytes_per_second = 8000000
+# max_burst_bytes = 16000000

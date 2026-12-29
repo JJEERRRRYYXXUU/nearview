@@ -21,6 +21,8 @@ class PrivacyTests(unittest.TestCase):
             ".".join(["100", "64", "0", "7"]),
             ":".join(["fd7a", "115c", "a1e0", "", "4"]),
             "host" + ".ts.net",
+            '"private-' + 'machine.' + 'local"',
+            'hostname = "' + 'private.example.com"',
             "-----BEGIN " + "PRIVATE KEY-----",
         ]
         for value in values:
@@ -33,6 +35,11 @@ class PrivacyTests(unittest.TestCase):
             inspect("fixture", example)
 
     def test_source_and_permission_metadata(self):
+        inspect("fixture", b'hostname = "relay.example.com"')
+        validate_path("Deploy/iroh-relay/config.toml.example", "example")
+        for item in ("config.toml", "cache/account", "private.env", "logs/session.log"):
+            with self.assertRaisesRegex(ValueError, "private relay file"):
+                validate_path("Deploy/iroh-relay/" + item, "private")
         inspect("fixture", b"method@0:8Q16" + b"Q24Q32")
         inspect("fixture", b"HashedAuthenticationCodeV AA6" + b"SHA256V")
         with self.assertRaises(ValueError):

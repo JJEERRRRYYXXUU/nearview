@@ -2,6 +2,7 @@
 #![forbid(unsafe_code)]
 
 pub mod abr;
+pub mod display;
 pub mod input;
 pub mod media;
 mod network;
@@ -10,6 +11,7 @@ pub mod pairing;
 pub mod session;
 mod stats;
 pub mod transport;
+pub mod viewport;
 pub mod wire;
 
 pub type Result<T> = std::result::Result<T, Error>;

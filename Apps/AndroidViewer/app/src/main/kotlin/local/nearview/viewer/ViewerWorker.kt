@@ -122,7 +122,7 @@ internal class ViewerWorker(
                         video.close()
                         report(event)
                     }
-                    is SessionEvent.Access -> report(event)
+                    is SessionEvent.Access, is SessionEvent.Displays, is SessionEvent.Switched -> report(event)
                     null -> Unit
                 }
                 video.drain()

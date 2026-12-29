@@ -157,7 +157,7 @@ public final class SessionGuard: @unchecked Sendable {
         return snapshot[kCGSessionOnConsoleKey as String] as? Bool == true
             && snapshot[kCGSessionLoginDoneKey as String] as? Bool == true
     }
-    @MainActor public init(onChange: @escaping (Cutoff) -> Void) {
+    @MainActor public init(watchesDisplays: Bool = true, onChange: @escaping (Cutoff) -> Void) {
         self.onChange = onChange
         let ws = NSWorkspace.shared.notificationCenter
         for (name, why) in [
@@ -167,14 +167,16 @@ public final class SessionGuard: @unchecked Sendable {
             observers.append(
                 (ws, ws.addObserver(forName: name, object: nil, queue: nil) { [weak self] _ in self?.trip(why) }))
         }
-        let nc = NotificationCenter.default
-        observers.append(
-            (
-                nc,
-                nc.addObserver(forName: NSApplication.didChangeScreenParametersNotification, object: nil, queue: nil) {
-                    [weak self] _ in self?.trip(.geometry)
-                }
-            ))
+        if watchesDisplays {
+            let nc = NotificationCenter.default
+            observers.append(
+                (
+                    nc,
+                    nc.addObserver(forName: NSApplication.didChangeScreenParametersNotification, object: nil, queue: nil) {
+                        [weak self] _ in self?.trip(.geometry)
+                    }
+                ))
+        }
         lockObserver = DistributedNotificationCenter.default().addObserver(
             forName: Notification.Name("com.apple.screenIsLocked"), object: nil, queue: nil
         ) { [weak self] _ in self?.trip(.locked) }
@@ -209,7 +211,8 @@ public final class HostControl: @unchecked Sendable {
         self.publisher = publisher
         self.display = display
         self.trace = trace
-        guardToken = SessionGuard { [weak self] reason in self?.shutdown(reason) }
+        publisher.onDisplayChange = { [weak self] in self?.revoke(.geometry) }
+        guardToken = SessionGuard(watchesDisplays: !publisher.offersDisplaySwitching) { [weak self] reason in self?.shutdown(reason) }
         publisher.onControl = { [weak self] p in self?.receive(p) }
         publisher.onTick = { [weak self] time in self?.tick(time) }
     }
@@ -223,19 +226,23 @@ public final class HostControl: @unchecked Sendable {
         return SessionGuard.onConsole
     }
     @MainActor public func enableFromLocalAction() throws {
-        guard Self.localApproval, let publisher, let display, publisher.acceptsInput, publisher.session != 0
+        guard Self.localApproval, let publisher, let initial = display, publisher.acceptsInput, publisher.session != 0,
+            let display = publisher.negotiated.contains(.multiDisplay) ? publisher.controlDisplay : initial
         else { throw Fault.unauthorized }
         if !MacInputInjector.permitted {
             _ = CGRequestPostEventAccess()
             throw Fault.unauthorized
         }
+        let generation = publisher.geometry.generation
         let adapter = try MacInputInjector(display: display) { [weak self] in
             self?.state.withLock { $0.consent && !$0.stopped } ?? false
         }
         let authority = try InputAuthority(
-            session: publisher.session, geometry: publisher.geometry.generation, injector: adapter, trace: trace)
+            session: publisher.session, geometry: generation, injector: adapter, trace: trace)
         try state.withLock { s in
-            guard !s.stopped, !s.consent else { throw Fault.state }
+            guard !s.stopped, !s.consent, publisher.geometry.generation == generation,
+                !publisher.negotiated.contains(.multiDisplay) || publisher.controlDisplay == display
+            else { throw Fault.state }
             let p = try authority.enableLocally(now: Mono.ns, permitted: MacInputInjector.permitted)
             var reader = Reader(p.body)
             s.token = try reader.read(UInt64.self)

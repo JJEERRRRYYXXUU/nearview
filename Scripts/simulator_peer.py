@@ -19,16 +19,16 @@ from simulator import OUT, ROOT, check, launch, sim
 BUNDLE = "local.nearview.iosdirect"
 
 
-def build(work):
-    apple = ROOT / ".build/apple"
+def build(work, root=ROOT, phone_fixture=None):
+    apple = root / ".build/apple"
     native = apple / "NearviewCoreFFI.xcframework/macos-arm64"
     check((native / "libNearviewCoreFFI.a").is_file(), "Run bash Scripts/build-apple-core.sh first")
     source = work / "source"
     source.mkdir()
-    stage(source, generate=False)
+    stage(source, generate=False, root=root)
     shutil.copytree(apple, source / ".build/apple")
-    fixture = ROOT / "Tests/Fixtures/PeerSession"
-    shutil.copyfile(fixture / "Phone.swift", source / "Apps/PhoneViewer/Application.swift")
+    fixture = root / "Tests/Fixtures/PeerSession"
+    shutil.copyfile(phone_fixture or fixture / "Phone.swift", source / "Apps/PhoneViewer/Application.swift")
     subprocess.run([sys.executable, "-B", "Scripts/project.py"], cwd=source, check=True)
     log = OUT / "peer-build.log"
     with log.open("w") as output:
@@ -45,19 +45,20 @@ def build(work):
     check(plistlib.loads((app / "Info.plist").read_bytes())["CFBundleIdentifier"] == BUNDLE,
           "Expected an isolated simulator fixture")
     subprocess.run([sys.executable, "-B", "Scripts/build-local.py", "NearviewHost", "--fixtures"],
-                   cwd=ROOT, check=True, timeout=300)
+                   cwd=root, check=True, timeout=300)
     host = work / "host"
-    modules = ROOT / ".build/fixtures"
+    modules = root / ".build/fixtures"
     names = ("SharedProtocol", "MediaCore", "TransportCore", "InputCore", "HostCore", "NativePeer", "NearviewCore")
     subprocess.run([
         "swiftc", "-swift-version", "5", "-target", "arm64-apple-macosx14.0", "-parse-as-library", "-O",
         "-whole-module-optimization", "-module-cache-path", ".build/MacCache", "-I", modules,
         "-Xcc", "-fmodule-map-file=" + str(native / "Headers/module.modulemap"), fixture / "Host.swift",
         "Sources/Verification/Synthetic.swift", "Sources/Verification/ToneSource.swift",
+        *(["Tests/Fixtures/CorePeer/GeneratedDisplays.swift"] if root == ROOT else []),
         *(modules / (name + ".o") for name in names), native / "libNearviewCoreFFI.a",
         "-framework", "Network", "-framework", "Security", "-framework", "SystemConfiguration", "-lresolv",
         "-o", host,
-    ], cwd=ROOT, check=True, timeout=180)
+    ], cwd=root, check=True, timeout=180)
     return app, host
 
 
@@ -67,7 +68,7 @@ def fingerprint(value):
     return normalized
 
 
-def exercise(device, app, binary):
+def exercise(device, app, binary, *, switches=True):
     sim("install", device, app)
     folder = Path(sim("get_app_container", device, BUNDLE, "data")) / "tmp"
 
@@ -127,7 +128,8 @@ def exercise(device, app, binary):
             check(read("stopped") == "ok", "Stop was not terminal")
             host.stdin.close()
             check(host.wait(timeout=8) == 0 and launch(device, BUNDLE) == pid, "Unclean shutdown")
-            print("Authenticated v3 session, five foreground returns and Stop passed")
+            actions = "four live display switches" if switches else "single-source compatibility"
+            print(f"Authenticated v3 session, {actions}, five foreground returns and Stop passed")
         finally:
             if host.poll() is None:
                 host.terminate()
@@ -137,10 +139,34 @@ def exercise(device, app, binary):
                     host.kill()
 
 
+def previous_release(folder):
+    # Only read the pinned tag from local Git. Build that revision's own
+    # bridge and Swift modules without reusing or replacing candidate outputs.
+    tag = subprocess.check_output(["git", "rev-parse", "--verify", "v0.3.0^{commit}"], cwd=ROOT).strip()
+    check(tag == b"92010df144bfb4cc23f91e3ea5fb2cc507b36e40", "Unexpected v0.3.0 tag")
+    old = folder / "v03"
+    old.mkdir()
+    source = subprocess.check_output([
+        "git", "archive", tag, "Apps/Host", "Apps/MacViewer", "Apps/PhoneViewer", "Package.swift",
+        "Sources", "Tests", "Scripts", "Core",
+    ], cwd=ROOT)
+    subprocess.run(["tar", "-xf", "-", "-C", old], input=source, check=True)
+    env = os.environ.copy()
+    tools = ROOT / ".build/toolchains"
+    if (tools / "cargo/bin/rustup").is_file():
+        env.update(CARGO_HOME=str(tools / "cargo"), RUSTUP_HOME=str(tools / "rustup"),
+                   PATH=str(tools / "cargo/bin") + os.pathsep + env["PATH"])
+    env.update(CARGO_TARGET_DIR=str(old / ".build/rust"), CARGO_NET_OFFLINE="true")
+    subprocess.run(["bash", "Scripts/build-apple-core.sh"], cwd=old, env=env, check=True)
+    return old
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--model", default="iPhone 17e")
     parser.add_argument("--runtime", default="27.3")
+    parser.add_argument("--v03", action="store_true",
+                        help="Cross-test the pinned v0.3.0 release and working tree in both directions")
     args = parser.parse_args()
     check(args.model.startswith("iPhone "), "Choose an iPhone")
     model = "com.apple.CoreSimulator.SimDeviceType." + args.model.replace(" ", "-")
@@ -148,15 +174,27 @@ def main():
     os.umask(0o077)
     OUT.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(dir=OUT, prefix="peer-") as folder:
-        app, host = build(Path(folder))
-        device = sim("create", "Nearview Peer", model, runtime)
-        try:
-            sim("boot", device)
-            sim("bootstatus", device, timeout=260)
-            exercise(device, app, host)
-        finally:
-            subprocess.run(["xcrun", "simctl", "shutdown", device], capture_output=True, timeout=90)
-            sim("delete", device, timeout=90)
+        work = Path(folder)
+        if args.v03:
+            previous = previous_release(work)
+            old_app, old_host = build(previous, root=previous)
+            # Drive both apps with the same single-display assertions. The
+            # current viewer still offers its normal production capabilities.
+            app, host = build(work, phone_fixture=previous / "Tests/Fixtures/PeerSession/Phone.swift")
+            runs = [("v0.3.0 host to current viewer", app, old_host), ("Current host to v0.3.0 viewer", old_app, host)]
+        else:
+            app, host = build(work)
+            runs = [("Current host and viewer", app, host)]
+        for label, viewer, server in runs:
+            print(label, flush=True)
+            device = sim("create", "Nearview Peer", model, runtime)
+            try:
+                sim("boot", device)
+                sim("bootstatus", device, timeout=260)
+                exercise(device, viewer, server, switches=not args.v03)
+            finally:
+                subprocess.run(["xcrun", "simctl", "shutdown", device], capture_output=True, timeout=90)
+                sim("delete", device, timeout=90)
 
 
 if __name__ == "__main__":

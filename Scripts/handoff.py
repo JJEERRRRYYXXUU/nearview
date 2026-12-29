@@ -11,13 +11,17 @@ import zipfile
 
 ROOT = Path(__file__).resolve().parents[1]
 OUT = ROOT / ".build/handoff"
-NAME = "Nearview-v0.3-dev-source.zip"
+NAME = "Nearview-v0.4-dev-source.zip"
 WRAPPER = "Apps/AndroidViewer/gradle/wrapper/gradle-wrapper.jar"
 WRAPPER_SHA256 = "498495120a03b9a6ab5d155f5de3c8f0d986a449153702fb80fc80e134484f17"
 ANDROID_FILES = {
     WRAPPER, "Apps/AndroidViewer/gradlew", "Apps/AndroidViewer/gradlew.bat",
     "Apps/AndroidViewer/gradle/wrapper/gradle-wrapper.properties", "Apps/AndroidViewer/gradle.properties",
 }
+RELAY_FILES = {"Deploy/iroh-relay/" + name for name in (
+    ".dockerignore", "Dockerfile", "config.toml.example", "docker-compose.yml",
+    "iroh-relay.service.example", "relay.sh", "README.md",
+)}
 FOLDERS = {"Apps", "Core", "Sources", "Tests", "Scripts", "Nearview.xcodeproj", "Benchmarks"}
 ROOT_FILES = {".gitattributes", ".gitignore", ".swift-format", "altstore-source.json", "LICENSE", "NOTICE", "Package.swift"}
 TYPES = {".swift", ".py", ".sh", ".pbxproj", ".xcscheme", ".plist", ".json", ".csv", ".md"}
@@ -57,7 +61,7 @@ def source_index():
         else:
             check(
                 path in {".github/workflows/ci.yml", ".github/workflows/release.yml"}
-                or path in ANDROID_FILES or path == "THIRD_PARTY/iroh-BSD3"
+                or path in ANDROID_FILES or path in RELAY_FILES or path == "THIRD_PARTY/iroh-BSD3"
                 or (p.parts[:2] == ("Core", "nearview-core") and p.suffix in {".rs", ".toml", ".lock"})
                 or (p.parts[:2] == ("Apps", "AndroidViewer") and p.suffix in {".kt", ".kts", ".xml"})
                 or (p.parts[0] in FOLDERS and (p.suffix in TYPES or path == "Apps/PhoneViewer/Signing.xcconfig")),
@@ -78,7 +82,7 @@ def source_index():
         )
         entries[path] = (mode, body)
     check(
-        (ROOT_FILES | ANDROID_FILES | {"Core/nearview-core/Cargo.lock"}) <= entries.keys()
+        (ROOT_FILES | ANDROID_FILES | RELAY_FILES | {"Core/nearview-core/Cargo.lock"}) <= entries.keys()
         and FOLDERS <= {Path(k).parts[0] for k in entries}, "Incomplete project"
     )
     return entries

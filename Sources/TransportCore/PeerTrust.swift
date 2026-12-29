@@ -17,7 +17,9 @@ public struct PeerOffer: Sendable {
     public let expires: UInt64
     public let code: String
     public let hasLAN: Bool
-    public init(pin: Fingerprint, expires: UInt64, code: String, hasLAN: Bool) {
+    public let customRelays: [String]
+    public init(pin: Fingerprint, expires: UInt64, code: String, hasLAN: Bool, customRelays: [String] = []) {
+        self.customRelays = customRelays
         self.hasLAN = hasLAN
         self.pin = pin
         self.expires = expires
@@ -53,4 +55,5 @@ public protocol PeerEngine: Sendable {
     func preview(_ code: String) throws -> PeerOffer
     func target(_ saved: String) throws -> PeerTarget
     func valid(policy: String) -> Bool
+    func probe(_ urls: [String]) throws -> [UInt32?]
 }

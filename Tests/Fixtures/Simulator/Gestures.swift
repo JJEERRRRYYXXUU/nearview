@@ -62,14 +62,19 @@ final class CompanionControls: XCTestCase {
         try capture("direct")
         reveal(relay)
         relay.tap()
-        app.buttons["Custom relay"].tap()
+        app.buttons["Custom Relays"].tap()
+        let configure = app.buttons["Configure relays"]
+        reveal(configure)
+        configure.tap()
         let origin = app.descendants(matching: .any).matching(identifier: "HTTPS relay origin").firstMatch
         reveal(origin)
         origin.tap()
         origin.typeText("http://relay.invalid/path")
         app.buttons["Done"].tap()
-        XCTAssertTrue(app.staticTexts["Enter a valid HTTPS origin."].waitForExistence(timeout: 4))
+        XCTAssertFalse(app.buttons["Save"].isEnabled)
+        XCTAssertFalse(app.buttons["Test Relays"].isEnabled)
         try capture("custom-error")
+        app.buttons["Cancel"].firstMatch.tap()
         reveal(relay)
         relay.tap()
         app.buttons["Direct only"].tap()
@@ -101,6 +106,70 @@ final class CompanionControls: XCTestCase {
         center(review)
         reveal(review)
         try capture("direct-landscape")
+    }
+
+    @MainActor func testPrecisionControls() throws {
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        let request = ProcessInfo.processInfo.environment["NEARVIEW_REQUEST"] ?? "mock"
+        app.launchArguments = ["--precision", request]
+        if request.hasSuffix("-reduce") {
+            print("Nearview motion check ready")
+            fflush(stdout)
+            RunLoop.current.run(until: Date(timeIntervalSinceNow: 3))
+        }
+        app.launch()
+        defer { XCUIDevice.shared.orientation = .portrait }
+        func item(_ name: String) -> XCUIElement {
+            let target = app.descendants(matching: .any).matching(identifier: name).firstMatch
+            XCTAssertTrue(target.waitForExistence(timeout: 8) && target.isHittable, name)
+            return target
+        }
+        func audit(_ title: String) throws {
+            RunLoop.current.run(until: Date(timeIntervalSinceNow: 0.7))
+            let picture = XCTAttachment(screenshot: XCUIScreen.main.screenshot())
+            picture.name = title
+            picture.lifetime = .keepAlways
+            add(picture)
+            for name in ["Disconnect", "Switch display", "Pointer mode", "Zoom in"] {
+                let target = item(name)
+                XCTAssertGreaterThanOrEqual(target.frame.width, 43.9, name)
+                XCTAssertGreaterThanOrEqual(target.frame.height, 43.9, name)
+            }
+            continueAfterFailure = true
+            defer { continueAfterFailure = false }
+            try app.performAccessibilityAudit(for: [.contrast, .hitRegion, .sufficientElementDescription, .textClipped]) { issue in
+                print("Precision audit", title, String(describing: issue.element), issue.detailedDescription)
+                return false
+            }
+        }
+        XCTAssertTrue(app.buttons["Disconnect"].waitForExistence(timeout: 20))
+        XCTAssertFalse(app.buttons["Pointer mode"].exists)
+        item("Zoom in").tap()
+        XCTAssertTrue(item("1×").isHittable)
+        item("Switch display").tap()
+        item("Display 2").tap()
+        XCTAssertTrue(item("Fit").isHittable)
+        item("Grant mock input").tap()
+        let pointer = item("Remote pointer")
+        XCTAssertEqual(item("Pointer mode").value as? String, "Trackpad")
+        try audit("TrackpadPortrait")
+        let center = pointer.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
+        center.press(forDuration: 0.08, thenDragTo: center.withOffset(CGVector(dx: 45, dy: -12)))
+        pointer.twoFingerTap()
+        item("Pointer mode").tap()
+        XCTAssertEqual(item("Pointer mode").value as? String, "Touch")
+        pointer.pinch(withScale: 1.8, velocity: 2)
+        item("1×").tap()
+        center.tap()
+        XCUIDevice.shared.orientation = .landscapeLeft
+        try audit("TouchLandscape")
+        item("Zoom in").tap()
+        item("1×").tap()
+        item("Drag").tap()
+        XCTAssertTrue(item("Drop").isHittable)
+        item("Disconnect").tap()
+        XCTAssertTrue(app.staticTexts["Verified precision"].waitForExistence(timeout: 5), app.debugDescription)
     }
 
     @MainActor func testEditorAccessibility() throws {

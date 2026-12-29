@@ -39,6 +39,21 @@ public enum PairingQR {
 #if os(macOS)
 /// Keep the opaque white quiet zone in dark appearance too. The tests scan
 /// the rasterized SwiftUI symbol at both Mac display scales.
+struct DirectInvitationSymbol: View {
+    let code: String
+    var body: some View {
+        if let image = PairingQR.image(forCode: code) {
+            // Keep dense multi-origin codes on whole module boundaries,
+            // including when the Mac is on a non-Retina external display.
+            let modules = image.width / 6
+            let side = code.hasPrefix("nearview://pair/4/")
+                ? CGFloat(modules * max(3, (216 + modules - 1) / modules)) : 216
+            Image(decorative: image, scale: 1).interpolation(.none).resizable()
+                .frame(width: side, height: side).accessibilityHidden(true)
+        }
+    }
+}
+
 struct InvitationSymbol: View {
     let offer: Invitation
     var body: some View {
@@ -93,11 +108,11 @@ struct InvitationPanel: View {
                 Label(model.role == .host ? "Finishing pairing…" : "Waiting for Mac approval", systemImage: "clock")
             } else if model.role == .host {
                 #if os(macOS)
-                HStack(alignment: .center, spacing: 16) {
-                    if let image = PairingQR.image(forCode: offer.code) {
-                        Image(decorative: image, scale: 1).interpolation(.none).resizable()
-                            .frame(width: 216, height: 216).accessibilityHidden(true)
-                    }
+                let layout = offer.code.hasPrefix("nearview://pair/4/")
+                    ? AnyLayout(VStackLayout(alignment: .leading, spacing: 12))
+                    : AnyLayout(HStackLayout(alignment: .center, spacing: 16))
+                layout {
+                    DirectInvitationSymbol(code: offer.code)
                     VStack(alignment: .leading, spacing: 8) {
                         Text("Scan on your phone").font(.headline)
                         Text("Single use. Expires in two minutes.").foregroundStyle(.secondary)

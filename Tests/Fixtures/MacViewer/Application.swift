@@ -91,6 +91,14 @@ import TransportCore
                 }
                 try? await Task.sleep(for: .milliseconds(50))
             }
+            if CommandLine.arguments.contains("--displays") {
+                model.displays = try? DisplayInventory(displays: [
+                    DisplayInfo(id: 1, pixelWidth: 2880, pixelHeight: 1800, logicalWidth: 1440, logicalHeight: 900,
+                                scaleFactor: 2, isPrimary: true, isActive: false, isBuiltIn: true),
+                    DisplayInfo(id: 2, pixelWidth: 1920, pixelHeight: 1080, logicalWidth: 1920, logicalHeight: 1080,
+                                scaleFactor: 1, isPrimary: false, isActive: true, isBuiltIn: false),
+                ])
+            }
             session = model.receiver?.session
             firstLayer = surface(in: window.contentView!)
             guard !model.showHUD, !model.syncToDisplay,

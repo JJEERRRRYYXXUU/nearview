@@ -1,12 +1,12 @@
 import ClientCore
 import InputCore
+import SharedProtocol
 import SwiftUI
 import UIKit
 
 enum TouchMode: String, CaseIterable {
     case trackpad = "Trackpad"
-    case direct = "Direct touch"
-    case inspect = "Zoom & pan"
+    case direct = "Touch"
 }
 enum TextMode: String, CaseIterable {
     case host = "Host IME"
@@ -29,6 +29,7 @@ enum TextMode: String, CaseIterable {
     }
     @Published private(set) var hint = ""
     let library = MacroLibrary()
+    private let held = MobileHeld()
     private var physical = Set<UInt16>()
     private var inferred = Set<UInt16>()
     private weak var remote: RemoteController?
@@ -41,8 +42,7 @@ enum TextMode: String, CaseIterable {
         textMode = .host
     }
     func releaseLocal() {
-        if dragging { remote?.submit(.button(.primary, false)) }
-        for key in physical.union(sticky).sorted() { remote?.submit(.key(key, false)) }
+        for action in held.release() { remote?.submit(action) }
         physical.removeAll()
         if !sticky.isEmpty { keys.clear() }
         if !hint.isEmpty { hint = "" }
@@ -51,13 +51,14 @@ enum TextMode: String, CaseIterable {
     }
     func toggle(_ usb: UInt16) {
         guard !editingLocally else { return }
-        _ = keys.toggle(usb, physical: physical, remote: remote)
+        let down = !sticky.contains(usb)
+        if !physical.contains(usb) && !held.change(Int32(usb), down: down) { return }
+        if !keys.toggle(usb, physical: physical, remote: remote) { releaseLocal() }
         hint = ""
     }
     func toggleDev() {
         guard !editingLocally, remote?.interactive == true else { return }
         releaseLocal()
-        if mode == .inspect { mode = .trackpad }
         textMode = .host
         showDev.toggle()
     }
@@ -114,11 +115,16 @@ enum TextMode: String, CaseIterable {
         }
     }
     private func setKey(_ usb: UInt16, down: Bool) {
-        let change = down ? physical.insert(usb).inserted : physical.remove(usb) != nil
-        if change && !sticky.contains(usb) { remote?.submit(.key(usb, down)) }
+        guard physical.contains(usb) != down else { return }
+        if !sticky.contains(usb) {
+            guard held.change(Int32(usb), down: down) else { return }
+            guard remote?.submit(.key(usb, down)) == true else { releaseLocal(); return }
+        }
+        if down { physical.insert(usb) } else { physical.remove(usb) }
     }
     func toggleDrag() {
-        guard !editingLocally, let remote, remote.submit(.button(.primary, !dragging)) else { return }
+        guard !editingLocally, let remote, remote.interactive, held.change(-1, down: !dragging) else { return }
+        guard remote.submit(.button(.primary, !dragging)) else { releaseLocal(); return }
         dragging.toggle()
     }
     func click(secondary: Bool) {
@@ -128,7 +134,7 @@ enum TextMode: String, CaseIterable {
             return
         }
         let which: ButtonID = secondary ? .secondary : .primary
-        if remote?.submit(.button(which, true)) == true { remote?.submit(.button(which, false)) }
+        _ = remote?.sequence([.button(which, true), .button(which, false)])
     }
     func position(_ point: CGPoint, in viewport: Viewport) -> Bool {
         guard !editingLocally, let valid = try? viewport.content(at: point) else { return false }
@@ -151,18 +157,34 @@ enum TextMode: String, CaseIterable {
 struct ControlPad: UIViewRepresentable {
     @ObservedObject var input: PhoneInput
     let viewport: Viewport
+    let interactive: Bool
+    let logicalWidth: Int
+    let update: (Viewport) -> Void
     func makeUIView(context: Context) -> PadView { PadView(input: input, viewport: viewport) }
     func updateUIView(_ view: PadView, context: Context) {
+        let mode: MobileGesture.Mode = !interactive || input.editingLocally ? .inspect
+            : input.mode == .direct ? .touch : .trackpad
+        if view.mode != mode || view.viewport.size != viewport.size { view.cancel() }
+        view.mode = mode
         view.viewport = viewport
+        view.logicalWidth = logicalWidth
+        view.update = update
+        view.isAccessibilityElement = interactive
         view.updateResponder()
     }
     static func dismantleUIView(_ view: PadView, coordinator: ()) {
         view.input.releaseLocal()
-        view.resignFirstResponder()
+        _ = view.resignFirstResponder()
     }
     final class PadView: UIView {
         let input: PhoneInput
         var viewport: Viewport
+        var logicalWidth = 0
+        var mode = MobileGesture.Mode.inspect
+        var update: ((Viewport) -> Void)?
+        private var contacts = Set<UITouch>()
+        private var gesture = MobileGesture()
+        private var ownsDrag = false
         init(input: PhoneInput, viewport: Viewport) {
             self.input = input
             self.viewport = viewport
@@ -176,26 +198,16 @@ struct ControlPad: UIViewRepresentable {
             accessibilityCustomActions = [
                 UIAccessibilityCustomAction(name: "Right click", target: self, selector: #selector(rightClick))
             ]
-            let primary = UITapGestureRecognizer(target: self, action: #selector(tap(_:)))
-            let secondary = UITapGestureRecognizer(target: self, action: #selector(tap(_:)))
-            secondary.numberOfTouchesRequired = 2
-            primary.require(toFail: secondary)
-            let drag = UIPanGestureRecognizer(target: self, action: #selector(pointerMotion(_:)))
-            drag.maximumNumberOfTouches = 1
-            let scroll = UIPanGestureRecognizer(target: self, action: #selector(pointerMotion(_:)))
-            scroll.minimumNumberOfTouches = 2
-            scroll.maximumNumberOfTouches = 2
-            for gesture in [primary, secondary, drag, scroll] { addGestureRecognizer(gesture) }
         }
         required init?(coder: NSCoder) { nil }
-        override var canBecomeFirstResponder: Bool { input.textMode == .host && !input.editingLocally }
+        override var canBecomeFirstResponder: Bool { mode != .inspect && input.textMode == .host && !input.editingLocally }
         override func didMoveToWindow() {
             super.didMoveToWindow()
             updateResponder()
         }
         func updateResponder() {
             if window != nil && canBecomeFirstResponder && !isFirstResponder { becomeFirstResponder() }
-            if !canBecomeFirstResponder && isFirstResponder { resignFirstResponder() }
+            if !canBecomeFirstResponder && isFirstResponder { _ = resignFirstResponder() }
         }
         override func accessibilityActivate() -> Bool {
             guard window != nil, !input.editingLocally else { return false }
@@ -207,25 +219,56 @@ struct ControlPad: UIViewRepresentable {
             input.click(secondary: true)
             return true
         }
-        @objc private func tap(_ gesture: UITapGestureRecognizer) {
-            guard gesture.state == .ended else { return }
-            if input.mode == .direct && !input.position(gesture.location(in: self), in: viewport) { return }
-            input.click(secondary: gesture.numberOfTouchesRequired == 2)
+        private func apply(_ actions: [MobileGesture.Action]) {
+            for action in actions {
+                switch action {
+                case .pan(let factor, let focus, let offset):
+                    if let next = try? viewport.adjusted(factor: factor, focus: focus, translation: offset) {
+                        viewport = next
+                        update?(next)
+                    }
+                case .absolute(let point):
+                    _ = input.position(point, in: viewport)
+                case .click(let point, let secondary):
+                    if mode == .touch && !input.position(point, in: viewport) { continue }
+                    input.click(secondary: secondary)
+                case .move(let delta, let elapsed):
+                    if let scaled = try? viewport.trackpad(delta, elapsedMS: elapsed, logicalWidth: logicalWidth) {
+                        input.move(scaled, scroll: false)
+                    }
+                case .scroll(let delta): input.move(delta, scroll: true)
+                case .drag(let down):
+                    if down && !input.dragging {
+                        input.toggleDrag()
+                        ownsDrag = input.dragging
+                    } else if !down && ownsDrag {
+                        ownsDrag = false
+                        if input.dragging { input.toggleDrag() }
+                    }
+                }
+            }
         }
-        @objc private func pointerMotion(_ gesture: UIPanGestureRecognizer) {
-            if gesture.state == .cancelled || gesture.state == .failed {
-                input.releaseLocal()
-                return
-            }
-            let delta = gesture.translation(in: self)
-            gesture.setTranslation(.zero, in: self)
-            if gesture.minimumNumberOfTouches == 2 {
-                input.move(delta, scroll: true)
-            } else if input.mode == .direct {
-                _ = input.position(gesture.location(in: self), in: viewport)
-            } else {
-                input.move(delta, scroll: false)
-            }
+        private var points: [CGPoint] { contacts.map { $0.location(in: self) } }
+        func cancel() {
+            contacts.removeAll()
+            apply(gesture.cancel())
+        }
+        override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent?) {
+            contacts.formUnion(touches)
+            apply(gesture.begin(points, time: event?.timestamp ?? ProcessInfo.processInfo.systemUptime, mode: mode))
+        }
+        override func touchesMoved(_ touches: Set<UITouch>, with event: UIEvent?) {
+            apply(gesture.move(points, time: event?.timestamp ?? ProcessInfo.processInfo.systemUptime))
+        }
+        override func touchesEnded(_ touches: Set<UITouch>, with event: UIEvent?) {
+            apply(gesture.end(time: event?.timestamp ?? ProcessInfo.processInfo.systemUptime))
+            contacts.subtract(touches)
+        }
+        override func touchesCancelled(_ touches: Set<UITouch>, with event: UIEvent?) { cancel() }
+        override func resignFirstResponder() -> Bool {
+            cancel()
+            input.releaseLocal()
+            return super.resignFirstResponder()
         }
         override func pressesBegan(_ presses: Set<UIPress>, with event: UIPressesEvent?) {
             for press in presses { input.key(press, down: true) }
@@ -238,6 +281,8 @@ struct ControlPad: UIViewRepresentable {
 }
 
 struct InputTools: View {
+    @Environment(\.dynamicTypeSize) private var typeSize
+    @Environment(\.verticalSizeClass) private var heightClass
     @ObservedObject var input: PhoneInput
     @State private var draft = ""
     private let keys: [(String, UInt16)] = [("Ctrl", 224), ("Shift", 225), ("Opt", 226), ("Cmd", 227)]
@@ -250,16 +295,13 @@ struct InputTools: View {
     }
     private var modes: some View {
         HStack(spacing: 16) {
-            Menu {
-                ForEach(TouchMode.allCases, id: \.self) { mode in
-                    Button(mode.rawValue) {
-                        input.releaseLocal()
-                        input.mode = mode
-                    }
-                }
+            Button {
+                input.releaseLocal()
+                input.mode = input.mode == .trackpad ? .direct : .trackpad
             } label: {
-                menuLabel(input.mode.rawValue)
-            }
+                Text(input.mode.rawValue).fixedSize().frame(minWidth: 44, minHeight: 44).contentShape(.rect)
+            }.accessibilityLabel("Pointer mode").accessibilityValue(input.mode.rawValue)
+                .accessibilityHint(input.mode == .trackpad ? "Switch to direct touch" : "Switch to trackpad")
             Menu {
                 ForEach(TextMode.allCases, id: \.self) { mode in
                     Button(mode.rawValue) {
@@ -274,27 +316,27 @@ struct InputTools: View {
         }
     }
     @ViewBuilder private var pointer: some View {
-        if input.mode != .inspect {
+        Group {
             HStack(spacing: 12) {
                 Button(action: input.toggleDrag) {
-                    Text(input.dragging ? "Drop" : "Drag")
+                    Text(input.dragging ? "Drop" : "Drag").fixedSize()
                         .frame(minWidth: 44, minHeight: 44).contentShape(.rect)
                 }.tint(input.dragging ? Color.nearviewControl : Color.nearviewAction)
                 Button { input.click(secondary: true) } label: {
-                    Text("Right click").frame(minHeight: 44).contentShape(.rect)
+                    Text("Right click").fixedSize().frame(minHeight: 44).contentShape(.rect)
                 }.disabled(input.dragging)
             }
         }
     }
     @ViewBuilder private var modifiers: some View {
-        if input.mode != .inspect && input.textMode == .host {
+        if input.textMode == .host {
             HStack(spacing: 10) {
                 ForEach(keys, id: \.1) { name, usb in
                     let held = input.sticky.contains(usb)
                     Button {
                         input.toggle(usb)
                     } label: {
-                        Text(name).frame(minWidth: 52, minHeight: 44)
+                        Text(name).fixedSize().frame(minWidth: 52, minHeight: 44)
                             .foregroundStyle(held ? Color.white : Color.primary)
                             .background(
                                 held ? Color.nearviewSelected : Color(uiColor: .tertiarySystemFill),
@@ -306,23 +348,33 @@ struct InputTools: View {
     }
     var body: some View {
         VStack(spacing: 4) {
-            ViewThatFits(in: .horizontal) {
-                HStack(spacing: 18) {
-                    modes
-                    pointer
-                    modifiers
-                }.fixedSize(horizontal: true, vertical: false)
-                VStack(spacing: 0) {
-                    HStack(spacing: 14) {
+            Group {
+                if typeSize >= .xxLarge && heightClass != .compact {
+                    VStack(spacing: 0) {
                         modes
                         pointer
+                        modifiers
                     }
-                    modifiers
-                }.fixedSize(horizontal: true, vertical: false)
-                VStack(spacing: 0) {
-                    modes
-                    pointer
-                    modifiers
+                } else {
+                    ViewThatFits(in: .horizontal) {
+                        HStack(spacing: 18) {
+                            modes
+                            pointer
+                            modifiers
+                        }.fixedSize()
+                        VStack(spacing: 0) {
+                            HStack(spacing: 14) {
+                                modes
+                                pointer
+                            }
+                            modifiers
+                        }.fixedSize()
+                        VStack(spacing: 0) {
+                            modes
+                            pointer
+                            modifiers
+                        }
+                    }
                 }
             }.font(.subheadline.weight(.medium))
             if input.textMode == .client {

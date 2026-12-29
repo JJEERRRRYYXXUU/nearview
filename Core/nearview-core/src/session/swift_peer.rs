@@ -108,7 +108,7 @@ impl Peer {
 fn approved_swift_enrollment() {
     let _serial = HARDWARE.lock().unwrap_or_else(|p| p.into_inner());
     let id = Identity::generate().unwrap();
-    let peer = Peer::start("pair", &id);
+    let mut peer = Peer::start("pair", &id);
     let offer = Invitation::parse(&peer.line(), unix_time().unwrap()).unwrap();
     assert_eq!(offer.host(), peer.pin);
     let rt = tokio::runtime::Builder::new_current_thread()
@@ -124,6 +124,7 @@ fn approved_swift_enrollment() {
         .unwrap()
         .unwrap();
     });
+    peer.send("enrolled");
     peer.finish();
 }
 
@@ -204,11 +205,89 @@ impl Playback {
                 Some(Event::Ended(why)) => {
                     panic!("session failed after {} pictures: {why}", self.frames)
                 }
-                Some(Event::Geometry(_) | Event::AudioOff) => panic!("unexpected media change"),
+                Some(
+                    Event::Geometry(_) | Event::AudioOff | Event::Displays(_) | Event::Switched(_),
+                ) => panic!("unexpected media change"),
                 None => {}
             }
         }
     }
+}
+
+#[test]
+fn swift_display_switch_keeps_video_audio_and_view_only() {
+    let _serial = HARDWARE.lock().unwrap_or_else(|p| p.into_inner());
+    let identity = Arc::new(Identity::generate().unwrap());
+    let mut peer = Peer::start("displays", &identity);
+    let viewer = peer.viewer(identity, false, None);
+    let required = cap::AUDIO | cap::FEEDBACK | cap::SESSION | cap::MULTI_DISPLAY_V1;
+    let mut audio = 0;
+    let mut active = 0;
+    let mut switched = 0;
+    let mut generation = 0;
+    let mut width = 0;
+    let mut last = 0;
+    for (target, expected_width) in [(1, 960), (2, 1024), (1, 960)] {
+        if generation != 0 {
+            viewer.select_display(target).unwrap();
+        }
+        let deadline = Instant::now() + Duration::from_secs(8);
+        let prior = generation;
+        let blocks = audio;
+        let mut pictured = false;
+        while !pictured
+            || active != target
+            || audio < blocks + 5
+            || (prior != 0 && switched != target)
+        {
+            assert!(Instant::now() < deadline, "no live media after selection");
+            match viewer.poll(200).unwrap() {
+                Some(Event::Connected { view, flags, .. }) => {
+                    assert_eq!(generation, 0);
+                    assert_eq!(flags & required, required);
+                    generation = view.generation;
+                }
+                Some(Event::Displays(list)) => {
+                    assert_eq!(list.0.len(), 2);
+                    active = list.0.iter().find(|d| d.active).unwrap().id;
+                }
+                Some(Event::Switched(d)) => {
+                    assert_eq!((d.id, d.width), (target, expected_width));
+                    switched = d.id;
+                }
+                Some(Event::Geometry(view)) => {
+                    assert_ne!(view.generation, prior);
+                    assert_eq!(view.width, expected_width);
+                    generation = view.generation;
+                    width = 0;
+                }
+                Some(Event::Config(config)) => width = config.width,
+                Some(Event::Video(p)) => {
+                    assert!(p.id > last);
+                    last = p.id;
+                    if !pictured && generation != prior {
+                        assert_eq!(width, expected_width);
+                        assert!(p.sync);
+                        pictured = true;
+                    }
+                    viewer.video_result(p.id, true, 0).unwrap();
+                }
+                Some(Event::Audio(_)) => {
+                    audio += 1;
+                    viewer.audio_result(true, 0, 0).unwrap();
+                }
+                Some(Event::Access { epoch, held }) => assert!(epoch == 0 && held.is_empty()),
+                Some(Event::Path { .. }) | None => (),
+                Some(Event::Ended(_) | Event::AudioOff) => panic!("media interrupted"),
+            }
+        }
+        if target == 2 {
+            peer.send(&prior.to_string());
+            peer.expect("delayed");
+        }
+    }
+    peer.send("switched");
+    peer.finish();
 }
 
 #[test]

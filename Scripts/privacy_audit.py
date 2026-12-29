@@ -24,6 +24,9 @@ PATTERNS = {
     "shared IP": rb"(?<![0-9])100\.(?:6[4-9]|[7-9][0-9]|1[01][0-9]|12[0-7])(?:\.[0-9]{1,3}){2}(?![0-9])",
     "overlay IPv6": rb"(?i)fd7a:115c:" rb"a1e0:",
     "overlay name": rb"(?i)[a-z0-9-]+\.ts\.net\b",
+    "relay hostname": rb'(?im)^\s*hostname\s*=\s*["\x27](?!relay\.example\.com["\x27])[^"\x27\r\n]+',
+    "device hostname": rb'(?i)["\x27](?!(?:-?test|desk|host|lab|mac|other|study|viewer|example|workstation)\.local\b)'
+                       rb'[a-z0-9-]+\.local\.?["\x27]',
     "signing material": rb"(?i)-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----|\.build/(?:local)/[^\s]+\.sh\b",
     "credential": rb"\b(?:gh[pousr]_[A-Za-z0-9]{30,}|github_pat_[a-zA-Z0-9_]{30,})\b",
 }
@@ -174,6 +177,12 @@ def inspect(label, data):
 def validate_path(name, label):
     path = PurePosixPath(name)
     inspect(label, name.encode())
+    if path.parts[:2] == ("Deploy", "iroh-relay") and (
+            len(path.parts) != 3 or path.name not in {
+                ".dockerignore", "Dockerfile", "README.md", "config.toml.example",
+                "docker-compose.yml", "iroh-relay.service.example", "relay.sh",
+            }):
+        raise ValueError(f"{label}: private relay file")
     if path.is_absolute() or ".." in path.parts or "\\" in name or any(
         part in {".git", ".build", "xcuserdata", ".DS_Store", ".env"} for part in path.parts
     ) or name.lower().endswith((".p12", ".pfx", ".mobileprovision", ".provisionprofile", ".key",

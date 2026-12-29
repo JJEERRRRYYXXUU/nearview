@@ -13,19 +13,65 @@ pub const PREFIX: &str = "nearview://pair/3/";
 pub const SAVED: &str = "nv3.";
 pub const PORT: u16 = 49515;
 const RELAY_MAX: usize = 240;
+pub const MULTI_PREFIX: &str = "nearview://pair/4/";
+const MULTI_SAVED: &str = "nv4.";
+const MAX_RELAYS: usize = 8;
+// Leaves room for the longest LAN hint, identity, token and expiry in
+// the existing 1024-byte QR rendering budget.
+const MAX_LIST_BYTES: usize = 600;
+
+#[derive(Clone, PartialEq, Eq)]
+pub struct RelayList(Vec<RelayUrl>);
+impl RelayList {
+    pub fn parse<'a>(origins: impl IntoIterator<Item = &'a str>) -> Result<Self> {
+        let mut urls = Vec::new();
+        let mut bytes = 0;
+        for value in origins {
+            if urls.len() >= MAX_RELAYS {
+                return Err(Error::Endpoint);
+            }
+            let url = parse_relay(value)?;
+            bytes += url.to_string().len() + 1;
+            if bytes > MAX_LIST_BYTES || urls.contains(&url) {
+                return Err(Error::Endpoint);
+            }
+            urls.push(url);
+        }
+        if urls.is_empty() {
+            return Err(Error::Endpoint);
+        }
+        Ok(Self(urls))
+    }
+    pub fn urls(&self) -> &[RelayUrl] {
+        &self.0
+    }
+    pub(super) fn map(&self) -> RelayMap {
+        self.0
+            .iter()
+            .cloned()
+            .map(|url| {
+                let mut config = iroh::RelayConfig::from(url);
+                if let Some(quic) = config.quic.as_mut() {
+                    quic.port = 3478;
+                }
+                config
+            })
+            .collect()
+    }
+}
 
 #[derive(Clone, PartialEq, Eq)]
 pub enum Policy {
     Auto,
     DirectOnly,
-    Custom(RelayUrl),
+    Custom(RelayList),
 }
 impl Policy {
     pub fn parse(value: &str) -> Result<Self> {
         match value {
             "auto" => Ok(Self::Auto),
             "direct_only" => Ok(Self::DirectOnly),
-            other => Ok(Self::Custom(parse_relay(other)?)),
+            other => Ok(Self::Custom(RelayList::parse(other.split('\n'))?)),
         }
     }
 }
@@ -65,7 +111,7 @@ fn parse_relay(value: &str) -> Result<RelayUrl> {
 pub struct Destination {
     pub(super) id: EndpointId,
     pub(super) lan: Option<SocketAddr>,
-    pub(super) relay: Option<RelayUrl>,
+    pub(super) relays: Vec<RelayUrl>,
 }
 impl Destination {
     pub fn id(&self) -> EndpointId {
@@ -78,27 +124,49 @@ impl Destination {
         self.lan.is_some()
     }
     pub fn has_relay(&self) -> bool {
-        self.relay.is_some()
+        !self.relays.is_empty()
+    }
+    // Single custom origins in existing v3 invitations are also reviewed
+    // locally. Never contact them until the viewer confirms the pairing.
+    pub fn custom_relays(&self) -> Vec<String> {
+        if self.relays.len() == 1
+            && iroh::endpoint::default_relay_mode()
+                .relay_map()
+                .contains(&self.relays[0])
+        {
+            return vec![];
+        }
+        self.relays.iter().map(ToString::to_string).collect()
     }
     pub(super) fn pin_only(id: EndpointId) -> Self {
         Self {
             id,
             lan: None,
-            relay: None,
+            relays: Vec::new(),
         }
     }
     pub fn saved(&self) -> String {
-        format!("{SAVED}{}", B64.encode(self.bytes()))
+        let prefix = if self.relays.len() > 1 {
+            MULTI_SAVED
+        } else {
+            SAVED
+        };
+        format!("{prefix}{}", B64.encode(self.bytes()))
     }
     pub fn restore(value: &str) -> Result<Self> {
-        if value.len() > 520 {
+        if value.len() > 1024 {
             return Err(Error::Malformed);
         }
         let data = B64
-            .decode(value.strip_prefix(SAVED).ok_or(Error::Malformed)?)
+            .decode(
+                value
+                    .strip_prefix(SAVED)
+                    .or_else(|| value.strip_prefix(MULTI_SAVED))
+                    .ok_or(Error::Malformed)?,
+            )
             .map_err(|_| Error::Malformed)?;
         let mut r = Reader(&data);
-        let result = Self::read(&mut r)?;
+        let result = Self::read(&mut r, value.starts_with(MULTI_SAVED))?;
         r.finish()?;
         if result.saved() != value {
             return Err(Error::Malformed);
@@ -108,18 +176,22 @@ impl Destination {
     fn bytes(&self) -> Vec<u8> {
         let mut data = self.id.as_bytes().to_vec();
         let lan = self.lan.map(|s| s.to_string()).unwrap_or_default();
-        let hint = self
-            .relay
-            .as_ref()
-            .map(|s| s.to_string())
-            .unwrap_or_default();
         data.push(lan.len() as u8);
         data.extend_from_slice(lan.as_bytes());
-        data.push(hint.len() as u8);
-        data.extend_from_slice(hint.as_bytes());
+        if self.relays.len() > 1 {
+            data.push(self.relays.len() as u8);
+        }
+        if self.relays.is_empty() {
+            data.push(0);
+        }
+        for relay in &self.relays {
+            let hint = relay.to_string();
+            data.push(hint.len() as u8);
+            data.extend_from_slice(hint.as_bytes());
+        }
         data
     }
-    fn read(reader: &mut Reader<'_>) -> Result<Self> {
+    fn read(reader: &mut Reader<'_>, multi: bool) -> Result<Self> {
         let key = reader.array()?;
         if key == [0; 32] {
             return Err(Error::Trust);
@@ -145,11 +217,24 @@ impl Destination {
                 Some(addr)
             }
         };
-        let relay = match field(RELAY_MAX)? {
-            "" => None,
-            hint => Some(parse_relay(hint)?),
+        let relays = if multi {
+            let count = usize::from(reader.u8()?);
+            if !(2..=MAX_RELAYS).contains(&count) {
+                return Err(Error::Malformed);
+            }
+            let mut hints = Vec::with_capacity(count);
+            for _ in 0..count {
+                let len = reader.u8()? as usize;
+                hints.push(std::str::from_utf8(reader.take(len)?).map_err(|_| Error::Malformed)?);
+            }
+            RelayList::parse(hints)?.0
+        } else {
+            match field(RELAY_MAX)? {
+                "" => vec![],
+                hint => vec![parse_relay(hint)?],
+            }
         };
-        Ok(Self { id, lan, relay })
+        Ok(Self { id, lan, relays })
     }
 }
 
@@ -176,18 +261,23 @@ impl Invite {
         })
     }
     pub fn parse_at(code: &str, now: u64) -> Result<Self> {
-        if code.len() > 550 {
+        if code.len() > 1024 {
             return Err(Error::Malformed);
         }
         let data = Zeroizing::new(
-            B64.decode(code.strip_prefix(PREFIX).ok_or(Error::Malformed)?)
-                .map_err(|_| Error::Malformed)?,
+            B64.decode(
+                code.strip_prefix(PREFIX)
+                    .or_else(|| code.strip_prefix(MULTI_PREFIX))
+                    .ok_or(Error::Malformed)?,
+            )
+            .map_err(|_| Error::Malformed)?,
         );
         let mut reader = Reader(&data);
-        if reader.take(4)? != b"NVP3" {
+        let multi = code.starts_with(MULTI_PREFIX);
+        if reader.take(4)? != if multi { b"NVP4" } else { b"NVP3" } {
             return Err(Error::Unsupported);
         }
-        let target = Destination::read(&mut reader)?;
+        let target = Destination::read(&mut reader, multi)?;
         let expires = reader.u64()?;
         let token = Zeroizing::new(reader.array()?);
         reader.finish()?;
@@ -206,11 +296,12 @@ impl Invite {
         Self::parse_at(code, unix_time()?)
     }
     pub fn code(&self) -> Zeroizing<String> {
-        let mut bytes = Zeroizing::new(Vec::from(*b"NVP3"));
+        let multi = self.target.relays.len() > 1;
+        let mut bytes = Zeroizing::new(Vec::from(if multi { *b"NVP4" } else { *b"NVP3" }));
         bytes.extend(self.target.bytes());
         bytes.extend(self.expires.to_be_bytes());
         bytes.extend_from_slice(&*self.token);
-        let mut s = Zeroizing::new(String::from(PREFIX));
+        let mut s = Zeroizing::new(String::from(if multi { MULTI_PREFIX } else { PREFIX }));
         B64.encode_string(&*bytes, &mut s);
         s
     }
@@ -231,6 +322,9 @@ impl Invite {
         }
         let mut h = Hmac::<Sha256>::new_from_slice(&*self.token).map_err(|_| Error::Trust)?;
         h.update(PAIR_ALPN);
+        if self.target.relays.len() > 1 {
+            h.update(b"NVP4");
+        }
         h.update(&self.target.bytes());
         h.update(peer.as_bytes());
         h.update(&self.expires.to_be_bytes());

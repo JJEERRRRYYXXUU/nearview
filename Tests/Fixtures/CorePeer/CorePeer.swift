@@ -37,7 +37,7 @@ import Verification
             switch mode {
             case "pair": try await enrollment(identity, peer)
             case "wrong-pin", "wrong-client", "legacy": try await legacy(identity, peer, mode)
-            case "h264", "hevc", "stale-share", "lock", "disconnect": try await attended(identity, peer, mode)
+            case "h264", "hevc", "displays", "stale-share", "lock", "disconnect": try await attended(identity, peer, mode)
             default: throw Fault.validation
             }
             reply("confirmed")
@@ -62,6 +62,9 @@ import Verification
         exchange.start()
         defer { exchange.cancel() }
         try await until { saved == peer }
+        // Network.framework queues the connection close after accepting the
+        // receipt. Like a real host, stay alive until the client observes it.
+        try await expect("enrolled")
     }
 
     static func legacy(_ identity: DeviceIdentity, _ peer: Fingerprint, _ mode: String) async throws {
@@ -90,8 +93,16 @@ import Verification
         host.start { arm in
             let trace = try Trace()
             report = trace
+            let desktop = try ToneSource(video: SyntheticFrameSource(spec, trace: trace))
+            let source: any FrameSource
+            if mode == "displays" {
+                source = try GeneratedDisplays(source: desktop,
+                    alternate: SyntheticFrameSource(VideoSpec(width: 1024, height: 768)).frame(id: 1))
+            } else {
+                source = desktop
+            }
             let pub = try Publisher(
-                source: ToneSource(video: SyntheticFrameSource(spec, trace: trace)), spec: spec,
+                source: source, spec: spec,
                 lan: .loopbackOnly, identity: identity, peer: peer, trace: trace, sharing: arm)
             let authority = Locked<InputAuthority?>(nil)
             pub.onViewing = { [weak pub] session in
@@ -120,6 +131,18 @@ import Verification
             try await until { report != nil && host.phase == .waiting }
             guard current.snapshot == nil, let trace = report, trace.total(.captured) == 0,
                 trace.total(.audioEncode) == 0 else { throw Fault.validation }
+            return
+        }
+        if mode == "displays" {
+            guard let stale = try await UInt64(line()), let live = host.viewer,
+                live.geometry.generation != stale else { throw Fault.validation }
+            try live.send(.grant, id: nonce(), body: words(nonce(), stale))
+            reply("delayed")
+            try await expect("switched")
+            guard let pub = host.viewer, pub.negotiated.contains([.multiDisplay, .audioOpusV1, .feedbackStreamV1]),
+                pub.hardware == true, pub.geometry.width == 960, pub.geometry.height == 540,
+                current.snapshot?.permission == .viewOnly, report?.total(.audioUnavailable) == 0
+            else { throw Fault.validation }
             return
         }
         try await expect("approve")

@@ -27,12 +27,13 @@ private struct Engine: PeerEngine {
     func preview(_ code: String) throws -> PeerOffer {
         let detail = try peerPreview(code: code)
         return try PeerOffer(
-            pin: Fingerprint(detail.fingerprint), expires: detail.expires, code: code, hasLAN: detail.lan)
+            pin: Fingerprint(detail.fingerprint), expires: detail.expires, code: code, hasLAN: detail.lan, customRelays: detail.customRelays)
     }
     func target(_ saved: String) throws -> PeerTarget {
         let peer = try peerTarget(saved: saved)
         return try PeerTarget(pin: Fingerprint(peer.fingerprint), record: peer.address)
     }
+    func probe(_ urls: [String]) throws -> [UInt32?] { try probeRelays(urls: urls).map(\.rttMs) }
     func valid(policy: String) -> Bool { validPeerPolicy(value: policy) }
 }
 
@@ -129,6 +130,7 @@ private final class Channel: DirectTransport {
         case .lan: route = .lan
         case .direct: route = .direct
         case .relay: route = .relay
+        case .customRelay: route = .customRelay
         }
         return TransportSample(
             route: route, rttMS: value.rttMs, minimumMS: value.minimumMs, queueMS: value.queueMs, loss: value.loss)

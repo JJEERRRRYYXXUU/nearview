@@ -136,6 +136,11 @@ class MainActivity : Activity() {
         super.onPause()
     }
 
+    override fun dispatchKeyEvent(event: android.view.KeyEvent): Boolean {
+        if (resumed && active && hasWindowFocus() && unlocked() && stage?.hardware(event) == true) return true
+        return super.dispatchKeyEvent(event)
+    }
+
     override fun onWindowFocusChanged(hasFocus: Boolean) {
         super.onWindowFocusChanged(hasFocus)
         if (!hasFocus) stage?.release() else activate()
@@ -351,7 +356,7 @@ class MainActivity : Activity() {
 
     private fun review(manual: Boolean, address: String, port: String, code: String): Boolean {
         val id = device ?: return false
-        if (!manual && code.startsWith("nearview://pair/3/")) return reviewDirect(code)
+        if (!manual && (code.startsWith("nearview://pair/3/") || code.startsWith("nearview://pair/4/"))) return reviewDirect(code)
         val preview = try {
             if (manual) {
                 val target = reviewedPeer(address, port.toUShortOrNull() ?: return false, code)
@@ -385,7 +390,7 @@ class MainActivity : Activity() {
         val preview = runCatching { peerPreview(code) }.getOrNull() ?: return false
         val pin = identity.fingerprint()
         if (preview.fingerprint == pin || paired != null) return false
-        display(pages.reviewDirect(preview.fingerprint, pin, { home() }) { chosen ->
+        display(pages.reviewDirect(preview.fingerprint, pin, { home() }, preview.customRelays) { chosen ->
             if (chosen == "direct_only" && !preview.lan) {
                 home("This code has no private route. Create a new code on the same LAN.")
             } else {
@@ -502,6 +507,8 @@ class MainActivity : Activity() {
                 audioAvailable = value.audio
                 page.soundStatus(value.audio, mute)
             }
+            is SessionEvent.Displays -> page.displays(value.monitors)
+            is SessionEvent.Switched -> page.switched(value.monitor)
             is SessionEvent.Resize -> page.resize(value.width, value.height)
             is SessionEvent.Access -> page.reflect(value)
             is SessionEvent.Path -> page.path(value.wan, value.rttMs, value.active)

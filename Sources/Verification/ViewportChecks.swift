@@ -22,7 +22,7 @@ public enum ViewportChecks {
                     try require(
                         hypot(point.x - center.x, point.y - center.y) < 0.0001, "Zoom in moved center after panning")
                 }
-                try require(state.zoom == 6, "phone zoom cap")
+                try require(state.zoom == 4, "phone zoom cap")
             }
         }
     }
@@ -119,7 +119,7 @@ public enum ViewportChecks {
                     try require(
                         abs(word.x - finger.x - delta.width) < 0.0001 && abs(word.y - finger.y - delta.height) < 0.0001,
                         "pinch and drag anchor")
-                    try require(magnified.zoom == min(factor, 6), "zoom ceiling")
+                    try require(magnified.zoom == min(factor, 4), "zoom ceiling")
                     let restored = try magnified.adjusted(factor: 0.01, focus: word, translation: .zero)
                     try require(restored.zoom == 1 && restored.pan == .zero, "return to fit")
                 }

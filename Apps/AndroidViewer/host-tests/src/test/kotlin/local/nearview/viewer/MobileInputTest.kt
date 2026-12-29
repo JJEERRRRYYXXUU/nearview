@@ -1,0 +1,139 @@
+package local.nearview.viewer
+
+import android.view.KeyEvent
+import android.view.MotionEvent
+import java.io.File
+import java.lang.reflect.Proxy
+import local.nearview.core.*
+import org.json.JSONObject
+import org.junit.Assert.*
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.annotation.Config
+
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [35], manifest = Config.NONE)
+class MobileInputTest {
+    @Test fun swiftAndRustMobileVectorsRunThroughJna() {
+        val vectors = JSONObject(File(checkNotNull(System.getProperty("nearview.vectors"))).readText())
+        val frames = vectors.getJSONArray("frames")
+        fun body(kind: Int): ByteArray = (0 until frames.length()).map { frames.getJSONObject(it) }
+            .single { it.getInt("kind") == kind }.getString("body").chunked(2).map { it.toInt(16).toByte() }.toByteArray()
+        val displays = displayInventory(body(32))
+        assertEquals(listOf("Display 1 (Built-in)", "Display 2"), displays.map { it.label })
+        assertTrue(displays.first().isActive && displays.first().isPrimary && displays.first().isBuiltIn)
+        assertEquals(2.0, displays.first().scaleFactor, 0.0)
+        assertArrayEquals(body(33), selectDisplayPayload(displays.last().displayId))
+        val switched = displaySwitched(body(34))
+        assertEquals(displays.last().displayId, switched.displayId)
+        assertEquals(1920, switched.width.toInt())
+        assertThrows(ViewerException::class.java) { displayInventory(body(32).dropLast(1).toByteArray()) }
+        val cases = vectors.getJSONArray("viewport")
+        for (i in 0 until cases.length()) {
+            val v = cases.getJSONObject(i)
+            fun item(key: String, index: Int) = v.getJSONArray(key).getDouble(index)
+            val base = MobileViewport(item("screen", 0), item("screen", 1), item("video", 0), item("video", 1),
+                1.0, 0.0, 0.0)
+            val frame = adjustViewport(base, v.getDouble("scale"), base.width / 2, base.height / 2,
+                item("pan", 0), item("pan", 1))
+            listOf(frame.left, frame.top, frame.width, frame.height).forEachIndexed { j, x ->
+                assertEquals(item("rect", j), x, 1e-9)
+            }
+            val view = base.copy(scale = frame.scale, panX = frame.panX, panY = frame.panY)
+            val point = checkNotNull(projectTouch(view, item("point", 0), item("point", 1)))
+            assertEquals(item("unit", 0), point.x, 1e-9)
+            assertEquals(item("unit", 1), point.y, 1e-9)
+            val d = trackpadDelta(view, item("delta", 0), item("delta", 1), v.getDouble("elapsed"),
+                v.getDouble("sensitivity"), v.getDouble("logicalWidth"))
+            assertEquals(item("result", 0), d.x, 1e-9)
+            assertEquals(item("result", 1), d.y, 1e-9)
+        }
+        MobileLedger().use { l ->
+            val keys = listOf(KeyEvent.KEYCODE_META_LEFT, KeyEvent.KEYCODE_CTRL_RIGHT, KeyEvent.KEYCODE_ALT_LEFT,
+                KeyEvent.KEYCODE_SHIFT_RIGHT, KeyEvent.KEYCODE_ESCAPE, KeyEvent.KEYCODE_TAB, KeyEvent.KEYCODE_DPAD_LEFT,
+                KeyEvent.KEYCODE_F12).map { checkNotNull(usbKey(it)) } + listOf(-1)
+            assertEquals(listOf(227, 228, 226, 229, 41, 43, 80, 69, -1), keys)
+            keys.forEach { assertTrue(l.transition(it, true)); assertFalse(l.transition(it, true)) }
+            assertEquals(keys.reversed(), l.releaseAll())
+            assertTrue(l.releaseAll().isEmpty())
+        }
+    }
+
+    @Test fun touchProjectionTrackpadDragScrollAndCancellation() {
+        val calls = mutableListOf<Pair<String, List<Any?>>>()
+        val wire = Proxy.newProxyInstance(javaClass.classLoader, arrayOf(SessionInterface::class.java)) { _, method, args ->
+            calls += method.name.substringBefore('-') to args.orEmpty().toList()
+            null
+        } as SessionInterface
+        val input = Controls(wire)
+        var scale = 0.0
+        val pointer = MobilePointer(2.0) { z, _, _, _, _ -> scale = z }
+        val size = Dimensions(1600, 900)
+        pointer.layout(800, 800, size, true, input)
+        fun send(time: Long, action: Int, vararg points: Pair<Int, Int>) {
+            val ids = Array(points.size) { MotionEvent.PointerProperties().apply { id = it } }
+            val coords = Array(points.size) {
+                MotionEvent.PointerCoords().apply { x = 2f * points[it].first; y = 2f * points[it].second }
+            }
+            val event = MotionEvent.obtain(0L, time, action, points.size, ids, coords,
+                0, 0, 1f, 1f, 0, 0, android.view.InputDevice.SOURCE_TOUCHSCREEN, 0)
+            try { pointer.event(event, input) } finally { event.recycle() }
+        }
+        fun tap(t: Long, x: Int, y: Int) {
+            send(t, MotionEvent.ACTION_DOWN, x to y)
+            send(t + 17, MotionEvent.ACTION_UP, x to y)
+        }
+        val add = MotionEvent.ACTION_POINTER_DOWN or (1 shl MotionEvent.ACTION_POINTER_INDEX_SHIFT)
+        val remove = MotionEvent.ACTION_POINTER_UP or (1 shl MotionEvent.ACTION_POINTER_INDEX_SHIFT)
+        tap(0, 200, 200)
+        send(20, 0, 150 to 200)
+        send(21, add, 150 to 200, 250 to 200)
+        send(41, 2, 100 to 200, 300 to 200)
+        send(61, remove, 100 to 200, 300 to 200)
+        send(62, 1, 100 to 200)
+        assertEquals(2.0, scale, 0.0)
+        assertTrue(calls.isEmpty())
+        input.reflect(7u, emptyList())
+        pointer.mode(MobilePointer.Mode.TOUCH, input)
+        tap(100, 300, 200)
+        assertEquals("click", calls.single().first)
+        assertEquals(625000, calls.single().second[1])
+        pointer.layout(800, 800, size, true, input)
+        tap(150, 300, 10)
+        assertEquals(1, calls.size)
+        send(160, 0, 200 to 200)
+        pointer.longPress(input)
+        send(165, 1, 200 to 200)
+        assertEquals(2, calls.size)
+        assertEquals(true, calls.last().second.last())
+        send(170, 0, 200 to 200)
+        send(175, 3, 200 to 200)
+        pointer.longPress(input)
+        assertEquals(2, calls.size)
+        assertEquals(1.0, scale, 0.0)
+        calls.clear()
+        pointer.mode(MobilePointer.Mode.TRACKPAD, input)
+        tap(300, 200, 200)
+        send(371, 0, 200 to 200)
+        send(389, 2, 207 to 205)
+        send(390, 3, 207 to 205)
+        assertEquals(listOf("pointerClick", "pointerButton", "pointerDelta", "pointerButton"), calls.map { it.first })
+        assertEquals(true, calls[1].second.last())
+        assertEquals(false, calls[3].second.last())
+        calls.clear()
+        send(400, 0, 100 to 200)
+        send(410, add, 100 to 200, 300 to 200)
+        send(420, remove, 100 to 200, 300 to 200)
+        send(430, 1, 100 to 200)
+        assertEquals(true, calls.single().second.last())
+        send(500, 0, 100 to 200)
+        send(510, add, 100 to 200, 300 to 200)
+        send(520, 2, 112 to 195, 312 to 195)
+        send(530, remove, 112 to 195, 312 to 195)
+        send(540, 1, 112 to 195)
+        assertEquals("pointerDelta", calls[1].first)
+        assertEquals(listOf(12.0, -5.0, true), calls[1].second.drop(1))
+        assertEquals(2, calls.size)
+    }
+}

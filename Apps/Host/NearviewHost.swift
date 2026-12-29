@@ -19,6 +19,9 @@ enum SourceMode: String, CaseIterable {
     @Published var mode = SourceMode.window
     @Published var content: SCShareableContent?
     @Published var selected: UInt32 = 0
+    @Published var allowDisplaySwitching = false
+    @Published var catalog: DisplayInventory?
+    @Published var activeDisplay: String?
     @Published var loading = false
     @Published var active = false
     @Published var viewing = false
@@ -62,11 +65,16 @@ enum SourceMode: String, CaseIterable {
         guard !loading, !active else { return }
         loading = true
         error = ""
+        allowDisplaySwitching = false
+        catalog = nil
         selected = 0
         Task {
             defer { loading = false }
-            do { content = try await SCShareableContent.excludingDesktopWindows(true, onScreenWindowsOnly: true) } catch
-            {
+            do {
+                let available = try await SCShareableContent.excludingDesktopWindows(true, onScreenWindowsOnly: true)
+                content = available
+                catalog = try? CaptureSelection.catalog(available.displays)
+            } catch {
                 reports.begin(SessionMetrics())
                 reports.finish(.fault(.unauthorized))
                 self.error = "Allow Screen Recording for Nearview Host in Privacy & Security, then reopen this app."
@@ -80,6 +88,7 @@ enum SourceMode: String, CaseIterable {
         guard !active, !pairing.busy, pairing.validPolicy, let peer = pairing.saved,
             pairing.localPin != nil, let target
         else { return }
+        let multiple = allowDisplaySwitching && mode == .display
         let identity = pairing.identity
         let route = pairing.direct ? nil : lan
         let announce = advertise && !lan.loopback && !lan.overlay
@@ -117,7 +126,7 @@ enum SourceMode: String, CaseIterable {
                     throw Fault.unauthorized
                 }
                 sharing = arm
-                safety = SessionGuard { [weak self, weak arm] cutoff in
+                safety = SessionGuard(watchesDisplays: !multiple) { [weak self, weak arm] cutoff in
                     DispatchQueue.main.async {
                         guard let self, let arm, self.sharing === arm else { return }
                         self.stop(cutoff)
@@ -141,7 +150,7 @@ enum SourceMode: String, CaseIterable {
                     self.trace = trace
                     trace.metrics?.configure(spec, capture: capture)
                     let source = try ScreenCaptureKitSource(
-                        selection: target, spec: spec, depth: self.depth, bgra: self.bgra, trace: trace)
+                        selection: target, spec: spec, depth: self.depth, bgra: self.bgra, trace: trace, allowDisplaySwitching: multiple)
                     let pub = try Publisher(
                         source: source, spec: spec, lan: route, identity: identity, peer: peer, trace: trace,
                         audioEnabled: self.audioEnabled, profile: self.profile, preferHEVC: self.preset == nil,
@@ -174,6 +183,12 @@ enum SourceMode: String, CaseIterable {
                 self.stop(reason)
             }
         }
+        pub.onActiveDisplay = { [weak self, weak pub] label in
+            DispatchQueue.main.async {
+                guard let self, let pub, self.publisher === pub else { return }
+                self.activeDisplay = label
+            }
+        }
         pub.onViewing = { [weak self, weak pub] _ in
             DispatchQueue.main.async {
                 guard let self, let pub, self.publisher === pub else { return }
@@ -203,6 +218,7 @@ enum SourceMode: String, CaseIterable {
         tools.detach()
         control = nil
         publisher = nil
+        activeDisplay = nil
         interactive = false
         canControl = false
         viewing = false
@@ -212,6 +228,7 @@ enum SourceMode: String, CaseIterable {
     }
     private func stats() {
         guard active else { return }
+        keepIndicatorOnScreen()
         guard panel?.isVisible == true, panel?.screen != nil, SessionGuard.onConsole,
             CGPreflightScreenCaptureAccess()
         else {
@@ -256,6 +273,10 @@ enum SourceMode: String, CaseIterable {
             control.revoke(.local)
             return
         }
+        if publisher?.waitingForPicture == true {
+            error = "Wait for the viewer to receive the new display, then allow control."
+            return
+        }
         do { try control.enableFromLocalAction() } catch {
             trace?.metrics?.issue(.fault(error as? Fault ?? .unauthorized))
             self.error =
@@ -276,6 +297,7 @@ enum SourceMode: String, CaseIterable {
         timer = nil
         active = false
         peerMode = false
+        allowDisplaySwitching = false
         advertise = false
         viewing = false
         status = "Sharing is off"
@@ -284,6 +306,13 @@ enum SourceMode: String, CaseIterable {
         panel?.contentView = nil
         panel = nil
         trace = nil
+    }
+    func keepIndicatorOnScreen() {
+        // macOS can move an unplugged panel partly off screen. Keep the
+        // whole local Stop button reachable, including while waiting.
+        guard let panel, panel.isVisible, !NSScreen.screens.contains(where: { $0.visibleFrame.contains(panel.frame) }),
+              let bounds = (NSScreen.main ?? NSScreen.screens.first)?.visibleFrame else { return }
+        panel.setFrameTopLeftPoint(NSPoint(x: max(bounds.minX, bounds.maxX - 336), y: bounds.maxY - 12))
     }
     func showIndicator() {
         let badge = NSPanel(
@@ -328,7 +357,12 @@ struct StopBar: View {
             Image(systemName: owner.interactive ? "cursorarrow.rays" : "display")
                 .foregroundStyle(owner.interactive ? Color.orange : Color.accentColor)
                 .font(.title3).accessibilityHidden(true)
-            Text(owner.status).font(.headline).lineLimit(1).minimumScaleFactor(0.86)
+            VStack(alignment: .leading, spacing: 2) {
+                Text(owner.status).font(.headline).lineLimit(1).minimumScaleFactor(0.86)
+                if let display = owner.activeDisplay {
+                    Text(display).font(.callout).lineLimit(1).minimumScaleFactor(0.86)
+                }
+            }
             Spacer()
             Button("Stop") { owner.stop() }.buttonStyle(StopStyle()).accessibilityHint("Ends viewing and control")
         }.padding(.horizontal, 16).frame(width: 310, height: 54).background(Color(nsColor: .windowBackgroundColor))
@@ -363,7 +397,7 @@ private struct HostSession: View {
         Divider()
         VStack(alignment: .leading, spacing: 8) {
             Label("Session details", systemImage: "network").font(.headline)
-            LabeledContent("Source", value: model.mode.rawValue)
+            LabeledContent("Source", value: model.activeDisplay ?? model.mode.rawValue)
             if model.peerMode {
                 LabeledContent("Connection", value: "Direct P2P (No VPN)")
             } else {
@@ -451,6 +485,7 @@ struct HostView: View {
                         ForEach(SourceMode.allCases, id: \.self) { Text($0.rawValue).tag($0) }
                     }.labelsHidden().pickerStyle(.segmented)
                         .onChange(of: model.mode) { _, _ in
+                            model.allowDisplaySwitching = false
                             model.selected = 0
                             model.error = ""
                         }
@@ -458,8 +493,14 @@ struct HostView: View {
                         Picker("Share", selection: $model.selected) {
                             Text("Choose a source").tag(UInt32(0))
                             if model.mode == .display {
-                                ForEach(model.content?.displays ?? [], id: \.displayID) { d in
-                                    Text("Display \(d.displayID) · \(d.width) × \(d.height)").tag(d.displayID)
+                                if let list = model.catalog {
+                                    ForEach(list.displays) { d in
+                                        Text("\(list.label(for: d)) · \(d.pixelWidth) × \(d.pixelHeight)").tag(d.id)
+                                    }
+                                } else {
+                                    ForEach(Array((model.content?.displays ?? []).enumerated()), id: \.element.displayID) { i, d in
+                                        Text("Display \(i + 1) · \(d.width) × \(d.height)").tag(d.displayID)
+                                    }
                                 }
                             } else {
                                 ForEach(
@@ -474,10 +515,14 @@ struct HostView: View {
                         Button(model.loading ? "Loading…" : "Load sources", action: model.loadSources).disabled(
                             model.loading)
                     }
-                    Text(
-                        model.mode == .window
-                            ? "Windows are always view only." : "The viewer can see everything on this display."
-                    ).foregroundStyle(.secondary)
+                    if model.mode == .display {
+                        Toggle("Allow switching between all displays", isOn: $model.allowDisplaySwitching)
+                        Text(model.allowDisplaySwitching
+                            ? "Includes displays you connect later. Switching returns to View Only."
+                            : "Only this display is shared.").foregroundStyle(.secondary)
+                    } else {
+                        Text("Windows are always view only.").foregroundStyle(.secondary)
+                    }
                     Picker("Quality", selection: $model.profile) {
                         Text("Balanced").tag(QualityProfile.balanced)
                         Text("Text Priority").tag(QualityProfile.textPriority)

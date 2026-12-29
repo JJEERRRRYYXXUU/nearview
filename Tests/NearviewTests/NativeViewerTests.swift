@@ -145,7 +145,7 @@ extension VerificationTests {
                     case .direct:
                         route = "direct"
                         try #require(wan)
-                    case .relay: throw CheckError("Direct-only viewer selected a relay")
+                    case .relay, .customRelay: throw CheckError("Direct-only viewer selected a relay")
                     }
                     observed[route, default: 0] += 1
                     // A re-probe can choose a different reachable IP path.

@@ -27,6 +27,7 @@ pub enum PeerRoute {
     Lan,
     Direct,
     Relay,
+    CustomRelay,
 }
 
 #[derive(uniffi::Record)]
@@ -44,6 +45,7 @@ impl From<PathSample> for PeerPath {
                 PathKind::Lan => PeerRoute::Lan,
                 PathKind::Direct => PeerRoute::Direct,
                 PathKind::Relay => PeerRoute::Relay,
+                PathKind::CustomRelay => PeerRoute::CustomRelay,
             },
             rtt_ms: m.rtt_ms,
             minimum_ms: m.minimum_ms,
@@ -67,6 +69,7 @@ pub struct PeerPreview {
     pub expires: u64,
     pub lan: bool,
     pub relay: bool,
+    pub custom_relays: Vec<String>,
 }
 impl From<&Invite> for PeerPreview {
     fn from(t: &Invite) -> Self {
@@ -75,6 +78,7 @@ impl From<&Invite> for PeerPreview {
             expires: t.expires(),
             lan: t.target().has_lan(),
             relay: t.target().has_relay(),
+            custom_relays: t.target().custom_relays(),
         }
     }
 }
@@ -97,6 +101,23 @@ pub fn peer_target(saved: String) -> Result<Peer, ViewerError> {
 #[uniffi::export]
 pub fn valid_peer_policy(value: String) -> bool {
     Policy::parse(&value).is_ok()
+}
+
+#[derive(uniffi::Record)]
+pub struct RelayProbe {
+    pub reachable: bool,
+    pub rtt_ms: Option<u32>,
+}
+#[uniffi::export]
+pub fn probe_relays(urls: Vec<String>) -> Result<Vec<RelayProbe>, ViewerError> {
+    Ok(runtime()?
+        .block_on(nearview_core::p2p::probe_relays(&urls))?
+        .into_iter()
+        .map(|p| RelayProbe {
+            reachable: p.reachable,
+            rtt_ms: p.rtt_ms,
+        })
+        .collect())
 }
 
 #[derive(uniffi::Object)]

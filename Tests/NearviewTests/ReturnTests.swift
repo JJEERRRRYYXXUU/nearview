@@ -296,7 +296,7 @@ extension VerificationTests {
                     stereo.snapshot && rx.features.path.transport != nil && tx.features.path.transport != nil
                 }
                 for path in [try #require(rx.features.path.transport), try #require(tx.features.path.transport)] {
-                    #expect(path.route != TransportRoute.relay)
+                    #expect(path.route != TransportRoute.relay && path.route != TransportRoute.customRelay)
                     #expect(path.minimumMS > 0)
                     #expect(path.rttMS >= path.minimumMS)
                     #expect(path.queueMS >= 0)

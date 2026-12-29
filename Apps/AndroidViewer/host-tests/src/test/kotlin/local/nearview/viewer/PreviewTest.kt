@@ -4,6 +4,8 @@ import android.app.Activity
 import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.view.View
+import android.view.KeyEvent
+import android.view.InputDevice
 import android.view.ViewGroup
 import android.widget.Button
 import android.widget.EditText
@@ -103,6 +105,39 @@ class PreviewTest {
         }
     }
 
+    @Test fun externalKeysStayInsideAnApprovedSession() {
+        Robolectric.buildActivity(Activity::class.java).setup().use { controller ->
+            val calls = mutableListOf<Pair<String, List<Any?>>>()
+            val wire = Proxy.newProxyInstance(javaClass.classLoader, arrayOf(SessionInterface::class.java)) { _, method, args ->
+                calls += method.name.substringBefore('-') to args.orEmpty().toList()
+                null
+            } as SessionInterface
+            val page = SessionScreen(Ui(controller.get()), {}, {}, {}, {})
+            page.attached(Controls(wire), SessionEvent.Connected(960u, 540u, 1u, true, true))
+            fun key(code: Int, down: Boolean, repeat: Int = 0, device: Int = 7) = page.hardware(
+                KeyEvent(10, 11, if (down) KeyEvent.ACTION_DOWN else KeyEvent.ACTION_UP,
+                    code, repeat, 0, device, 0, 0, InputDevice.SOURCE_KEYBOARD))
+            assertFalse(key(KeyEvent.KEYCODE_ESCAPE, true))
+            page.reflect(SessionEvent.Access(7u, emptyList()))
+            assertFalse(key(KeyEvent.KEYCODE_TAB, true, device = -1))
+            assertTrue(calls.isEmpty())
+            for (code in listOf(KeyEvent.KEYCODE_META_LEFT, KeyEvent.KEYCODE_F12, KeyEvent.KEYCODE_ESCAPE)) {
+                assertTrue(key(code, true))
+                assertTrue(key(code, true, repeat = 1))
+                assertTrue(key(code, false))
+            }
+            assertEquals(6, calls.size)
+            assertTrue(calls.all { it.first == "hardwareKey" })
+            assertEquals(listOf(227,227,69,69,41,41), calls.map { (it.second[1] as Short).toInt() })
+            assertEquals(listOf(true,false,true,false,true,false), calls.map { it.second.last() })
+            key(KeyEvent.KEYCODE_SHIFT_LEFT, true)
+            page.release()
+            assertEquals("releaseHeld", calls.last().first)
+            page.reflect(SessionEvent.Access(0u, emptyList()))
+            assertFalse(key(KeyEvent.KEYCODE_SHIFT_LEFT, false))
+        }
+    }
+
     @Test fun nativeControlsKeepDisconnectAccessibleAndReleaseOnCollapse() {
         Robolectric.buildActivity(Activity::class.java).setup().use { controller ->
             val activity = controller.get()
@@ -117,14 +152,30 @@ class PreviewTest {
             page.pending(false)
             page.macros(Macro.defaults())
             page.attached(input, SessionEvent.Connected(960u, 540u, 1u, true, true))
+            val inventory = listOf(
+                local.nearview.core.Monitor(1u, "Display 1 (Built-in)", 2880u, 1800u, 1440u, 900u, 2.0, true, true, true),
+                local.nearview.core.Monitor(2u, "Display 2", 1920u, 1080u, 1920u, 1080u, 1.0, false, false, false)
+            )
+            page.displays(inventory)
             capture(page.root, 390, 820, "view-only")
+            assertTrue(page.root.button("Display 1").height >= activity.dp(48))
+            page.root.button("Zoom in").performClick()
+            assertEquals(2f, page.screen.scaleX, 0.01f)
+            page.switched(local.nearview.core.SwitchedMonitor(2u, 1920u, 1080u, 1.0))
+            assertEquals(1f, page.screen.scaleX, 0.01f)
+            assertTrue(page.root.button("Display 2").contentDescription.contains("active"))
+            assertFalse(calls.any { it.startsWith("pointer") })
+            page.displays(inventory)
             assertFalse(page.screen.isClickable)
+            page.reflect(SessionEvent.Access(11u, emptyList()))
+            page.root.button("Touch").performClick()
+            assertTrue(page.root.button("Trackpad").contentDescription.contains("Touch"))
             page.reflect(SessionEvent.Access(11u, listOf(224u,225u)))
             page.expand(true)
             page.path(true, 103u)
             capture(page.root, 390, 820, "controls")
             for ((route, label) in listOf(PeerRoute.LAN to "LAN", PeerRoute.DIRECT to "Direct P2P",
-                PeerRoute.RELAY to "Encrypted Relay")) {
+                PeerRoute.RELAY to "Public Relay", PeerRoute.CUSTOM_RELAY to "Custom Relay")) {
                 page.path(false, 0u, PeerPath(route, 107.0, 77.0, 30.0, 0.0))
                 val line = page.root.nodes().filterIsInstance<TextView>().single { it.text.contains(label) }
                 assertEquals("⚠ $label · 107 ms", line.text.toString())
@@ -257,11 +308,20 @@ class PreviewTest {
             review.button("Direct only").performClick()
             review.button("Mac matches · Request pairing").performClick()
             assertEquals("direct_only", selected)
+            val origins = listOf("https://one.invalid", "https://two.invalid")
+            val prefilled = pages.reviewDirect(code, code.reversed(), {}, origins) { selected = it }
+            assertEquals(origins.joinToString("\n"), prefilled.nodes().filterIsInstance<EditText>().single().text.toString())
+            assertTrue(prefilled.button("Test Relays").isEnabled)
+            assertEquals("direct_only", selected)
+            prefilled.button("Mac matches · Request pairing").performClick()
+            assertEquals(origins.joinToString("\n"), selected)
+            selected = "direct_only"
             val relay = pages.relay("auto", {}) { selected = it }
-            relay.button("Custom relay").performClick()
+            relay.button("Custom Relays").performClick()
             val input = relay.nodes().filterIsInstance<EditText>().single()
             assertFalse(input.isSaveEnabled)
             input.setText("http://relay.invalid/path")
+            assertFalse(relay.button("Test Relays").isEnabled)
             relay.button("Save relay policy").performClick()
             assertEquals("direct_only", selected)
             capture(relay, 320, 720, "peer-relay")
@@ -272,7 +332,7 @@ class PreviewTest {
                 { _, _ -> }, {}, selected) { selected = "" }
             capture(paired, 390, 820, "peer-paired")
             assertFalse(paired.nodes().filterIsInstance<TextView>().any { it.text.contains("nv3.") })
-            paired.button("Relay policy · Custom relay").performClick()
+            paired.button("Relay policy · Custom Relays").performClick()
             assertTrue(selected.isEmpty())
         }
     }

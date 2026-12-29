@@ -133,6 +133,8 @@ def fixture_build():
         (root / "Scripts").mkdir()
         shutil.copyfile(ROOT / "Scripts/project.py", root / "Scripts/project.py")
         shutil.copyfile(ROOT / "Package.swift", root / "Package.swift")
+        if (ROOT / ".build/apple/NearviewCoreFFI.xcframework").is_dir():
+            shutil.copytree(ROOT / ".build/apple", root / ".build/apple")
         phone = root / "Apps/PhoneViewer"
         shutil.copyfile(ROOT / "Tests/Fixtures/Simulator/Application.swift", phone / "Application.swift")
         for name in ("Synthetic.swift", "Fidelity.swift", "TransientEnrollment.swift"):

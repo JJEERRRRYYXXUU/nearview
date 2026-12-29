@@ -123,6 +123,27 @@ class PolicyTest {
         assertTrue(controls.held.isEmpty())
     }
 
+    @Test fun hardwareAndDragRespectTheGrantAndStickyOwnership() {
+        val wire = Wire()
+        val controls = Controls(wire)
+        assertFalse(controls.drag(true))
+        assertFalse(controls.hardware(227, true))
+        assertTrue(controls.select(2u))
+        controls.reflect(22u, listOf(224u))
+        controls.hardware(224, true)
+        controls.hardware(224, false)
+        controls.hardware(227, true)
+        controls.hardware(227, true)
+        controls.hardware(41, true)
+        controls.drag(true)
+        controls.release()
+        controls.hardware(227, false)
+        controls.revoke()
+        assertFalse(controls.move(9.0, 8.0, false))
+        assertEquals(listOf("display 2", "key 227 true", "key 41 true", "button true", "release"), wire.calls)
+        assertTrue(wire.epochs.all { it == 22uL })
+    }
+
     private class Wire : SessionInterface {
         val calls = mutableListOf<String>()
         val epochs = mutableListOf<ULong>()
@@ -132,6 +153,12 @@ class PolicyTest {
             calls.add(kind)
             epochs.add(epoch)
         }
+        override fun hardwareKey(epoch: ULong, usage: UShort, down: Boolean) = put(epoch, "key $usage $down")
+        override fun pointerButton(epoch: ULong, secondary: Boolean, down: Boolean) = put(epoch, "button $down")
+        override fun pointerDelta(epoch: ULong, dx: Double, dy: Double, scroll: Boolean) = put(epoch, "delta")
+        override fun pointerPosition(epoch: ULong, x: UInt, y: UInt) = put(epoch, "position")
+        override fun pointerClick(epoch: ULong, secondary: Boolean) = put(epoch, "click $secondary")
+        override fun selectDisplay(displayId: UInt) { calls.add("display $displayId") }
         override fun chord(epoch: ULong, modifiers: List<UShort>, usage: UShort) = put(epoch, "chord")
         override fun click(epoch: ULong, x: UInt, y: UInt, secondary: Boolean) = put(epoch, "pointer")
         override fun releaseHeld(epoch: ULong) = put(epoch, "release")

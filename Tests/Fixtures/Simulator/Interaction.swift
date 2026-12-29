@@ -25,6 +25,18 @@ private final class TouchSink: InputInjector {
         guard let self else { return false }
         return self.authority.receive(packet, now: self.time + 100, permitted: true)
     }
+    private var precision: Bool { ProcessInfo.processInfo.arguments.contains("--precision") }
+    private var selected: UInt32 = 1
+    func select(_ id: UInt32, in model: PhoneModel) {
+        selected = id
+        model.viewport = ViewportState()
+        model.displays = try! DisplayInventory(displays: [
+            DisplayInfo(id: 1, pixelWidth: 2880, pixelHeight: 1800, logicalWidth: 1440, logicalHeight: 900,
+                        scaleFactor: 2, isPrimary: true, isActive: id == 1, isBuiltIn: true),
+            DisplayInfo(id: 2, pixelWidth: 1920, pixelHeight: 1080, logicalWidth: 1920, logicalHeight: 1080,
+                        scaleFactor: 1, isPrimary: false, isActive: id == 2, isBuiltIn: false),
+        ])
+    }
     @Published var loaded = false
     @Published var proof = ""
 
@@ -64,6 +76,7 @@ private final class TouchSink: InputInjector {
         model.tools.attach(
             clipboard, audio: try AudioPlayback(trace: trace, useDevice: false),
             statistics: trace.features)
+        if precision { select(1, in: model) }
         loaded = true
     }
     func grant(_ model: PhoneModel) {
@@ -72,8 +85,38 @@ private final class TouchSink: InputInjector {
         model.input.use(sender)
         model.interactive = true
         model.info = "Mock input"
+        if precision {
+            // Exercise the same key and inferred modifier paths used by UIPress.
+            let input = model.input
+            input.handleKey(43, flags: [.command, .shift], down: true)
+            input.handleKey(43, flags: [.command, .shift], down: true)
+            input.handleKey(43, flags: [], down: false)
+            input.handleKey(224, flags: .control, down: true)
+            input.handleKey(58, flags: .control, down: true)
+            input.releaseLocal()
+        }
     }
     func verify(_ model: PhoneModel) {
+        if precision {
+            let log = sink.received
+            let keys: [Injection] = [
+                .key(225, true), .key(227, true), .key(43, true), .key(43, false), .key(225, false), .key(227, false),
+                .key(224, true), .key(58, true), .key(58, false), .key(224, false),
+            ]
+            let projected = log.contains { event in
+                if case .absolute(let p) = event { return abs(p.x - 0.5) < 0.03 && abs(p.y - 0.5) < 0.03 }
+                return false
+            }
+            let moved = log.contains { if case .move = $0 { return true }; return false }
+            let safe = authority.held == 0 && authority.releaseFailures == 0 &&
+                !model.input.dragging && model.input.sticky.isEmpty
+            proof = selected == 2 && log.starts(with: keys) && projected && moved &&
+                log.contains(.button(.secondary, true)) && log.contains(.button(.primary, false)) && safe
+                ? "Verified precision" : "Check selection \(selected), keys \(log.starts(with: keys)), " +
+                    "projection \(projected), move \(moved), right \(log.contains(.button(.secondary, true))), clean \(safe)"
+            authority.revoke(.stop, terminal: true)
+            return
+        }
         let expected: [Injection] = [
             .key(224, true), .key(6, true), .key(6, false), .key(224, false),
             .key(40, true), .key(40, false), .text("pwd"),
@@ -98,7 +141,8 @@ private final class TouchSink: InputInjector {
                 } else if session.loaded {
                     RemoteScreen(
                         model: model, input: model.input, mailbox: session.inbox,
-                        trace: session.trace, geometry: session.geometry
+                        trace: session.trace, geometry: session.geometry,
+                        selectDisplay: { session.select($0, in: model) }
                     )
                     .overlay {
                         if !model.interactive {

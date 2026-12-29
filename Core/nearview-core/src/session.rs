@@ -1,6 +1,7 @@
 //! One authenticated viewer per handle. Only the owning task can see the wire
 //! grant. Polling or queuing a UI action never blocks the network reader.
 use crate::{
+    display::{DisplayInventory, DisplaySwitched},
     input::{Action, Control, Cutoff, Sender},
     media::{AudioBlock, AudioClock, Config, Continuity, Decision, Picture},
     nonce,
@@ -42,7 +43,8 @@ impl Options {
             | cap::IDLE
             | cap::PATH_STATS
             | cap::FEEDBACK
-            | cap::SESSION;
+            | cap::SESSION
+            | cap::MULTI_DISPLAY_V1;
         if self.hevc {
             flags |= cap::HEVC;
         }
@@ -64,6 +66,8 @@ pub enum Event {
         wan: bool,
     },
     Geometry(Geometry),
+    Displays(DisplayInventory),
+    Switched(DisplaySwitched),
     Access {
         epoch: u64,
         held: Vec<Control>,
@@ -85,8 +89,10 @@ pub enum Gesture {
     Actions(Vec<Action>),
     Chord(Vec<u16>),
     ReleaseHeld,
+    Delta(f64, f64, bool),
 }
 enum Command {
+    Select(u32),
     Input(u64, Gesture),
     Video {
         id: u64,
@@ -211,6 +217,12 @@ impl Viewer {
         }
         self.enqueue(Command::Input(epoch, gesture))
     }
+    pub fn select_display(&self, id: u32) -> Result<()> {
+        if id == 0 {
+            return Err(Error::Malformed);
+        }
+        self.enqueue(Command::Select(id))
+    }
     pub fn video_result(&self, id: u64, accepted: bool, thermal: u8) -> Result<()> {
         if id == 0 || thermal > 3 {
             return Err(Error::Malformed);
@@ -252,6 +264,7 @@ struct Running {
     view: Geometry,
     flags: u16,
     sharing: Option<u64>,
+    displays: Option<(u64, DisplayInventory)>,
     input: Sender,
     epoch: u64,
     stats: Stats,
@@ -290,6 +303,7 @@ impl Driver {
             view,
             flags,
             sharing,
+            displays: None,
             input: Sender::new(id, view.generation)?,
             epoch: 0,
             stats: Stats::new(id, flags, overlay),
@@ -422,11 +436,35 @@ impl Running {
 
     async fn command(&mut self, command: Command) -> Result<()> {
         match command {
+            Command::Select(id) => {
+                // Selection is a viewing action. Only an approved display
+                // inventory can offer a target, independently of input grants.
+                if let Some((version, list)) = &self.displays {
+                    if let Ok(selection) = list.selection(id) {
+                        self.links
+                            .send(&Packet::new(
+                                Kind::SelectDisplay,
+                                self.id,
+                                *version,
+                                selection.encode()?,
+                            )?)
+                            .await?;
+                    }
+                }
+            }
             Command::Input(epoch, gesture) => {
                 if epoch == 0 || epoch != self.epoch || !self.input.interactive() {
                     return Ok(());
                 }
+                let moving = match &gesture {
+                    Gesture::Delta(..) => true,
+                    Gesture::Actions(actions) => {
+                        matches!(actions.as_slice(), [Action::Absolute(..)])
+                    }
+                    _ => false,
+                };
                 let packets = match gesture {
+                    Gesture::Delta(x, y, scroll) => self.input.delta(x, y, scroll),
                     Gesture::Actions(actions) => self.input.batch(&actions),
                     Gesture::Chord(keys) => self.input.chord(&keys),
                     Gesture::ReleaseHeld => self.input.release_held(),
@@ -442,7 +480,9 @@ impl Running {
                         self.links.send(&packet).await?;
                     }
                 }
-                self.access()?;
+                if !moving {
+                    self.access()?;
+                }
             }
             Command::Video {
                 id,
@@ -488,6 +528,17 @@ impl Running {
         self.last_receive = now;
         match p.kind {
             Kind::Grant | Kind::Revoke | Kind::Challenge if self.flags & cap::INPUT != 0 => {
+                // Independent media delivery may overtake an old grant and
+                // its revoke. Never activate a grant on another display.
+                if p.kind == Kind::Grant && self.flags & cap::MULTI_DISPLAY_V1 != 0 {
+                    let mut reader = crate::wire::Reader(&p.body);
+                    reader.id()?;
+                    let generation = reader.id()?;
+                    reader.finish()?;
+                    if generation != self.view.generation {
+                        return Ok(());
+                    }
+                }
                 let before = self.input.interactive();
                 if let Some(heartbeat) = self.input.receive(&p)? {
                     self.links.send(&heartbeat).await?;
@@ -500,6 +551,15 @@ impl Running {
                     };
                     self.access()?;
                 }
+            }
+            Kind::DisplayInventory if self.flags & cap::MULTI_DISPLAY_V1 != 0 => {
+                let list = DisplayInventory::decode(&p.body)?;
+                self.displays = Some((p.id, list.clone()));
+                self.emit(Event::Displays(list))?;
+            }
+            Kind::DisplaySwitched if self.flags & cap::MULTI_DISPLAY_V1 != 0 => {
+                let change = DisplaySwitched::decode(&p.body)?;
+                self.emit(Event::Switched(change))?;
             }
             Kind::Geometry => {
                 let view = Geometry::decode(&p.body)?;

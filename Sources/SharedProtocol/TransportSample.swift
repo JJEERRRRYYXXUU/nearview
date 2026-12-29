@@ -5,7 +5,8 @@ import Foundation
 public enum TransportRoute: String, Sendable, Equatable {
     case lan = "LAN"
     case direct = "Direct P2P"
-    case relay = "Encrypted Relay"
+    case relay = "Public Relay"
+    case customRelay = "Custom Relay"
 }
 
 public struct TransportSample: Equatable, Sendable {

@@ -24,6 +24,8 @@ import TransportCore
     @Published public var relay = RelayChoice.automatic
     @Published public var customRelay = ""
     @Published private(set) var directOffer: PeerOffer?
+    // A scanned list belongs only to this review until the owner approves.
+    private var beforeReview: (choice: RelayChoice, origins: String)?
     private var provisional = false
     private var approval: (any PeerApproval)?
     private var service: (any PairingEndpoint)?
@@ -38,6 +40,16 @@ import TransportCore
         case .direct: return "direct_only"
         case .custom: return customRelay.trimmingCharacters(in: .whitespacesAndNewlines)
         }
+    }
+    func validOrigins(_ urls: [String]) -> Bool {
+        guard (1...8).contains(urls.count), urls.allSatisfy({ $0.hasPrefix("https://") && !$0.contains("\n") }) else {
+            return false
+        }
+        return engine?.valid(policy: urls.joined(separator: "\n")) == true
+    }
+    func testRelays(_ urls: [String]) async throws -> [UInt32?] {
+        guard let engine, validOrigins(urls) else { throw Fault.format }
+        return try await peerWork { try engine.probe(urls) }
     }
     var missingHint: Bool { direct && relay == .direct && directOffer?.hasLAN == false }
     public var validPolicy: Bool {
@@ -201,6 +213,7 @@ import TransportCore
                 try self.vault.pair(peer, using: engine)
                 self.target = peer
                 self.saved = peer.pin
+                self.beforeReview = nil
                 self.cancelInvitation()
                 self.notice = "Paired. Connect when sharing starts on the Mac."
             } catch {
@@ -289,6 +302,11 @@ import TransportCore
         approval?.deny()
         approval = nil
         directOffer = nil
+        if let beforeReview {
+            relay = beforeReview.choice
+            customRelay = beforeReview.origins
+            self.beforeReview = nil
+        }
         if provisional {
             do { try vault.forgetTarget() } catch { removalFailed = true }
             provisional = false
@@ -354,12 +372,18 @@ import TransportCore
         let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
         invitationText = ""
         do {
-            if trimmed.hasPrefix("nearview://pair/3/"), let engine, supportsDirect {
+            if trimmed.hasPrefix("nearview://pair/3/") || trimmed.hasPrefix("nearview://pair/4/"), let engine, supportsDirect {
                 let offer = try engine.preview(trimmed)
                 if !direct { selectDirect(true) }
                 guard let key, key.pin != offer.pin, saved == nil else {
                     notice = "Check the saved pairing before adding a Mac."
                     return
+                }
+                if !offer.customRelays.isEmpty {
+                    guard validOrigins(offer.customRelays) else { throw Fault.format }
+                    beforeReview = (relay, customRelay)
+                    customRelay = offer.customRelays.joined(separator: "\n")
+                    relay = .custom
                 }
                 notice = ""
                 expire(offer)

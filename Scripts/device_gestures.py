@@ -22,7 +22,7 @@ def make_project(folder, team, bundle, request, simulator=False, direct=False):
     """Generate both test targets in a disposable tree. Never edit the real scheme."""
     stage(folder, generate=False)
     if simulator:
-        if direct:
+        if direct or (Path(__file__).resolve().parents[1] / ".build/apple/NearviewCoreFFI.xcframework").is_dir():
             apple = Path(__file__).resolve().parents[1] / ".build/apple"
             check((apple / "NearviewCoreFFI.xcframework").is_dir(), "Build the Apple core first")
             shutil.copytree(apple, folder / ".build/apple")

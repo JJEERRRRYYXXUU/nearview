@@ -7,6 +7,7 @@ public final class Receiver: @unchecked Sendable {
     private struct State {
         var closed = false, started = false, view: Geometry?, last = Mono.ns
         var probes = [UInt64]()
+        var displays: (version: UInt64, list: DisplayInventory)?
         var sharing: UInt64?
         var path = PathEstimator(overlay: false)
         var negotiated: Capabilities = []
@@ -25,6 +26,14 @@ public final class Receiver: @unchecked Sendable {
     private let timer: DispatchSourceTimer
     private var decoder: VideoDecoder?
     private var continuity = Continuity()
+    public var onDisplays: ((DisplayInventory) -> Void)?
+    public var onSwitched: ((DisplaySwitched) -> Void)?
+    @discardableResult public func selectDisplay(_ id: UInt32) -> Bool {
+        let snapshot = state.snapshot
+        guard snapshot.negotiated.contains(.multiDisplay), let inventory = snapshot.displays,
+            inventory.list.permits(id), let selection = try? SelectDisplay(id: id) else { return false }
+        return send(.selectDisplay, id: inventory.version, body: selection.wire)
+    }
     public var onView: ((Geometry) -> Void)?
     public var onControl: ((Packet) throws -> Void)?
     public var onFrame: ((RawFrame) -> Void)?
@@ -176,6 +185,16 @@ public final class Receiver: @unchecked Sendable {
         }
         guard let view = state.snapshot.view else { throw Fault.unauthorized }
         switch p.kind {
+        case .displayInventory:
+            guard negotiated.contains(.multiDisplay) else { throw Fault.unsupported }
+            let list = try DisplayInventory(wire: p.body)
+            state.withLock { $0.displays = (p.id, list) }
+            onDisplays?(list)
+        case .displaySwitched:
+            guard negotiated.contains(.multiDisplay) else { throw Fault.unsupported }
+            // Media and control may arrive in either order. Only geometry on
+            // the primary lane can invalidate the decoder and control grant.
+            onSwitched?(try DisplaySwitched(wire: p.body))
         case .geometry:
             let next = try Geometry(wire: p.body)
             guard next.generation != view.generation else { throw Fault.stale }
@@ -301,6 +320,15 @@ public final class Receiver: @unchecked Sendable {
         case .close: stop(.hostStopped)
         case .grant, .revoke, .challenge:
             guard negotiated.contains(.interaction), let onControl else { throw Fault.unauthorized }
+            // Video geometry can overtake a grant and its revoke on the
+            // feedback lane. Never deliver a retired grant to the controller.
+            if p.kind == .grant, negotiated.contains(.multiDisplay) {
+                var r = Reader(p.body)
+                let token = try r.read(UInt64.self), generation = try r.read(UInt64.self)
+                try r.end()
+                guard token != 0, generation != 0 else { throw Fault.malformed }
+                guard generation == view.generation else { return }
+            }
             try onControl(p)
         default: throw Fault.unauthorized
         }

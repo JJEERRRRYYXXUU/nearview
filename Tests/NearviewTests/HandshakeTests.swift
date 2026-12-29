@@ -23,16 +23,16 @@ extension VerificationTests {
         }
     }
 
-    @Test func ignoreUnknownFlags() throws {
+    @Test func multiDisplayIsOptional() throws {
         let future = Capabilities(rawValue: (1 << 15) | Capabilities.viewer.rawValue)
-        #expect(try Capabilities(wire: future.wire) == .viewer)
+        #expect(try Capabilities(wire: future.wire) == [.multiDisplay, .viewer])
         #expect(try !Capabilities(wire: Data([63, 255])).contains(.sessionStateV1))
         #expect(throws: Fault.unsupported) { try Capabilities(wire: Data([0x80, 1])) }
         #expect(throws: Fault.malformed) { try Capabilities(wire: Data([0, 15, 0])) }
     }
 
     @Test func featureWireVectors() throws {
-        #expect(Capabilities.known.wire == Data([127, 255]))
+        #expect(Capabilities.known.wire == Data([255, 255]))
         #expect(
             try Capabilities(wire: Data([7, 255])).isDisjoint(with: [.pathStatsV1, .feedbackStreamV1, .viaOverlay]))
         let view = try Geometry(123, width: 1280, height: 720)

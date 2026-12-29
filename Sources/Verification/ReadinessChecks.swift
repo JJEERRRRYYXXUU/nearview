@@ -209,7 +209,7 @@ public enum ReadinessChecks {
                 let next = try Viewport(size: size, geometry: new)
                 try mustReject("rotated stale generation") { _ = try next.local(anchor) }
                 let moved = try view.adjusted(factor: 10, focus: center, translation: CGSize(width: -1e6, height: 1e6))
-                try require(moved.zoom == 6 && moved.frame.intersects(CGRect(origin: .zero, size: size)), "zoom clamp")
+                try require(moved.zoom == 4 && moved.frame.intersects(CGRect(origin: .zero, size: size)), "zoom clamp")
                 try mustReject("touch past phone bounds") {
                     _ = try moved.content(at: CGPoint(x: -1, y: center.y))
                 }

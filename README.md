@@ -1,6 +1,6 @@
 # Nearview
 
-**Nearview v0.3.0** shares one Mac window or display with one viewer. Connect an iPhone or the native [Android preview](Apps/AndroidViewer/README.md) over Wi-Fi or cellular with **Direct P2P (No VPN)**. The Apple Silicon Mac host uses the shared Rust [nearview-core](Core/nearview-core/README.md) and iroh 1.7.0 for authenticated QUIC. **Auto** tries a direct route and can use an end-to-end encrypted relay when networks block it.
+**Nearview v0.4-dev** shares one Mac window or display at a time with one viewer. The latest private release remains v0.3.0. Connect an iPhone or the native [Android preview](Apps/AndroidViewer/README.md) over Wi-Fi or cellular with **Direct P2P (No VPN)**. The Apple Silicon Mac host uses the shared Rust [nearview-core](Core/nearview-core/README.md) and iroh 1.7.0 for authenticated QUIC. **Auto** tries a direct route and can use an end-to-end encrypted relay when networks block it.
 
 Every share is attended. The host starts sharing, keeps a floating **Stop** button visible and approves any control request locally. Every connection starts **View Only**.
 
@@ -15,13 +15,19 @@ Every share is attended. The host starts sharing, keeps a floating **Stop** butt
 1. Turn off the VPN on both devices. In **Listen on** on the Mac choose **Direct P2P (No VPN)** and **Auto**. Choose the same mode on iPhone or use a v3 invitation on Android.
 2. On the Mac select **Create pairing code**. Scan the QR code or enter the invitation within two minutes. Compare the Mac fingerprint before requesting pairing, then compare the viewer fingerprint on the Mac before choosing **Approve viewer**.
 3. Pick a safe window or display, check whether system audio is appropriate and select **Start sharing**. Leave **Stop** visible. With the phone on cellular, tap **Connect to Mac** on iPhone or **Connect in View Only** on Android.
-4. Check **LAN**, **Direct P2P** or **Encrypted Relay** in session telemetry. The route can change during a share. End with **Stop** on the Mac.
+4. Check **LAN**, **Direct P2P**, **Custom Relay** or **Public Relay** in development builds. The v0.3 release uses **Encrypted Relay** for both relay types. The route can change during a share. End with **Stop** on the Mac.
 
 Auto can publish a stable endpoint identifier and relay information to external discovery services. Operators can observe timing and network metadata. For a reachable private route without directory or relay use, select **Direct only** on both devices. Review the [network boundary](SECURITY.md#network-boundary) and [cellular test record](HUMAN_CHECKPOINTS.md#v03-cellular-with-vpn-off).
 
 ## How a frame gets to the viewer
 
 ScreenCaptureKit captures the selected source. VideoToolbox encodes H.264 or HEVC in hardware. Private-address sessions use Network.framework and mutually authenticated QUIC. Direct P2P uses iroh with separate streams for video, control, audio and clipboard. Apple viewers decode with VideoToolbox and present through Metal. Android sends coded frames to MediaCodec for direct presentation on a SurfaceView. Bounded queues let the viewer show the freshest available decoded frame when it falls behind.
+
+## In v0.4-dev
+
+- **Change displays.** Select a display on the Mac, enable **Allow switching between all displays** and start sharing. This includes screens you connect later. When two or more are available, open the display menu on Mac, iPhone or Android and select a screen. Switching resets zoom and control. The host can approve control again after fresh video arrives. If the active screen goes away, the primary becomes visible.
+- **Zoom and point.** Pinch from 1× to 4× and tap **1×** to fit. Local navigation works in View Only. After approval, **Touch** maps a tap through the zoomed picture and pans with two fingers. **Trackpad** moves the cursor relatively. Tap to click, tap with two fingers to right-click, drag with two fingers to scroll, or double-tap and drag to hold. Use Host IME on iPhone for supported hardware key combinations. The local OS may reserve shortcuts.
+- **Use your relays.** Choose **Custom Relays**, enter one to eight trusted HTTPS origins and use **Test Relays**. A fresh code fills in the list for the mobile viewer to review before pairing. Use a single relay for v0.3 compatibility. See the [deployment kit](Deploy/iroh-relay/README.md) and [device checklist](HUMAN_CHECKPOINTS.md#v04-live-displays-relays-and-mobile-input).
 
 ## Everyday controls
 

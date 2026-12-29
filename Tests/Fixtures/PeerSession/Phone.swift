@@ -95,6 +95,26 @@ import UIKit
                     return path.route != .relay && rx.trace.total(.gpuDone) > 20 && rx.trace.total(.audioDecode) > 15
                         && self.phone.info.contains(path.route.rawValue)
                 }
+                if cycle == 0 || cycle == 5 {
+                    try await wait("displays-\(cycle)") { self.phone.displays?.displays.count == 2 }
+                    for (id, width) in [(UInt32(2), 1024), (UInt32(1), 960)] {
+                        let prior = phone.geometry?.generation
+                        let audio = rx.trace.total(.audioDecode)
+                        phone.viewport.zoomIn()
+                        guard phone.viewport.zoom > 1, rx.selectDisplay(id) else { throw Fault.state }
+                        try await wait("display-\(cycle)-\(id)") {
+                            self.phone.displays?.active.id == id && self.phone.geometry?.generation != prior
+                                && self.phone.geometry?.width == width && rx.videoSpec?.width == width
+                                && self.phone.viewport.zoom == 1
+                        }
+                        let rendered = rx.trace.total(.gpuDone)
+                        try await wait("picture-\(cycle)-\(id)") {
+                            rx.trace.total(.gpuDone) > rendered && rx.trace.total(.audioDecode) > audio + 3
+                        }
+                        guard phone.receiver === rx, rx.sharingGeneration == sharing, !phone.interactive,
+                            rx.trace.total(.audioUnavailable) == 0 else { throw Fault.validation }
+                    }
+                }
                 guard !phone.interactive && rx.trace.total(.failure) == 0 && phone.receiver === rx && !phone.veiled
                 else { throw Fault.state }
                 send(

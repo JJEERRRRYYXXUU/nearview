@@ -10,6 +10,8 @@ import android.widget.RadioGroup
 import local.nearview.core.InvitationPreview
 import local.nearview.core.Peer
 import local.nearview.core.validPeerPolicy
+import local.nearview.core.probeRelays
+import kotlin.concurrent.thread
 
 internal class PairPages(private val ui: Ui) {
     private val c = ui.colors
@@ -117,22 +119,77 @@ internal class PairPages(private val ui: Ui) {
     private fun relayName(value: String) = when (value) {
         "auto" -> "Auto"
         "direct_only" -> "Direct only"
-        else -> "Custom relay"
+        else -> "Custom Relays"
     }
 
     private fun relayForm(
         body: android.widget.LinearLayout, current: String, button: String, action: (String) -> Unit,
     ): View {
-        val choices = listOf("Auto", "Direct only", "Custom relay")
-        val input = ui.field("HTTPS relay origin", "https://…", 240)
+        val choices = listOf("Auto", "Direct only", "Custom Relays")
+        val input = ui.field("HTTPS relay origins, one per line", "https://…", 1024).apply {
+            isSingleLine = false
+            inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS or
+                InputType.TYPE_TEXT_FLAG_MULTI_LINE or InputType.TYPE_TEXT_VARIATION_URI
+            imeOptions = EditorInfo.IME_FLAG_NO_PERSONALIZED_LEARNING or EditorInfo.IME_FLAG_NO_EXTRACT_UI
+            textDirection = View.TEXT_DIRECTION_LTR
+            minLines = 2
+            maxLines = 10
+        }
+        fun origins() = input.text.toString().trim().lines().joinToString("\n") { it.trim() }
+        fun valid(value: String) = value.startsWith("https://") && validPeerPolicy(value)
         val description = ui.label("", 15, color = c.quiet)
-        val error = notice("Enter an HTTPS origin with no credentials, path or query.").apply { visibility = View.GONE }
+        val error = notice("Enter distinct HTTPS origins without credentials, paths or queries. Shorten the list if needed.")
+            .apply { visibility = View.GONE }
+        val result = ui.label("", 15, color = c.ink).apply {
+            visibility = View.GONE
+            accessibilityLiveRegion = View.ACCESSIBILITY_LIVE_REGION_POLITE
+        }
+        var selected = 0
+        var testing = false
+        lateinit var test: android.widget.Button
+        fun updateTest() {
+            test.isEnabled = !testing && valid(origins())
+            test.setTextColor(if (test.isEnabled) c.action else c.quiet)
+        }
+        test = ui.button("Test Relays") {
+            val list = origins()
+            if (selected == 2 && !testing && valid(list)) {
+                testing = true
+                updateTest()
+                val targets = list.lines()
+                result.text = targets.indices.joinToString("\n") { "Relay " + (it + 1) + " · Testing…" }
+                result.visibility = View.VISIBLE
+                thread(name = "relay-probe", isDaemon = true) {
+                    val rows = runCatching { probeRelays(targets) }.getOrNull()
+                    result.post {
+                        testing = false
+                        updateTest()
+                        if (selected == 2 && origins() == list && result.isAttachedToWindow) {
+                            result.text = rows?.mapIndexed { i, reply ->
+                                val status = reply.rttMs?.let { "Reachable · $it ms" } ?: "Unreachable"
+                                "Relay " + (i + 1) + " · " + status
+                            }?.joinToString("\n") ?: "Test failed. Check the connection and try again."
+                            result.visibility = View.VISIBLE
+                        }
+                    }
+                }
+            }
+        }
+        input.addTextChangedListener(object : android.text.TextWatcher {
+            override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) = Unit
+            override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) = Unit
+            override fun afterTextChanged(s: android.text.Editable?) {
+                result.visibility = View.GONE
+                error.visibility = View.GONE
+                updateTest()
+            }
+        })
+        updateTest()
         val group = RadioGroup(context).apply {
             id = View.generateViewId()
             orientation = RadioGroup.VERTICAL
             isSaveEnabled = false
         }
-        var selected = 0
         choices.forEachIndexed { index, name ->
             group.addView(RadioButton(context).apply {
                 id = View.generateViewId()
@@ -148,11 +205,13 @@ internal class PairPages(private val ui: Ui) {
         group.setOnCheckedChangeListener { _, id ->
             selected = group.indexOfChild(group.findViewById(id))
             input.visibility = if (selected == 2) View.VISIBLE else View.GONE
+            test.visibility = input.visibility
+            result.visibility = View.GONE
             error.visibility = View.GONE
             description.text = when (selected) {
                 0 -> "Try a direct connection first. n0 publishes the endpoint ID and relay. Traffic stays encrypted."
                 1 -> "Use the private address in the code. No public lookup or relay. Both devices need a reachable direct route."
-                else -> "Use the same trusted HTTPS relay as the Mac."
+                else -> "Check each relay before pairing. Enter up to eight trusted HTTPS origins, one per line. Testing contacts them."
             }
         }
         if (current.startsWith("https://")) input.setText(current)
@@ -160,12 +219,14 @@ internal class PairPages(private val ui: Ui) {
         ui.labeled(body, "Relay policy", group)
         body.add(input, top = 6)
         body.add(description, top = 8)
+        body.add(test, top = 8)
+        body.add(result, top = 8)
         body.add(error, top = 8)
         body.add(ui.button(button, Style.PRIMARY) {
             val value = when (selected) {
                 0 -> "auto"
                 1 -> "direct_only"
-                else -> input.text.toString().trim()
+                else -> origins()
             }
             if ((selected != 2 || value.startsWith("https://")) && validPeerPolicy(value)) action(value)
             else {
@@ -177,13 +238,13 @@ internal class PairPages(private val ui: Ui) {
     }
 
     fun reviewDirect(
-        mac: String, viewer: String, cancel: () -> Unit, request: (String) -> Unit,
+        mac: String, viewer: String, cancel: () -> Unit, relays: List<String> = emptyList(), request: (String) -> Unit,
     ): View {
         val page = heading("Compare fingerprints",
             "Check the Mac fingerprint first. After you send the request, compare the viewer fingerprint on your Mac.", cancel)
         page.add(ui.fingerprint("Mac", mac), top = 18)
         page.add(ui.fingerprint("This viewer", viewer), top = 12)
-        return relayForm(page, "auto", "Mac matches · Request pairing", request)
+        return relayForm(page, relays.joinToString("\n").ifEmpty { "auto" }, "Mac matches · Request pairing", request)
     }
 
     fun relay(current: String, cancel: () -> Unit, save: (String) -> Unit): View {

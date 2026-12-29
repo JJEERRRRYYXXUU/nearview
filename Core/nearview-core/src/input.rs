@@ -186,6 +186,7 @@ pub struct Sender {
     last: u64,
     ledger: Ledger,
     challenge: u64,
+    motion: [(f64, f64); 2],
 }
 impl Sender {
     pub fn new(session: u64, geometry: u64) -> Result<Self> {
@@ -302,6 +303,32 @@ impl Sender {
             .collect();
         self.batch(&actions)
     }
+    /// Retain fractional deltas until a fixed-point tick is due. Never
+    /// advance the local total if authentication or validation fails.
+    pub fn delta(&mut self, dx: f64, dy: f64, scroll: bool) -> Result<Vec<Packet>> {
+        if !self.interactive() {
+            return Err(Error::ViewOnly);
+        }
+        let i = usize::from(scroll);
+        let (x, y) = self.motion[i];
+        let next = (x + 64. * dx, y + 64. * dy);
+        if !next.0.is_finite() || !next.1.is_finite() {
+            return Err(Error::Malformed);
+        }
+        let totals = (next.0.round() as i64, next.1.round() as i64);
+        let packets = if (x.round() as i64, y.round() as i64) == totals {
+            Vec::new()
+        } else {
+            let action = if scroll {
+                Action::Scroll(totals.0, totals.1)
+            } else {
+                Action::Relative(totals.0, totals.1)
+            };
+            self.batch(&[action])?
+        };
+        self.motion[i] = next;
+        Ok(packets)
+    }
     pub fn release_held(&mut self) -> Result<Vec<Packet>> {
         let actions: Vec<_> = self
             .held()
@@ -315,6 +342,7 @@ impl Sender {
         self.batch(&actions)
     }
     pub fn cutoff(&mut self, why: Cutoff) -> Vec<Control> {
+        self.motion = Default::default();
         self.grant = 0;
         self.challenge = 0;
         self.ledger.cutoff(why)

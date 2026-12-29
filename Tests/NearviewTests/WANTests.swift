@@ -178,7 +178,7 @@ extension VerificationTests {
         let environment = ReportEnvironment(
             version: .init(majorVersion: 14, minorVersion: 0, patchVersion: 0),
             brand: "unlisted", screenRecording: false, accessibility: false, thermal: .nominal)
-        for route in [TransportRoute.lan, .direct, .relay] {
+        for route in [TransportRoute.lan, .direct, .relay, .customRelay] {
             let metrics = SessionMetrics()
             let observed = try sample(route, 90, queue: 12)
             policy.sample(observed, at: 1_000_000_000)
@@ -190,7 +190,7 @@ extension VerificationTests {
             for term in [route.rawValue, "RTT 102.0 ms", "Min 90.0 ms", "Queue 12.0 ms", "Target 2400 kb/s", "Dropped for freshness 8"] {
                 #expect(report.contains(term))
             }
-            for secret in ["Possible Relay", "https://", "nv3.", "nearview://", "unlisted"] {
+            for secret in ["Possible Relay", "https://", "nv3.", "nv4.", "nearview://", "unlisted"] {
                 #expect(!report.contains(secret))
             }
         }

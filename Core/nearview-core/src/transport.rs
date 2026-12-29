@@ -38,7 +38,7 @@ const ENROLL: &[u8] = b"nearview/pair/1";
 // Quinn's rustls-ring feature and the P-256 identity issuer share this
 // provider. Keep the exception local and visible until the Android toolchain
 // also supports a tested hybrid key exchange provider.
-fn default_provider() -> CryptoProvider {
+pub(crate) fn default_provider() -> CryptoProvider {
     #[expect(deprecated, reason = "ring does not offer post-quantum key exchange")]
     rustls::crypto::ring::default_provider()
 }

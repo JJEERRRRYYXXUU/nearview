@@ -48,20 +48,20 @@ def signing():
     return setting("DEVELOPMENT_TEAM"), base
 
 
-def stage(destination, generate=True):
+def stage(destination, generate=True, root=ROOT):
     for directory in ("Apps", "Sources", "Tests"):
         shutil.copytree(
-            ROOT / directory,
+            root / directory,
             destination / directory,
             ignore=shutil.ignore_patterns(".*", "__pycache__", "*.local.xcconfig", "AndroidViewer"),
         )
     (destination / "Scripts").mkdir()
-    shutil.copyfile(ROOT / "Scripts/project.py", destination / "Scripts/project.py")
-    shutil.copyfile(ROOT / "Package.swift", destination / "Package.swift")
+    shutil.copyfile(root / "Scripts/project.py", destination / "Scripts/project.py")
+    shutil.copyfile(root / "Package.swift", destination / "Package.swift")
     phone = destination / "Apps/PhoneViewer"
-    shutil.copyfile(ROOT / "Tests/Fixtures/Device/Application.swift", phone / "Application.swift")
+    shutil.copyfile(root / "Tests/Fixtures/Device/Application.swift", phone / "Application.swift")
     for name in ("Synthetic.swift", "Fidelity.swift", "TransientEnrollment.swift"):
-        shutil.copyfile(ROOT / "Sources/Verification" / name, phone / name)
+        shutil.copyfile(root / "Sources/Verification" / name, phone / name)
     if generate:
         subprocess.run([sys.executable, "-B", "Scripts/project.py"], cwd=destination, check=True, timeout=30)
 

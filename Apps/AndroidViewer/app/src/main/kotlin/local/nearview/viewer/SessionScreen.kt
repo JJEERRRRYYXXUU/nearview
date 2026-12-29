@@ -2,6 +2,11 @@ package local.nearview.viewer
 
 import android.graphics.Color
 import android.view.Gravity
+import android.view.KeyEvent
+import android.view.ViewConfiguration
+import android.widget.PopupMenu
+import local.nearview.core.Monitor
+import local.nearview.core.SwitchedMonitor
 import android.view.MotionEvent
 import android.view.SurfaceView
 import android.view.View
@@ -29,18 +34,27 @@ internal class SessionScreen(
     private val colors = ui.colors
     val root = FrameLayout(context).apply { setBackgroundColor(colors.base) }
     private val column = ui.column()
-    private val stage = FrameLayout(context).apply { setBackgroundColor(Color.BLACK) }
-    val screen = object : SurfaceView(context) {
-        // Observe the location only. The framework owns taps, long presses
-        // and accessibility actions, including cancellation and click timing.
-        override fun dispatchTouchEvent(event: MotionEvent): Boolean {
-            if (event.actionMasked == MotionEvent.ACTION_DOWN && width > 0 && height > 0) {
-                point = Dimensions(width, height).point(event.x, event.y)
-            }
-            if (event.actionMasked == MotionEvent.ACTION_CANCEL) point = null
-            return super.dispatchTouchEvent(event)
+    private val stage: FrameLayout = object : FrameLayout(context) {
+        private val secondary = Runnable {
+            if (connected && !editing && isAttachedToWindow) pointer.longPress(input)
         }
-    }.apply {
+        // Touch locations always belong to the unscaled stage. Inverse
+        // projection rejects letterbox taps in direct mode.
+        override fun dispatchTouchEvent(event: MotionEvent): Boolean {
+            if (!connected || editing) return false
+            try {
+                if (event.actionMasked != MotionEvent.ACTION_MOVE) removeCallbacks(secondary)
+                pointer.event(event, input)
+                if (event.actionMasked == MotionEvent.ACTION_DOWN && pointer.mode == MobilePointer.Mode.TOUCH) {
+                    postDelayed(secondary, ViewConfiguration.getLongPressTimeout().toLong())
+                }
+            } catch (_: Exception) {
+                release()
+            }
+            return true
+        }
+    }.apply { setBackgroundColor(Color.BLACK) }
+    val screen = SurfaceView(context).apply {
         setSecure(true)
         keepScreenOn = true
         contentDescription = "Shared desktop"
@@ -68,7 +82,26 @@ internal class SessionScreen(
     private var compact = false
     private var size = Dimensions(16, 9)
     private var connected = false
-    private var point: Pair<UInt, UInt>? = null
+    private val mode = ui.button("Touch", Style.KEY) { toggleMode() }
+    private val zoom = ui.button("Zoom in", Style.PLAIN) { zoomAction() }
+    private val displayButton = ui.button("Display", Style.KEY) { showDisplays() }.apply { visibility = View.GONE }
+    private var inventory = emptyList<Monitor>()
+    private var menu: PopupMenu? = null
+    private var zoomed = false
+    private var trackpad = false
+    private val pointer = MobilePointer(context.resources.displayMetrics.density.toDouble()) { scale, x, y, w, h ->
+        val bounds = screen.layoutParams
+        if (bounds.width > 0 && bounds.height > 0) {
+            screen.scaleX = (w / bounds.width).toFloat()
+            screen.scaleY = (h / bounds.height).toFloat()
+            // FrameLayout rounds a half-pixel center down for odd margins.
+            screen.translationX = (x + (stage.width - bounds.width) % 2 * 0.5).toFloat()
+            screen.translationY = (y + (stage.height - bounds.height) % 2 * 0.5).toFloat()
+        }
+        zoomed = scale > 1.0
+        zoom.text = if (zoomed) "1×" else "Zoom in"
+        zoom.contentDescription = if (zoomed) "Reset zoom to fit" else "Zoom in"
+    }
     private val modifierButtons = mutableMapOf<Int, Button>()
     private var input: Controls? = null
     val editing get() = panel != null
@@ -117,13 +150,14 @@ internal class SessionScreen(
                 rebuildBar()
             }
         }
+        mode.contentDescription = "Touch. Switch to Trackpad"
         configurePointer()
         access(null, 0u, emptyList())
     }
 
     private fun configurePointer() {
-        screen.setOnClickListener { click(false) }
-        screen.setOnLongClickListener { click(true); true }
+        screen.setOnClickListener { activate(false) }
+        screen.setOnLongClickListener { activate(true); true }
         screen.accessibilityDelegate = object : View.AccessibilityDelegate() {
             override fun onInitializeAccessibilityNodeInfo(host: View, info: AccessibilityNodeInfo) {
                 super.onInitializeAccessibilityNodeInfo(host, info)
@@ -135,10 +169,81 @@ internal class SessionScreen(
         }
     }
 
-    private fun click(secondary: Boolean) {
-        val location = point ?: (500000u to 500000u)
-        point = null
-        perform { click(location, secondary) }
+    private fun activate(secondary: Boolean) {
+        if (!editing && connected) input?.let { pointer.activate(secondary, it) }
+    }
+
+    fun hardware(event: KeyEvent): Boolean {
+        val controller = input ?: return false
+        if (!controller.interactive || !connected || editing || menu != null || !event.isFromSource(
+                android.view.InputDevice.SOURCE_KEYBOARD) || event.deviceId == android.view.KeyCharacterMap.VIRTUAL_KEYBOARD
+        ) return false
+        if (event.action != KeyEvent.ACTION_DOWN && event.action != KeyEvent.ACTION_UP) return false
+        val key = usbKey(event.keyCode) ?: return false
+        if (event.isCanceled) release()
+        else if (event.repeatCount == 0 || event.action == KeyEvent.ACTION_UP) {
+            controller.hardware(key, event.action == KeyEvent.ACTION_DOWN)
+        }
+        return true
+    }
+
+    private fun toggleMode() {
+        if (input?.interactive != true || editing) return
+        release()
+        trackpad = !trackpad
+        mode.text = if (trackpad) "Trackpad" else "Touch"
+        mode.contentDescription = if (trackpad) "Trackpad. Switch to Touch" else "Touch. Switch to Trackpad"
+        pointer.mode(if (trackpad) MobilePointer.Mode.TRACKPAD else MobilePointer.Mode.TOUCH, input)
+    }
+
+    private fun zoomAction() {
+        if (connected && !editing) pointer.zoom(if (zoomed) 0.25 else 2.0, input)
+    }
+
+    fun displays(values: List<Monitor>) {
+        menu?.dismiss()
+        inventory = values
+        val active = values.indexOfFirst { it.isActive }
+        pointer.logicalWidth = values.getOrNull(active)?.logicalWidth?.toInt() ?: 0
+        displayButton.visibility = if (values.size > 1 && active >= 0) View.VISIBLE else View.GONE
+        if (active >= 0) {
+            // Use the same safe ordinal as the menu. Voice access retains the full label.
+            displayButton.text = values[active].label.substringBefore(" (")
+            displayButton.contentDescription = "Switch display. " + values[active].label + " active"
+        }
+    }
+
+    fun switched(target: SwitchedMonitor) {
+        release()
+        if (inventory.any { it.displayId == target.displayId }) {
+            displays(inventory.map { it.copy(isActive = it.displayId == target.displayId) })
+        }
+        // Geometry on the media stream owns decoder dimensions.
+        fit(reset = true)
+        displayButton.announceForAccessibility("Switched to " + displayButton.text)
+    }
+
+    private fun showDisplays() {
+        if (!connected || editing || inventory.size <= 1) return
+        release()
+        val choices = inventory
+        val popup = PopupMenu(context, displayButton)
+        for ((i, item) in choices.withIndex()) {
+            popup.menu.add(0, i, i, item.label + " · " + item.pixelWidth + " × " + item.pixelHeight).apply {
+                isCheckable = true
+                isChecked = item.isActive
+            }
+        }
+        menu = popup
+        popup.setOnDismissListener { if (menu === it) menu = null }
+        popup.setOnMenuItemClickListener {
+            val item = choices[it.itemId]
+            if (inventory === choices && !item.isActive && input?.select(item.displayId) != true) {
+                explain("Display unavailable. Check sharing on the Mac.")
+            }
+            true
+        }
+        popup.show()
     }
 
     private fun perform(action: Controls.() -> Boolean) {
@@ -146,21 +251,23 @@ internal class SessionScreen(
         if (input?.action() != true) explain("Check Mac approval and release any conflicting modifiers.")
     }
 
-    private fun fit() {
+    private fun fit(reset: Boolean = false) {
         if (stage.width <= 0 || stage.height <= 0) return
         val fit = size.fit(Dimensions(stage.width, stage.height))
         if (screen.layoutParams.width != fit.width || screen.layoutParams.height != fit.height) {
             screen.layoutParams = FrameLayout.LayoutParams(fit.width, fit.height, Gravity.CENTER)
         }
+        pointer.layout(stage.width, stage.height, size, reset, input)
     }
 
     fun resize(width: UShort, height: UShort) {
         size = Dimensions(width.toInt(), height.toInt())
-        fit()
+        fit(reset = true)
     }
 
     fun pending(resuming: Boolean) {
         connected = false
+        displays(emptyList())
         veil.visibility = View.VISIBLE
         veil.text = if (resuming) "Reconnecting in View Only…" else "Connecting…"
         detail.text = if (resuming) "Reconnecting" else "Connecting"
@@ -193,7 +300,8 @@ internal class SessionScreen(
         val link = when (active?.route) {
             PeerRoute.LAN -> "LAN"
             PeerRoute.DIRECT -> "Direct P2P"
-            PeerRoute.RELAY -> "Encrypted Relay"
+            PeerRoute.RELAY -> "Public Relay"
+            PeerRoute.CUSTOM_RELAY -> "Custom Relay"
             null -> if (wan) "WAN" else "LAN"
         }
         val summary = (if (high) "⚠ " else "") + "$link · $ms ms"
@@ -225,10 +333,12 @@ internal class SessionScreen(
         screen.isClickable = approved
         screen.isLongClickable = approved
         screen.isFocusable = approved
-        if (!approved) {
-            point = null
-            expanded = false
-        }
+        if (!approved) expanded = false
+        pointer.mode(when {
+            !approved -> MobilePointer.Mode.INSPECT
+            trackpad -> MobilePointer.Mode.TRACKPAD
+            else -> MobilePointer.Mode.TOUCH
+        }, input)
         describeRole()
         updateKeys()
         if (approved != previous || bar.childCount == 0) rebuildBar()
@@ -260,7 +370,7 @@ internal class SessionScreen(
     }
 
     fun release() {
-        point = null
+        pointer.cancel(input)
         input?.release()
         updateKeys()
     }
@@ -273,22 +383,33 @@ internal class SessionScreen(
 
     private fun rebuildBar() {
         bar.removeAllViews()
-        if (input?.interactive != true) {
-            bar.add(ui.label("Control needs approval on the Mac", 14, color = colors.quiet).apply {
-                gravity = Gravity.CENTER
-                setPadding(ui.dp(12), ui.dp(10), ui.dp(12), ui.dp(10))
-            })
-            return
+        listOf(displayButton, zoom, mode, dev, keys, shortcuts, editButton).forEach {
+            (it.parent as? android.view.ViewGroup)?.removeView(it)
         }
-        listOf(dev, keys, shortcuts, editButton).forEach { (it.parent as? android.view.ViewGroup)?.removeView(it) }
+        val approved = input?.interactive == true
+        val navigation = ui.row().apply {
+            setPadding(ui.dp(6), ui.dp(4), ui.dp(6), ui.dp(4))
+            add(displayButton, WRAP)
+            if (approved) add(mode, WRAP, start = 4)
+            add(zoom, WRAP, start = 4)
+            if (!approved) add(ui.label("Mac approval required", 14, color = colors.quiet).apply {
+                maxWidth = ui.dp(220)
+            }, WRAP, start = 6)
+        }
+        if (!compact || !approved) bar.add(ui.horizontal(navigation))
+        if (!approved) return
         dev.text = if (expanded) "Hide" else "Dev"
         dev.contentDescription = if (expanded) "Hide developer keys and release held input" else "Show developer keys"
         val tools = ui.row().apply {
             setPadding(ui.dp(4), ui.dp(5), ui.dp(4), ui.dp(5))
             add(dev, WRAP)
-            if (compact && expanded) {
-                // One scrollable strip preserves video height and keyboard reach.
-                val merged = ui.row().apply { add(keys, WRAP); add(shortcuts, WRAP) }
+            if (compact) {
+                // Keep the canvas tall and End pinned even with large text.
+                val merged = ui.row().apply {
+                    if (expanded) add(keys, WRAP)
+                    add(navigation, WRAP)
+                    add(shortcuts, WRAP)
+                }
                 add(ui.horizontal(merged), 0, WRAP, 1f)
             } else add(ui.horizontal(shortcuts), 0, WRAP, 1f)
             add(editButton, WRAP, start = 5)

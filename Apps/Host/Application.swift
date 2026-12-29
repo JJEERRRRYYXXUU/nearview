@@ -44,6 +44,9 @@ import TransportCore
                     pairing.cancelInvitation()
                     owner.stop(.sleep)
                 }
+                .onReceive(NotificationCenter.default.publisher(for: NSApplication.didChangeScreenParametersNotification)) {
+                    _ in owner.keepIndicatorOnScreen()
+                }
                 .onReceive(NotificationCenter.default.publisher(for: NSApplication.willHideNotification)) { _ in
                     pairing.cancelInvitation()
                     owner.stop()

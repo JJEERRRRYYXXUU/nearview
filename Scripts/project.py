@@ -148,7 +148,7 @@ for name, folder, bid in [
         if ios
         else ("Nearview Host" if bid == "host" else "Nearview Viewer"),
         INFOPLIST_KEY_NSLocalNetworkUsageDescription="Connect to one paired device on your LAN or private VPN.",
-        MARKETING_VERSION="0.3.0",
+        MARKETING_VERSION="0.4.0",
         CURRENT_PROJECT_VERSION="1",
         CODE_SIGN_STYLE="Automatic",
         ENABLE_PREVIEWS="YES",

@@ -76,7 +76,7 @@ for tid in project["targets"]:
         check(
             s["SDKROOT"] == ("iphoneos" if ios else "macosx") and s["GENERATE_INFOPLIST_FILE"] == "YES", name
         )
-        check(s.get("MARKETING_VERSION") == "0.3.0", "Unexpected version " + name)
+        check(s.get("MARKETING_VERSION") == "0.4.0", "Unexpected version " + name)
         if host or ios:
             plist = root / "Info.plist"
             check(

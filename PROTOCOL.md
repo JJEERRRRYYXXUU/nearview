@@ -93,6 +93,9 @@ V means viewer, H means host. The payload column lists fields in wire order. The
 | 29 | sharing | both, host first | 1 | Nonzero host sharing generation u64 on the primary, echoed before accepted |
 | 30 | endSharing | H → V | 1 | Empty, terminal signal from a stopped host |
 | 31 | audioStats | both | probe ID | 55 bytes of diagnostic counters and output state |
+| 32 | DisplayInventory | H → V | fresh inventory version | count u8 followed by 1–32 display entries, 16–481 bytes total |
+| 33 | SelectDisplay | V → H | inventory version | display_id u32 |
+| 34 | DisplaySwitched | H → V | new geometry generation | display_id u32, backing width u16, backing height u16, scale in thousandths u16 |
 
 A graceful close message is optional. End of stream, cancellation, path failure or a watchdog expiry also ends the session. A best-effort final release gets up to 80 ms before local cancellation. It is never the only means of releasing input.
 
@@ -100,7 +103,7 @@ A publisher abandoning a paced picture on transport failure or timeout aborts th
 
 ## Negotiation and geometry
 
-The first viewer message is exactly one hello. The low bits are H.264 (0x01), HEVC (0x02), full-range video (0x04), SDR BT.709 (0x08), input support (0x10) and live counters (0x20). H.264 and BT.709 are required. The host verifies support for its selected encoding. A type 2 response is legal only on v1. Types 21–31 require v2 and their corresponding negotiation. A capability grants no authority. Production windows and loopback remain view only.
+The first viewer message is exactly one hello. The low bits are H.264 (0x01), HEVC (0x02), full-range video (0x04), SDR BT.709 (0x08), input support (0x10) and live counters (0x20). H.264 and BT.709 are required. The host verifies support for its selected encoding. A type 2 response is legal only on v1. Types 21–34 require v2 or v3 and their corresponding negotiation. A capability grants no authority. Production windows and loopback remain view only.
 
 On the legacy transport both peers prefer TLS ALPN `nearview/2` and also offer `nearview/1`. The negotiated ALPN selects the grammar before hello. The NVW1 framing byte remains 1. Never retry a failed pin or TLS check with a different policy. For v1, emit only the low six bits because original readers reject extensions, and reply with the original 12-byte **view**. Both sides disable all v2 extensions. For v2, mask unknown bits on receipt, intersect known support, and reply with **accepted** instead of view. Reject selected known bits outside the offer, mismatched reply kinds or missing required codecs. In the remainder, “view” includes the v2 accepted geometry.
 
@@ -115,12 +118,23 @@ On the legacy transport both peers prefer TLS ALPN `nearview/2` and also offer `
 | `feedback_stream_v1` | 0x1000 | Independent pinned feedback connection |
 | `via_overlay` | 0x2000 | Viewer identified a private overlay route. This can constrain media but never authorizes an endpoint |
 | `session_state_v1` | 0x4000 | Sharing generation, explicit Stop notification and, with Opus, audio status |
+| `multi_display_v1` | 0x8000 | Inventory, selection and active display events on a host-approved display share |
 
-A full offer including the overlay hint ends in `7f ff`. The WAN mask before session state was `3f ff`. The original v2 mask is `07 ff`. A legacy viewer without input or counters still sends `00 0f`. The same numeric u16 representation is used in both directions.
+A full offer including the overlay hint and display switching ends in `ff ff`. Peers through v0.3 select at most `7f ff`. The WAN mask before session state was `3f ff`. The original v2 mask is `07 ff`. A legacy viewer without input or counters still sends `00 0f`. The same numeric u16 representation is used in both directions.
 
-The view or accepted body begins with a 12-byte geometry consisting of generation u64, width u16 and height u16 in unrotated coded pixels. Width is even from 64 to 1920 and height even from 64 to 1080. Generations are fresh, nonzero and distinct on change. A replacement invalidates pending pixels, decoder configuration and control. It requires a new configuration, IDR and local approval. The current Mac host stops on a display change and requires explicit reselection.
+The view or accepted body begins with a 12-byte geometry consisting of generation u64, width u16 and height u16 in unrotated coded pixels. Width is even from 64 to 1920 and height even from 64 to 1080. Generations are fresh, nonzero and distinct on change. A replacement invalidates pending pixels, decoder configuration and control. It requires a new configuration, IDR and local approval. Single-source shares retain the original display-change cutoff.
 
 Repeated hello/view messages and messages for another session are errors. No media or input is valid before view. The viewer can be view-only for the whole connection. Control authorization cannot survive a new session.
+
+### Live displays
+
+Only exchange kinds 32–34 when both sides negotiated `multi_display_v1`. On the Mac, a window or a display shared without **Allow switching between all displays** omits the bit. An older peer gets the single chosen source. Send inventory after admission and feedback join, then again after selection or a display configuration change. Sort the primary first, then by global x, y and ID. The [Swift](Sources/SharedProtocol/Displays.swift) and [Rust](Core/nearview-core/src/display.rs) readers reject extra bytes, unknown flags, duplicate or zero IDs, and inventories without exactly one primary and one active display.
+
+Each entry occupies 15 bytes in network order. It contains a live `display_id` u32, backing pixel width and height, logical point width and height, scale factor in thousandths (five u16), then one flag byte. Each dimension is in 1–16,384. Scale is 250–8,000, with 2,000 representing 2×. Bit 0 means primary, bit 1 active and bit 2 built-in. Derive the safe local label from the one-based position and built-in flag, for example **Display 1 (Built-in)**. There is no string field, monitor serial, device name or global desktop origin. Discard the list on disconnect.
+
+Selection is available in View Only. The host ignores a stale version, missing ID or already active choice. It re-enumerates before applying the choice and falls back to the primary if the current display disappears. Before rerouting, fence old frames, revoke control and release held keys and buttons against the old bounds. A new local approval is possible only after an acknowledgement of the new video. A display selection cannot grant input access. With display switching negotiated, discard an otherwise valid grant if primary geometry has already advanced beyond its generation. Independent feedback delivery can cause that race.
+
+Keep the session, sharing generation, frame numbering and Opus stream. Even a same-size switch sends fresh kind 17 geometry, configuration and a bounded IDR on the primary. The control lane carries kind 34 and the new inventory. The lanes can arrive in either order. Only primary geometry replaces decoder state. The switch notification describes backing pixels while geometry describes the coded picture. Clear local zoom and pan on change. The host alone applies `CGDisplayBounds` to normalized points.
 
 ## Sharing lifetime
 
@@ -132,7 +146,7 @@ The host creates fresh geometry, controls, consent epochs, media state and conne
 
 On v1/v2, if `feedback_stream_v1` is selected, the viewer opens one additional bidirectional stream 0 on a new `nearview/2` QUIC connection with the same route checks and mutual certificate pins. The first message is kind 28 with the primary session generation and ID 1. The host verifies and echoes it. Wait for this echo before opening optional audio. A wrong role, session mismatch, repeat join, failure or four-second join timeout ends the session. Without this bit there is no feedback connection. Never guess support from RTT.
 
-After the join, put probes, echoes, grants, challenges, heartbeats, input, motion, release, revoke, featureStats, pathStats, endSharing and audioStats exclusively on the feedback stream (kinds 6, 7, 10–16, 18, 19, 24, 27, 30 and 31). Leave media, ACKs, refresh requests and clipboard messages on the primary. Preserve every direction, per-message capability and input-lease check. Without the bit send these messages on the original primary stream. A QUIC keepalive protects a quiet primary and a silent audio stream. Application liveness still depends on session traffic.
+After the join, put probes, echoes, grants, challenges, heartbeats, input, motion, release, revoke, featureStats, pathStats, endSharing, audioStats and display messages exclusively on the feedback stream (kinds 6, 7, 10–16, 18, 19, 24, 27 and 30–34). Leave media, ACKs, refresh requests and clipboard messages on the primary. Preserve every direction, per-message capability and input-lease check. Without the bit send these messages on the original primary stream. A QUIC keepalive protects a quiet primary and a silent audio stream. Application liveness still depends on session traffic.
 
 ## Live counters
 
@@ -240,11 +254,17 @@ Text is 1–1,024 UTF-8 bytes and rejects U+0000–001F and U+007F–009F. Send 
 
 The Mac viewer expresses a primary click as an absolute position followed by down and up with the same grant and geometry. Ordering barriers keep those transitions distinct. A host-local action alone emits a grant. The host challenges roughly every 250 ms while approved. The viewer may echo only the current challenge and ID. A valid echo received before 250 ms records reachability once. An independent local tick checks consent, permissions and the current deadline before extending expiry to at most the issue time plus one second. A grant lasts at most five minutes from approval. Ordinary input and unsolicited heartbeats cannot extend it. Revoke, release, timeout and failure close input admission and release held state in reverse order. A new local action is required to regain control.
 
+### Mobile projection
+
+The [shared viewport](Core/nearview-core/src/viewport.rs) works in local points or dp. Fit the coded width and height by the smaller screen-to-video ratio, then multiply by a zoom clamped to 1–4. Each pan axis is limited to half the positive excess of the scaled picture over its viewport. Keep a pinched point under the moving centroid subject to those bounds. Subtract the resulting origin and divide by the displayed size to project a Touch position. Reject taps outside the canvas or in a letterbox bar.
+
+Trackpad motion uses action 5. Multiply each delta by the Mac logical width divided by the displayed picture width, the local sensitivity (default 1) and `1 + 0.35 × min(2, distance / max(1, elapsed_ms))`. Use the coded width when an older peer has no inventory. Two-finger scrolling uses action 6 with its own accumulator. A double-tap drag, physical key or sticky modifier owns a reliable down/up transition. Any local cancellation releases the held state. An independent host cutoff remains mandatory on transport loss.
+
 ## Cross-platform viewers
 
 The [Swift wire library](Sources/SharedProtocol/Wire.swift) and the [Rust wire library](Core/nearview-core/src/wire.rs) implement the same envelope. The [shared vectors](Tests/Fixtures/CoreParity.json) fix the bytes, body bounds, sender and feedback classification for every kind above. They also cover malformed segmentation, enrollment, reverse-order release, refresh throttling and the WAN controller. The [Swift tests](Tests/NearviewTests/CoreParityTests.swift) and [Rust tests](Core/nearview-core/tests/golden.rs) consume the same file. Each vector is an independent synthetic example. The [Android viewer](Apps/AndroidViewer/README.md) gets typed events and actions from [UniFFI](Core/nearview-core/bridge/src/lib.rs). Generated types never appear on the wire.
 
-For the private transport the Rust viewer advertises `nearview/2` and `nearview/1` in that order. It offers H.264, BT.709, full range and input. It offers HEVC only if hardware is available and the user permits it. Under v2 it also supports the private overlay and route hint, feedback, path reports, refinement, idle and sharing state. Opus is optional. It leaves clipboard and live display counters off. It emits an ACK after accepting a compressed frame for decode or handling a decode refusal or dependency skip. Android output has no Metal presentation timestamp. The Mac remains responsible for encoder decisions.
+For the private transport the Rust viewer advertises `nearview/2` and `nearview/1` in that order. It offers H.264, BT.709, full range and input. It offers HEVC only if hardware is available and the user permits it. Under v2 it also supports the private overlay and route hint, feedback, path reports, refinement, idle, display selection and sharing state. Opus is optional. It leaves clipboard and live display counters off. It emits an ACK after accepting a compressed frame for decode or handling a decode refusal or dependency skip. Android output has no Metal presentation timestamp. The Mac remains responsible for encoder decisions.
 
 ## Endpoint pairing and transport v3
 
@@ -265,6 +285,12 @@ Use `nearview://pair/3/` followed by canonical, unpadded base64url. Limit the co
 
 A saved target is `nv3.` and base64url of just the three destination fields (host key and two length-prefixed hints). The host stores the corresponding viewer key with empty hints. Keep the local relay preference separately. Never persist an invitation, proof, expiry or sharing generation. A saved peer must be removed before enrolling its replacement.
 
+### Multiple relay origins
+
+A zero- or one-relay invitation retains `nearview://pair/3/` and `nv3.`, including for one custom relay. Two through eight distinct HTTPS origins use `nearview://pair/4/` and magic `NVP4`. Replace the relay hint with a count u8 and that many nonempty length-prefixed canonical origins. Keep the host key, LAN hint, expiry and token in the same positions relative to this field. Preserve list order. Each origin including the final slash is at most 240 ASCII bytes. The combined origins and their length bytes occupy at most 600 bytes. The complete code is limited to 1,024 ASCII bytes. Store the expanded destination as `nv4.` plus the unpadded base64url destination fields. Reject a prefix or magic mismatch and any noncanonical round trip.
+
+For a multi-relay proof, insert the four ASCII bytes `NVP4` immediately after the pairing ALPN in step 2 below. The proof covers the ordered list. Both forms retain the v3 pairing and session ALPNs. Older viewers need a single-origin or Auto code. A scanned custom list pre-fills local review. Scanning performs no relay probe or pairing by itself.
+
 ### Enrollment and admission
 
 1. A temporary [enrollment endpoint](Core/nearview-core/src/p2p/mod.rs) accepts only `nearview/pair/3`. The viewer reviews the host fingerprint, selects policy locally and connects to that EndpointId. A scan alone starts no session.
@@ -274,7 +300,7 @@ A saved target is `nv3.` and base64url of just the three destination fields (hos
 
 ### Session streams
 
-The viewer opens four independent bidirectional [streams](Core/nearview-core/src/p2p/streams.rs) in order on one authenticated QUIC connection. Each starts with bytes `4e 56 03` and the single lane byte below. The host writes a single `03` on the last stream after validating all four prefaces. Keep the v2 NVW1 header, sender rules, negotiated capability mask (`0x7fff`), message limits, sharing challenge and [input lease](#input-and-liveness). No ICE flag is required.
+The viewer opens four independent bidirectional [streams](Core/nearview-core/src/p2p/streams.rs) in order on one authenticated QUIC connection. Each starts with bytes `4e 56 03` and the single lane byte below. The host writes a single `03` on the last stream after validating all four prefaces. Keep the v2 NVW1 header, sender rules, negotiated capability mask (through `0xffff`), message limits, sharing challenge and [input lease](#input-and-liveness). No ICE flag is required.
 
 | Lane | Use | Send priority |
 |---|---|---|
@@ -289,9 +315,11 @@ Require feedback and sharing-state support for v3. Keep unnegotiated lanes idle.
 
 - **Auto** uses the N0 preset. The standard lookup publishes endpoint and home-relay information. Peers can meet via an encrypted relay, probe for direct UDP and change paths in either direction. An invitation can suggest a default relay. Auto ignores a non-default relay hint.
 - **Direct only** disables relays and directory lookup. A reachable private hint is required. It cannot bootstrap two unrelated NATs without a reachable route. Re-pair if the saved LAN hint changes.
-- **Custom relay** uses the HTTPS origin entered locally on both devices. It disables default lookup and uses just that relay for rendezvous and fallback. Direct paths remain eligible. A code cannot silently substitute another origin.
+- **Custom Relays** uses the approved list with `RelayMode::Custom` and no default lookup. Only configured relays are eligible. Direct paths remain available. Pairing and storage preserve order while iroh selects a home using connectivity and latency. With alternatives, a failed home is removed from the live map for 30 seconds and restored from its original configuration. Never remove the final choice. For multi-relay policies, advertise a four-second QUIC idle timeout with a two-second keepalive. The transport can migrate a viable connection. Following a transport failure, return requires a fresh authenticated View Only session with the same pairing and sharing generation.
 
-Sample the selected iroh path, reset the minimum and packet counters on a path change, and feed RTT, rolling minimum, excess delay and loss into rate and freshness decisions. The HUD and report use **LAN** for a private IP path, **Direct P2P** for another IP path and **Encrypted Relay** for a relay path. These labels are local observations. The existing path report still carries the coarse LAN/WAN bit. Neither the route label nor the high-delay warning grants trust. Keep addresses, relay origins and IDs out of reports. See [privacy boundaries](SECURITY.md#network-boundary).
+**Test Relays** runs [bounded probes](Core/nearview-core/src/p2p/probe.rs) concurrently. Resolve via the OS, validate TLS with public roots and time the HTTPS `GET /ping` round trip after setup. Return ordered reachability and optional milliseconds. Do not follow redirects. A four-second deadline includes DNS and TLS. A successful probe says nothing about relay admission or UDP reachability. The [deployment kit](Deploy/iroh-relay/README.md) and custom map use UDP 3478 for QAD.
+
+Sample the selected iroh path, reset the minimum and packet counters on a path change, and feed RTT, rolling minimum, excess delay and loss into rate and freshness decisions. The HUD and report use **LAN** for a private IP path, **Direct P2P** for another IP path and **Custom Relay** or **Public Relay** for a relay path. These labels are local observations. The existing path report still carries the coarse LAN/WAN bit. Neither the route label nor the high-delay warning grants trust. Keep addresses, relay origins and IDs out of reports. See [privacy boundaries](SECURITY.md#network-boundary).
 
 ## Clocks and telemetry
 

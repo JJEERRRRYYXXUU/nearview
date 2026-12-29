@@ -41,6 +41,15 @@ class ActivityTest {
             assertThrows(ViewerException::class.java) { peerPreviewAt(uri, expires) }
             assertThrows(ViewerException::class.java) { peerTarget(uri) }
         }
+        val multi = JSONObject(File(checkNotNull(System.getProperty("nearview.vectors"))).readText())
+            .getJSONObject("peerV4")
+        val preview = peerPreviewAt(multi.getString("valid"), now)
+        val origins = multi.getJSONArray("origins")
+        assertEquals((0 until origins.length()).map { origins.getString(it) }, preview.customRelays)
+        val saved = peerTarget(multi.getString("saved"))
+        assertTrue(saved.direct)
+        assertEquals(corpus.getString("fingerprint"), saved.fingerprint)
+        assertThrows(ViewerException::class.java) { peerPreviewAt(multi.getString("valid"), expires) }
         val invalid = corpus.getJSONArray("invalid")
         for (i in 0 until invalid.length()) {
             assertThrows(ViewerException::class.java) { peerPreviewAt(invalid.getString(i), now) }
@@ -236,7 +245,7 @@ class ActivityTest {
                     }
                 }
                 app.tap("Relay policy · Direct only")
-                app.tap("Custom relay")
+                app.tap("Custom Relays")
                 val input = app.text().filterIsInstance<android.widget.EditText>().single()
                 input.setText("https://relay.invalid/path?secret")
                 app.tap("Save relay policy")
@@ -246,7 +255,7 @@ class ActivityTest {
                 app.awaitPage("Paired Mac")
                 assertEquals("https://relay.invalid", vault.policy())
                 controller.pause().stop().restart().start().resume().visible()
-                app.awaitPage("Relay policy · Custom relay")
+                app.awaitPage("Relay policy · Custom Relays")
                 assertTrue(viewer == vault.endpointKey().use { key -> key.fingerprint() })
                 assertFalse(app.text().any { it.text.contains("relay.invalid") })
                 app.tap("Forget Mac")

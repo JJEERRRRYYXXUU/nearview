@@ -1,5 +1,23 @@
 # Nearview owner checks
 
+## v0.4 live displays, relays and mobile input
+
+**Physical qualification pending.** The [display tests](Tests/NearviewTests/DisplayTests.swift) use generated panels, hardware codecs, a stream-update recorder and a mock input sink. The [iPhone Simulator](Scripts/simulator_peer.py) exercises real iroh transport, Opus, Metal, display changes and foreground return. The [relay tests](Core/nearview-core/src/p2p/relay_test.rs) use isolated local TLS servers. No physical unplug, public certificate issuance, real keyboard delivery or device latency follows from these results.
+
+### Display change and cutoff
+
+1. Use two cleared displays with different scales and aspect ratios. Place the second left of or above the primary. Start with switching off. Confirm that a window, single-source session and older viewer each have no switcher. A viewer cannot expand access.
+2. End sharing and choose **Display → Allow switching between all displays**. This includes screens attached later. Enable safe system audio and keep the floating **Stop** in reach. On each current viewer confirm View Only. Select the other display, then switch back. Check the active label, correct aspect fit, uninterrupted audio, immediate fresh pixels, same session and visible Stop. Repeat with a still screen and two displays of equal size.
+3. Only with the host present, approve control on a disposable target. Check center and all corners at 1× and 4×. Hold a drag and a modifier while switching. Both must release on the old screen, the viewer must return to View Only and further input must require a new local grant. Verify the OS state independently of the counters. Compare the active number in the floating Stop panel with the viewer menu.
+4. Attach another cleared screen. Select it, then unplug it. Confirm the inventory updates, the primary appears and input stays off. Record any loss of video or audio, app reconnect or failure of Stop. Cancel immediately if content outside the approved set appears. Stop sharing and confirm that all-display access is off at the next Start. Check the original single-source cutoff separately.
+
+### Relay and mobile checks
+
+1. Follow the [relay kit](Deploy/iroh-relay/README.md) on an authorized deployment. Check renewal state, firewall, admission policy and HTTPS health on two distinct origins. Create a multi-relay code. Scan and compare the populated order and both fingerprints before approval. **Test Relays** should show RTT or an unreachable row without leaking a host in an exported report. Try one invalid entry, cancel edits and reopen. Cancel a scanned invitation and confirm the previous policy returns. Repeat with one origin and a v0.3 viewer.
+2. With direct paths unavailable, check **Custom Relay** and fail the serving region in a controlled test. Verify the alternate works without re-pairing. Distinguish an uninterrupted session from a fresh View Only reconnect. Check **Public Relay** only with Auto, and verify **Direct only** never falls back to a relay. Compare **LAN** and **Direct P2P** with known routes. Keep all real identifiers and server logs private.
+3. In View Only, pinch, pan and reset with **1×**. Confirm zero remote input. With local approval use **Touch** to tap targets beside each letterbox edge, pan with two fingers and rotate the device. In **Trackpad** check one-finger movement, left tap, two-finger right tap, horizontal and vertical scrolling, and double-tap-and-drag. Check that opening controls or changing mode releases a drag.
+4. With Bluetooth and USB keyboards, check Cmd, Ctrl, Option, Shift, arrows, Esc, Tab and F1–F12 in a harmless editor. Note shortcuts reserved by the local OS. Hold multiple keys and a drag during background, lock, lost link and Stop. Verify no stuck controls, no replay on View Only return, and no return after Stop. Check VoiceOver and TalkBack in both orientations. Record hardware decoder status separately from visible output.
+
 ## v0.3 cellular with VPN off
 
 **Physical iPhone pass reported by the owner.** At `v0.3-dev` revision `49f92e2a`, a real Mac and iPhone streamed over cellular with the VPN off using **Direct P2P (No VPN) → Auto**. The owner confirmed audio, acceptable latency and automatic reconnect after switching apps. This is a functional pass. No numeric timing, selected route, relay transition or full set of cutoff results was recorded. Android hardware qualification remains open.

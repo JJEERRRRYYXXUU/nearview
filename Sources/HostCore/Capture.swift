@@ -13,6 +13,17 @@ public enum CaptureSelection {
         if case .display(let display) = self { return display.displayID }
         return nil
     }
+    public static func catalog(_ displays: [SCDisplay], current: UInt32? = nil, preferred: UInt32? = nil) throws
+        -> DisplayInventory
+    {
+        let descriptors = displays.filter { CGDisplayIsActive($0.displayID) != 0 }.map { d in
+            DisplayDescriptor(id: d.displayID, bounds: CGDisplayBounds(d.displayID),
+                              scale: Double(Self.display(d).filter.pointPixelScale),
+                              builtIn: CGDisplayIsBuiltin(d.displayID) != 0)
+        }
+        return try DisplayDescriptor.inventory(descriptors, primary: CGMainDisplayID(),
+                                               current: current, preferred: preferred)
+    }
     public var size: CGSize {
         switch self {
         case .display(let d): return CGDisplayBounds(d.displayID).size
@@ -36,11 +47,33 @@ public enum CaptureSelection {
 
 /// No discovery, recording, microphone, or permission requests during initialization.
 /// The host must present a source selection before constructing a live capture.
-public final class ScreenCaptureKitSource: NSObject, AudioFrameSource, SCStreamOutput, SCStreamDelegate {
+public final class ScreenCaptureKitSource: NSObject, AudioFrameSource, LiveDisplaySource, SCStreamOutput, SCStreamDelegate {
     public let config: SCStreamConfiguration
     public let cursor = FrameCursor()
     private let trace: Trace
-    private let selection: CaptureSelection, spec: VideoSpec, original: CGSize
+    private struct Plan {
+        let selection: CaptureSelection
+        let spec: VideoSpec
+        let bounds: CGRect
+        let scaler: DisplayScaler?
+        let width, height: Int
+        var paused = false, first = true, terminated = false
+        var after: UInt64 = 0
+    }
+    private let plan: Locked<Plan>
+    let canSwitchDisplays: Bool
+    private var candidates = [UInt32: SCDisplay]()
+    private let lossHandler = Locked<(() -> Void)?>(nil)
+    var onDisplayLoss: (() -> Void)? {
+        get { lossHandler.snapshot }
+        set { lossHandler.withLock { $0 = newValue } }
+    }
+    var currentDisplay: UInt32? { plan.snapshot.selection.displayID }
+    var needsDisplayRepair: Bool {
+        let current = plan.snapshot
+        guard let id = current.selection.displayID else { return false }
+        return current.paused || current.terminated || CGDisplayBounds(id) != current.bounds
+    }
     private let stream = Locked<SCStream?>(nil)
     private let work = DispatchQueue(label: "nearview.capture", qos: .userInteractive)
     private let audioQueue = DispatchQueue(label: "nearview.capture.audio", qos: .userInitiated)
@@ -53,12 +86,12 @@ public final class ScreenCaptureKitSource: NSObject, AudioFrameSource, SCStreamO
         var last: UInt64 = 0
     }
     private let callbacks = Locked(Callbacks())
-    public init(selection: CaptureSelection, spec: VideoSpec, depth: Int = 3, bgra: Bool = false, trace: Trace) throws {
+    public init(selection: CaptureSelection, spec: VideoSpec, depth: Int = 3, bgra: Bool = false, trace: Trace, allowDisplaySwitching: Bool = false) throws {
         guard (3...5).contains(depth), !(bgra && spec.fullRange) else { throw Fault.bounds }
-        self.selection = selection
-        self.spec = spec
         self.trace = trace
-        original = selection.size
+        canSwitchDisplays = allowDisplaySwitching && selection.displayID != nil
+        plan = Locked(Plan(selection: selection, spec: spec, bounds: selection.displayID.map { CGDisplayBounds($0) } ?? .zero,
+                           scaler: nil, width: spec.width, height: spec.height))
         let config = SCStreamConfiguration()
         config.queueDepth = depth
         config.width = spec.width
@@ -77,6 +110,103 @@ public final class ScreenCaptureKitSource: NSObject, AudioFrameSource, SCStreamO
         self.config = config
         super.init()
     }
+    func inventory(preferred: UInt32?) async throws -> DisplayInventory {
+        guard canSwitchDisplays else { throw Fault.unauthorized }
+        let content = try await SCShareableContent.excludingDesktopWindows(true, onScreenWindowsOnly: true)
+        let list = try CaptureSelection.catalog(content.displays, current: currentDisplay, preferred: preferred)
+        candidates = Dictionary(content.displays.map { ($0.displayID, $0) }, uniquingKeysWith: { first, _ in first })
+        return list
+    }
+    func activate(_ display: DisplayInfo, spec: VideoSpec) async throws {
+        guard canSwitchDisplays, let chosen = candidates[display.id], CGDisplayIsActive(display.id) != 0
+        else { throw Fault.stale }
+        let next = CaptureSelection.display(chosen)
+        let bounds = CGDisplayBounds(display.id)
+        let scaler = try (display.pixelWidth == spec.width && display.pixelHeight == spec.height)
+            ? nil : DisplayScaler(spec, format: config.pixelFormat)
+        plan.withLock { $0.paused = true }
+        // Flush an old screen callback without holding the audio queue.
+        work.sync {}
+        let local = stream.snapshot
+        do {
+            try await display.install(on: plan.snapshot.terminated ? nil : local, filter: next.filter, config: config)
+        } catch {
+            // A removed screen can terminate SCStream before macOS
+            // delivers the display notification. Recover capture only.
+            guard plan.snapshot.terminated || currentDisplay.map({ CGDisplayIsActive($0) == 0 }) == true
+            else { throw error }
+            plan.withLock { $0.terminated = true }
+        }
+        try Task.checkCancellation()
+        guard CGDisplayIsActive(display.id) != 0, CGDisplayBounds(display.id) == bounds,
+            bounds.width == CGFloat(display.logicalWidth), bounds.height == CGFloat(display.logicalHeight)
+        else { throw Fault.stale }
+        let restart = plan.withLock { old -> Bool in
+            let restart = old.terminated
+            old = Plan(selection: next, spec: spec, bounds: bounds, scaler: scaler,
+                       width: display.pixelWidth, height: display.pixelHeight, paused: true, after: Mono.ns)
+            return restart
+        }
+        if restart, let local {
+            let cb = callbacks.snapshot
+            guard let deliver = cb.deliver, let fail = cb.fail,
+                stream.withLock({ ref in
+                    guard ref === local else { return false }
+                    ref = nil
+                    return true
+                }) else { throw Fault.closed }
+            try? await local.stopCapture()
+            try? local.removeStreamOutput(self, type: .screen)
+            if config.capturesAudio { try? local.removeStreamOutput(self, type: .audio) }
+            try Task.checkCancellation()
+            do {
+                try await begin(deliver: deliver, failure: fail, audio: config.capturesAudio)
+            } catch {
+                fail(error)
+                throw error
+            }
+        }
+    }
+
+    func resumeVideo() {
+        let generation = plan.withLock { current in
+            current.paused = false
+            return current.after
+        }
+        guard let local = stream.snapshot else { return }
+        // A static screen may have supplied its only complete sample while
+        // updates were fenced. Request at most one in-memory sample, using
+        // the same owner-approved filter. A newer frame always wins.
+        work.asyncAfter(deadline: .now() + .milliseconds(180)) { [weak self, weak local] in
+            guard let self, let local, let current = self.pendingFrame(local, generation) else { return }
+            let sample = SCStreamConfiguration()
+            sample.width = current.width
+            sample.height = current.height
+            sample.pixelFormat = self.config.pixelFormat
+            sample.colorSpaceName = self.config.colorSpaceName
+            sample.colorMatrix = self.config.colorMatrix
+            sample.showsCursor = true
+            sample.capturesAudio = false
+            SCScreenshotManager.captureSampleBuffer(contentFilter: current.selection.filter, configuration: sample) {
+                [weak self, weak local] buffer, _ in
+                self?.work.async { [weak self, weak local] in
+                    guard let self, let local, let pending = self.pendingFrame(local, generation),
+                          let buffer, buffer.isValid, let image = buffer.imageBuffer else { return }
+                    self.deliver(image, current: pending, stamp: nil, empty: false)
+                }
+            }
+        }
+    }
+
+    private func pendingFrame(_ local: SCStream, _ generation: UInt64) -> Plan? {
+        let current = plan.snapshot
+        guard canSwitchDisplays, current.after == generation, current.first, !current.paused, !current.terminated,
+            stream.snapshot === local, onDisplayLoss != nil, let id = current.selection.displayID,
+            CGDisplayIsActive(id) != 0, CGDisplayBounds(id) == current.bounds,
+            SessionGuard.onConsole, CGPreflightScreenCaptureAccess() else { return nil }
+        return current
+    }
+
     public func start(deliver: @escaping (RawFrame) -> Void, failure: @escaping (Error) -> Void) async throws {
         let includeAudio = audioSink.snapshot != nil
         do {
@@ -92,7 +222,7 @@ public final class ScreenCaptureKitSource: NSObject, AudioFrameSource, SCStreamO
         async throws
     {
         config.capturesAudio = audio
-        let local = SCStream(filter: selection.filter, configuration: config, delegate: self)
+        let local = SCStream(filter: plan.snapshot.selection.filter, configuration: config, delegate: self)
         if audio { try local.addStreamOutput(self, type: .audio, sampleHandlerQueue: audioQueue) }
         try local.addStreamOutput(self, type: .screen, sampleHandlerQueue: work)
         try stream.withLock { ref in
@@ -124,7 +254,17 @@ public final class ScreenCaptureKitSource: NSObject, AudioFrameSource, SCStreamO
         if config.capturesAudio { try? old?.removeStreamOutput(self, type: .audio) }
     }
     public func stream(_ stream: SCStream, didStopWithError error: Error) {
-        if self.stream.snapshot === stream { callbacks.snapshot.fail?(Fault.closed) }
+        guard self.stream.snapshot === stream else { return }
+        let detail = error as NSError
+        let ownerStop = detail.domain == SCStreamError.errorDomain &&
+            [SCStreamError.Code.userStopped, .userDeclined, .missingEntitlements].contains { $0.rawValue == detail.code }
+        if !ownerStop, let loss = onDisplayLoss, let id = currentDisplay, CGDisplayIsActive(id) == 0,
+            SessionGuard.onConsole, CGPreflightScreenCaptureAccess() {
+            plan.withLock { $0.terminated = true; $0.paused = true }
+            loss()
+        } else {
+            callbacks.snapshot.fail?(Fault.closed)
+        }
     }
     public func stream(_ stream: SCStream, didOutputSampleBuffer buffer: CMSampleBuffer, of type: SCStreamOutputType) {
         guard self.stream.snapshot === stream else { return }
@@ -134,6 +274,15 @@ public final class ScreenCaptureKitSource: NSObject, AudioFrameSource, SCStreamO
             return
         }
         guard type == .screen else { return }
+        let current = plan.snapshot
+        guard !current.paused else { return }
+        if let id = current.selection.displayID, CGDisplayIsActive(id) == 0 || CGDisplayBounds(id) != current.bounds {
+            if let loss = onDisplayLoss {
+                plan.withLock { $0.paused = true }
+                loss()
+            } else { callbacks.snapshot.fail?(Fault.stale) }
+            return
+        }
         let received = Mono.ns
         trace.mark(.source, at: received)
         guard buffer.isValid,
@@ -151,21 +300,27 @@ public final class ScreenCaptureKitSource: NSObject, AudioFrameSource, SCStreamO
             if status != .idle { trace.metrics?.drop(.host) }
             return
         }
-        guard let image = buffer.imageBuffer, CVPixelBufferGetPixelFormatType(image) == config.pixelFormat,
-            spec.matches(image, allowBGRA: true)
-        else {
-            callbacks.snapshot.fail?(Fault.format)
-            return
-        }
-        if let id = selection.displayID, CGDisplayBounds(id).size != original {
-            callbacks.snapshot.fail?(Fault.stale)
-            return
-        }
-        if CVPixelBufferGetPixelFormatType(image) == kCVPixelFormatType_32BGRA { spec.tag(image) }
+        guard let backing = buffer.imageBuffer else { trace.mark(.dropped); return }
         let displayStamp = (row[.displayTime] as? UInt64).map(Mono.ns(ticks:)).flatMap {
             $0 > 0 && $0 <= received ? $0 : nil
         }
+        deliver(backing, current: current, stamp: displayStamp, empty: (row[.dirtyRects] as? NSArray)?.count == 0)
+    }
+
+    private func deliver(_ backing: CVPixelBuffer, current: Plan, stamp displayStamp: UInt64?, empty: Bool) {
+        let spec = current.spec
+        let received = Mono.ns
+        guard CVPixelBufferGetPixelFormatType(backing) == config.pixelFormat,
+            CVPixelBufferGetWidth(backing) == current.width, CVPixelBufferGetHeight(backing) == current.height
+        else {
+            // The old configuration may already have enqueued a surface.
+            if current.after == 0 || received - min(received, current.after) > 1_000_000_000 {
+                callbacks.snapshot.fail?(Fault.format)
+            }
+            return
+        }
         let stamp = displayStamp ?? received
+        guard stamp >= current.after else { return }
         let cb = callbacks.withLock { state -> Callbacks? in
             guard stamp > state.last else { return nil }
             state.last = stamp
@@ -177,11 +332,19 @@ public final class ScreenCaptureKitSource: NSObject, AudioFrameSource, SCStreamO
         }
         // Missing damage metadata is not evidence that a screen is unchanged.
         // Keep the capture interval intact so the very next dirty frame can wake us.
-        let empty = (row[.dirtyRects] as? NSArray)?.count == 0
-        guard let id = cursor.next(changed: !empty) else {
+        guard let id = cursor.next(changed: current.first || !empty) else {
             trace.mark(.idle)
             return
         }
+        let image: CVPixelBuffer
+        do {
+            if let scaler = current.scaler {
+                guard let scaled = try scaler.convert(backing) else { trace.mark(.dropped); return }
+                image = scaled
+            } else { image = backing }
+        } catch { callbacks.snapshot.fail?(Fault.hardware); return }
+        if current.first { plan.withLock { $0.first = false } }
+        if CVPixelBufferGetPixelFormatType(image) == kCVPixelFormatType_32BGRA { spec.tag(image) }
         if let displayStamp { trace.mark(.f1, id, at: displayStamp) } else { trace.mark(.failure, id, count: 6) }
         trace.mark(.f2, id, at: received)
         trace.mark(.captured, id)

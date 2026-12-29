@@ -1,0 +1,44 @@
+services:
+  relay:
+    build:
+      context: .
+    image: nearview-iroh-relay:1.7.0
+    user: "10001:10001"
+    restart: unless-stopped
+    init: true
+    ports:
+      - "80:80/tcp"
+      - "443:443/tcp"
+      - "3478:3478/udp"
+    cap_drop: [ALL]
+    security_opt:
+      - "no-new-privileges:true"
+    sysctls:
+      net.ipv4.ip_unprivileged_port_start: "0"
+    read_only: true
+    tmpfs:
+      - /tmp:rw,noexec,nosuid,nodev,size=16m
+    volumes:
+      - type: bind
+        source: ./config.toml
+        target: /etc/iroh-relay/config.toml
+        read_only: true
+        bind:
+          create_host_path: false
+      - relay-state:/var/lib/iroh-relay
+    environment:
+      RUST_LOG: warn
+    healthcheck:
+      test: ["CMD", "/usr/local/bin/relay", "health"]
+      start_period: 180s
+      interval: 30s
+      timeout: 8s
+      retries: 3
+    logging:
+      driver: local
+      options:
+        max-size: "10m"
+        max-file: "3"
+
+volumes:
+  relay-state:

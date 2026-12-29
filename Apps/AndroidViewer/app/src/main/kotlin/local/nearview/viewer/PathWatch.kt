@@ -18,7 +18,7 @@ import local.nearview.core.PeerKey
 import local.nearview.core.PeerNode
 
 internal val Peer.direct: Boolean
-    get() = address.startsWith("nv3.") && address.indexOf('.', 4) == -1
+    get() = (address.startsWith("nv3.") || address.startsWith("nv4.")) && address.indexOf('.', 4) == -1
 
 /** A stop during a blocking approval must also interrupt the native wait.
  * A generation check in the Activity fences the result before persistence. */

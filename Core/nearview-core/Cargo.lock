@@ -2049,14 +2049,14 @@ checksum = "27b02d87554356db9e9a873add8782d4ea6e3e58ea071a9adb9a2e8ddb884a8b"
 
 [[package]]
 name = "nearview-bindgen"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "uniffi",
 ]
 
 [[package]]
 name = "nearview-bridge"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "nearview-core",
  "thiserror 2.0.27",
@@ -2066,7 +2066,7 @@ dependencies = [
 
 [[package]]
 name = "nearview-core"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "base64 0.22.1",
  "getrandom 0.4.4",
@@ -2085,7 +2085,9 @@ dependencies = [
  "thiserror 2.0.27",
  "time",
  "tokio",
+ "tokio-rustls",
  "url",
+ "webpki-roots",
  "zeroize",
 ]
 

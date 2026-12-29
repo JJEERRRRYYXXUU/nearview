@@ -1,7 +1,9 @@
 //! Generated clients see typed actions and session events. Apple packet I/O
 //! uses the same pinned endpoint and bounded stream framing as the native viewer.
 mod direct;
+mod mobile;
 pub use direct::*;
+pub use mobile::*;
 use nearview_core::{
     input::{Action, Control, Cutoff},
     pairing::{canonical, Pin},
@@ -164,6 +166,12 @@ pub enum EndReason {
 }
 #[derive(uniffi::Enum)]
 pub enum SessionEvent {
+    Displays {
+        monitors: Vec<Monitor>,
+    },
+    Switched {
+        monitor: SwitchedMonitor,
+    },
     Connected {
         width: u16,
         height: u16,
@@ -212,6 +220,12 @@ pub enum SessionEvent {
 impl From<Event> for SessionEvent {
     fn from(event: Event) -> Self {
         match event {
+            Event::Displays(list) => Self::Displays {
+                monitors: mobile::monitors(list),
+            },
+            Event::Switched(value) => Self::Switched {
+                monitor: value.into(),
+            },
             Event::Connected {
                 view,
                 sharing,
@@ -286,6 +300,59 @@ pub struct Session {
 impl Session {
     pub fn poll(&self, timeout_ms: u32) -> Result<Option<SessionEvent>, ViewerError> {
         Ok(self.inner.poll(timeout_ms)?.map(SessionEvent::from))
+    }
+    pub fn select_display(&self, display_id: u32) -> Result<(), ViewerError> {
+        Ok(self.inner.select_display(display_id)?)
+    }
+    pub fn hardware_key(&self, epoch: u64, usage: u16, down: bool) -> Result<(), ViewerError> {
+        let key = Control::Key(usage);
+        if !key.valid() {
+            return Err(ViewerError::Invalid);
+        }
+        Ok(self
+            .inner
+            .input(epoch, Gesture::Actions(vec![Action::Change(key, down)]))?)
+    }
+    pub fn pointer_position(&self, epoch: u64, x: u32, y: u32) -> Result<(), ViewerError> {
+        if x > 1_000_000 || y > 1_000_000 {
+            return Err(ViewerError::Invalid);
+        }
+        self.inner
+            .input(epoch, Gesture::Actions(vec![Action::Absolute(x, y)]))?;
+        Ok(())
+    }
+    pub fn pointer_button(
+        &self,
+        epoch: u64,
+        secondary: bool,
+        down: bool,
+    ) -> Result<(), ViewerError> {
+        let button = Control::Button(if secondary { 2 } else { 1 });
+        Ok(self
+            .inner
+            .input(epoch, Gesture::Actions(vec![Action::Change(button, down)]))?)
+    }
+    pub fn pointer_click(&self, epoch: u64, secondary: bool) -> Result<(), ViewerError> {
+        let button = Control::Button(if secondary { 2 } else { 1 });
+        Ok(self.inner.input(
+            epoch,
+            Gesture::Actions(vec![
+                Action::Change(button, true),
+                Action::Change(button, false),
+            ]),
+        )?)
+    }
+    pub fn pointer_delta(
+        &self,
+        epoch: u64,
+        dx: f64,
+        dy: f64,
+        scroll: bool,
+    ) -> Result<(), ViewerError> {
+        if !dx.is_finite() || !dy.is_finite() || dx.abs() > 16384. || dy.abs() > 16384. {
+            return Err(ViewerError::Invalid);
+        }
+        Ok(self.inner.input(epoch, Gesture::Delta(dx, dy, scroll))?)
     }
     pub fn modifier(&self, epoch: u64, usage: u16, down: bool) -> Result<(), ViewerError> {
         if !(224..=227).contains(&usage) {

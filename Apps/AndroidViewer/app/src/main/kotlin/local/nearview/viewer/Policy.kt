@@ -106,17 +106,23 @@ internal class Macro(val label: String, val text: String = "", val key: Int = 0,
  * or grants control from the UI. Admission is checked again in the Rust task. */
 internal class Controls(private val session: SessionInterface) {
     private var epoch = 0uL
+    private val physical = mutableSetOf<Int>()
+    private val borrowed = mutableSetOf<Int>()
     var held: Set<Int> = emptySet()
         private set
     val interactive get() = epoch != 0uL
 
     fun reflect(grant: ULong, keys: List<UShort>) {
+        if (epoch != grant) {
+            physical.clear()
+            borrowed.clear()
+        }
         epoch = grant
         held = if (interactive) keys.map { it.toInt() }.toSet() else emptySet()
     }
 
     fun toggle(key: Int) = perform {
-        require(key in modifiers.values)
+        require(key in modifiers.values && key !in physical)
         session.modifier(epoch, key.toUShort(), key !in held)
     }
 
@@ -140,7 +146,27 @@ internal class Controls(private val session: SessionInterface) {
         session.click(epoch, point.first, point.second, secondary)
     }
 
+    // An already-sticky modifier remains down after a physical tap.
+    fun hardware(usage: Int, down: Boolean) = perform {
+        if (down && physical.add(usage)) {
+            if (usage in held) borrowed += usage
+            else session.hardwareKey(epoch, usage.toUShort(), true)
+        } else if (!down && physical.remove(usage) && !borrowed.remove(usage)) {
+            session.hardwareKey(epoch, usage.toUShort(), false)
+        }
+    }
+
+    fun relativeClick(secondary: Boolean) = perform { session.pointerClick(epoch, secondary) }
+    fun drag(down: Boolean) = perform { session.pointerButton(epoch, false, down) }
+    fun move(dx: Double, dy: Double, scroll: Boolean) = perform { session.pointerDelta(epoch, dx, dy, scroll) }
+    fun position(point: Pair<UInt, UInt>) = perform { session.pointerPosition(epoch, point.first, point.second) }
+
+    // Switching only changes an already authorized view. It never requests control.
+    fun select(id: UInt): Boolean = runCatching { session.selectDisplay(id) }.isSuccess
+
     fun release() {
+        physical.clear()
+        borrowed.clear()
         if (interactive) runCatching { session.releaseHeld(epoch) }
         held = emptySet()
     }

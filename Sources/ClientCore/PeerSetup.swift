@@ -6,7 +6,7 @@ import TransportCore
 public enum RelayChoice: String, CaseIterable {
     case automatic = "Auto"
     case direct = "Direct only"
-    case custom = "Custom relay"
+    case custom = "Custom Relays"
 
     var explanation: String {
         switch self {
@@ -17,7 +17,7 @@ public enum RelayChoice: String, CaseIterable {
             return
                 "Use the private address in the code. No relay or public lookup. Both devices need a reachable direct route."
         case .custom:
-            return "Use the same trusted HTTPS relay on both devices. Leave out paths, credentials and query strings."
+            return "Check the relay list on both devices. Only these relays will be used."
         }
     }
 }
@@ -60,6 +60,7 @@ extension View {
 }
 
 struct RelayPicker: View {
+    @State private var editing = false
     @ObservedObject var model: Pairing
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
@@ -73,18 +74,15 @@ struct RelayPicker: View {
             }
             #endif
             if model.relay == .custom {
-                TextField(
-                    "HTTPS relay origin", text: $model.customRelay,
-                    prompt: Text("https://…").foregroundColor(.nearviewDetail), axis: .vertical
-                )
-                .lineLimit(1...5)
-                .pairingField().autocorrectionDisabled()
-                .accessibilityLabel("HTTPS relay origin")
-                #if os(iOS)
-                .textInputAutocapitalization(.never).keyboardType(.URL).frame(minHeight: 44)
-                #endif
-                if !model.validPolicy && !model.customRelay.isEmpty {
-                    Text("Enter a valid HTTPS origin.").font(.callout).foregroundStyle(Color.nearviewDisconnect)
+                Button { editing = true } label: {
+                    Label(model.customRelay.isEmpty ? "Configure relays" : "Edit and test relays",
+                          systemImage: "network")
+                          #if os(iOS)
+                          .frame(minHeight: 44)
+                          #endif
+                }.sheet(isPresented: $editing) { RelayEditor(model) }
+                if !model.customRelay.isEmpty {
+                    Text(model.customRelay).font(.callout.monospaced()).fixedSize(horizontal: false, vertical: true)
                 }
             }
             if model.missingHint {

@@ -10,6 +10,11 @@ import SwiftUI
         let pairing = Pairing(.host, vault: .inMemory(), engine: NativePeers.engine)
         pairing.selectDirect(true)
         guard pairing.direct && !pairing.code.isEmpty else { throw Fault.validation }
+        if CommandLine.arguments.contains("--relays") {
+            pairing.relay = .custom
+            pairing.customRelay = "https://north.example.com\nhttps://south.example.com"
+            guard pairing.validPolicy else { throw Fault.validation }
+        }
         return pairing
     }
     return try fixturePairing(.host, paired: Preview.session || Preview.retry)
@@ -20,7 +25,13 @@ import SwiftUI
     @StateObject private var pairing = try! previewPairing()
     var body: some Scene {
         Window("Host – Synthetic fixture", id: "host") {
-            ThemePreview { HostView(model: owner, pairing: pairing) }
+            ThemePreview {
+                if CommandLine.arguments.contains("--relay-editor") {
+                    RelayEditor(pairing)
+                } else {
+                    HostView(model: owner, pairing: pairing)
+                }
+            }
                 .onAppear {
                     if Preview.session {
                         owner.active = true
@@ -29,6 +40,8 @@ import SwiftUI
                         owner.canControl = true
                         owner.mode = .display
                         owner.status = "Control enabled"
+                        owner.activeDisplay = "Display 1 (Built-in)"
+                        owner.allowDisplaySwitching = true
                         let path = try! PathStatistics(
                             link: .wan, targetKbps: 2800, latestUS: 98_000, minimumUS: 81_000,
                             smoothedUS: 95_000, jitterUS: 8400, freshnessDrops: 52)
@@ -58,6 +71,7 @@ import SwiftUI
                             owner.canControl = false
                             owner.details = ""
                             owner.status = "Waiting to reconnect"
+                            owner.activeDisplay = nil
                         }
                         owner.reports.begin(m)
                         owner.showIndicator()
@@ -65,7 +79,7 @@ import SwiftUI
                         owner.error = "Sharing ended. Check the source, pairing and local network, then start again."
                     }
                     Preview.snapshot(
-                        "host",
+                        CommandLine.arguments.contains("--relay-editor") ? "relays" : "host",
                         inspect: { window, theme in
                             if Preview.session && theme == "dark" {
                                 await Preview.shortcut("e", in: window)
@@ -75,7 +89,7 @@ import SwiftUI
                                 await Preview.pressToolbar("Export Session Report", in: window)
                                 guard owner.reports.phase == .saved && owner.active else { exit(22) }
                             }
-                        }, afterEscape: { !owner.active && !owner.interactive })
+                        }, afterEscape: { !owner.active && !owner.interactive && !owner.allowDisplaySwitching && owner.activeDisplay == nil })
                 }
         }.commands { CommandMenu("Session") { ReportMenuItem(owner.reports) } }
     }

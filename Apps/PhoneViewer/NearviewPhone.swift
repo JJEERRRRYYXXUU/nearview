@@ -17,7 +17,7 @@ struct PhoneScene: View {
             if let stream = model.receiver, let geometry = model.geometry, model.rendererReady {
                 RemoteScreen(
                     model: model, input: model.input, mailbox: stream.mailbox, trace: stream.trace,
-                    geometry: geometry)
+                    geometry: geometry, selectDisplay: { stream.selectDisplay($0) })
             } else if model.reconnecting {
                 ReconnectingPhone(model: model)
             } else {
@@ -61,6 +61,7 @@ struct PhoneScene: View {
         endSearch()
     }
     @Published var receiver: Receiver?
+    @Published var displays: DisplayInventory?
     @Published var geometry: Geometry?
     @Published var veiled = true
     @Published var message = ""
@@ -345,6 +346,19 @@ struct PhoneScene: View {
                 self.input.use(self.interactive ? remote : nil)
             }
         }
+        stream.onDisplays = { [weak self, weak stream] list in
+            DispatchQueue.main.async {
+                guard let self, let stream, self.receiver === stream else { return }
+                self.displays = list
+            }
+        }
+        stream.onSwitched = { [weak self, weak stream] _ in
+            DispatchQueue.main.async {
+                guard let self, let stream, self.receiver === stream else { return }
+                self.viewport = ViewportState()
+                self.input.releaseLocal()
+            }
+        }
         stream.onView = { [weak self, weak stream, weak remote] geometry in
             remote?.setGeometry(geometry.generation)
             DispatchQueue.main.async {
@@ -410,9 +424,9 @@ struct PhoneScene: View {
         endSearch()
         let current = receiver
         tools.detach()
+        input.use(nil)
         controller?.invalidate()
         controller = nil
-        input.use(nil)
         input.setOptionsVisible(false)
         interactive = false
         policy.apply(.disconnected)
@@ -422,6 +436,7 @@ struct PhoneScene: View {
         monitors.removeAll()
         if current != nil { UIDevice.current.isBatteryMonitoringEnabled = batteryWasEnabled }
         receiver = nil
+        displays = nil
         geometry = nil
         viewport = ViewportState()
         info = "View only"
@@ -669,47 +684,41 @@ struct ConnectPhone: View {
     }
 }
 struct RemoteScreen: View {
+    @Environment(\.dynamicTypeSize) private var textSize
     @ObservedObject var model: PhoneModel
     @ObservedObject var input: PhoneInput
     let mailbox: FrameMailbox, trace: Trace, geometry: Geometry
-    private var navigating: Bool { !model.interactive || input.mode == .inspect }
-    private typealias Navigation = SimultaneousGesture<MagnifyGesture, DragGesture>
-    @GestureState private var navigation: Navigation.Value? = nil
-    private func adjusted(_ base: Viewport, by value: Navigation.Value?) -> Viewport {
-        guard let value else { return base }
-        return
-            (try? base.adjusted(
-                factor: value.first?.magnification ?? 1,
-                focus: value.first?.startLocation ?? .zero,
-                translation: value.second?.translation ?? .zero)) ?? base
-    }
-    private func navigate(_ base: Viewport) -> some Gesture {
-        MagnifyGesture().simultaneously(with: DragGesture())
-            .updating($navigation) { value, state, _ in state = value }
-            .onEnded { value in
-                let next = adjusted(base, by: value)
-                model.viewport.commit(next)
-            }
-    }
+    var selectDisplay: (UInt32) -> Void = { _ in }
     var body: some View {
         VStack(spacing: 0) {
-            HStack {
-                Label {
-                    Text(model.interactive ? "Control" : "View only").lineLimit(1)
-                } icon: {
-                    Image(systemName: model.interactive ? "cursorarrow" : "eye")
-                        .foregroundStyle(model.interactive ? Color.nearviewControl : Color.primary)
-                }.font(.headline).minimumScaleFactor(0.8).dynamicTypeSize(...DynamicTypeSize.xxxLarge)
-                    .accessibilityShowsLargeContentViewer()
-                Spacer(minLength: 4)
+            HStack(spacing: 6) {
+                let role = model.interactive ? "Control" : "View only"
+                Group {
+                    if textSize.isAccessibilitySize && (model.displays?.displays.count ?? 0) > 1 {
+                        Text(role).font(.subheadline.bold()).fixedSize(horizontal: false, vertical: true)
+                    } else {
+                        Label {
+                            Text(role)
+                        } icon: {
+                            Image(systemName: model.interactive ? "cursorarrow" : "eye")
+                                .foregroundStyle(model.interactive ? Color.nearviewControl : Color.primary)
+                        }.font(.headline).fixedSize(horizontal: false, vertical: true)
+                    }
+                }.dynamicTypeSize(...DynamicTypeSize.xxxLarge).accessibilityShowsLargeContentViewer()
+                Spacer(minLength: 0)
+                if let list = model.displays {
+                    DisplaySwitcher(list) { id in
+                        input.releaseLocal()
+                        selectDisplay(id)
+                    }
+                }
                 SessionOptions(model.tools, onPresentation: input.setOptionsVisible, disconnect: model.disconnect)
                 EndSessionButton(action: model.disconnect)
                     .dynamicTypeSize(...DynamicTypeSize.xxxLarge)
-                    .layoutPriority(1).keyboardShortcut(.cancelAction)
+                    .layoutPriority(1).keyboardShortcut(model.interactive ? nil : .cancelAction)
             }.padding(.horizontal, 16).background(Color(uiColor: .systemBackground))
             GeometryReader { proxy in
-                if let base = try? model.viewport.resolve(size: proxy.size, geometry: geometry) {
-                    let viewport = adjusted(base, by: navigation)
+                if let viewport = try? model.viewport.resolve(size: proxy.size, geometry: geometry) {
                     ZStack {
                         Color.black
                         VideoSurface(mailbox: mailbox, path: model.path, trace: trace, coded: geometry) {
@@ -721,8 +730,13 @@ struct RemoteScreen: View {
                         .frame(width: viewport.fit.width, height: viewport.fit.height)
                         .scaleEffect(viewport.zoom).offset(viewport.pan)
                     }.contentShape(Rectangle()).clipped()
-                        .gesture(navigate(base), including: navigating ? .all : .none)
-                        .overlay { if !navigating { ControlPad(input: input, viewport: viewport) } }
+                        .overlay {
+                            ControlPad(input: input, viewport: viewport, interactive: model.interactive,
+                                       logicalWidth: model.displays?.active.logicalWidth ?? geometry.width) { next in
+                                model.viewport.commit(next)
+                            }
+                            .id(geometry.generation)
+                        }
                         .onChange(of: proxy.size) { _, _ in model.viewport.recenter() }
                 }
             }.background(Color.black)
@@ -761,7 +775,7 @@ struct RemoteScreen: View {
                 Button {
                     model.viewport = ViewportState()
                 } label: {
-                    Text("Fit").frame(minWidth: 44, minHeight: 44).contentShape(Rectangle())
+                    Text(model.viewport.zoom > 1 ? "1×" : "Fit").frame(minWidth: 44, minHeight: 44).contentShape(Rectangle())
                 }.accessibilityShowsLargeContentViewer()
                     .accessibilityHint("Centers the desktop and resets zoom.")
                 Button {
@@ -772,7 +786,7 @@ struct RemoteScreen: View {
                 .accessibilityLabel("Zoom in")
                 .accessibilityHint("Enlarges the center of the desktop.")
                 .accessibilityValue(Text(model.viewport.zoom, format: .percent.precision(.fractionLength(0))))
-                .disabled(model.viewport.zoom >= 6)
+                .disabled(model.viewport.zoom >= 4)
                 .accessibilityShowsLargeContentViewer()
             }.dynamicTypeSize(...DynamicTypeSize.xxxLarge).padding(.horizontal, 16)
                 .background(Color(uiColor: .systemBackground))

@@ -64,6 +64,7 @@ pub enum PathKind {
     Lan,
     Direct,
     Relay,
+    CustomRelay,
 }
 #[derive(Clone, Copy, Debug)]
 pub struct PathSample {
@@ -145,6 +146,15 @@ impl Pipes {
         tx.stopped().await.map_err(|_| Error::Transport)?;
         Ok(())
     }
+    #[cfg(all(test, target_os = "macos"))]
+    pub(super) fn carries(&self, url: &RelayUrl) -> bool {
+        self.c.paths().iter().any(|path| {
+            path.is_selected()
+                && matches!(
+            path.remote_addr(), iroh::TransportAddr::Relay(selected) if selected == url)
+        })
+    }
+
     pub fn close(&self) {
         self.c.close(0u32.into(), b"")
     }
@@ -198,6 +208,9 @@ impl Pipes {
         let kind = match p.remote_addr() {
             iroh::TransportAddr::Ip(s) if is_lan(s.ip()) => PathKind::Lan,
             iroh::TransportAddr::Ip(_) => PathKind::Direct,
+            iroh::TransportAddr::Relay(_) if matches!(self._node.policy, Policy::Custom(_)) => {
+                PathKind::CustomRelay
+            }
             iroh::TransportAddr::Relay(_) => PathKind::Relay,
             _ => return None,
         };

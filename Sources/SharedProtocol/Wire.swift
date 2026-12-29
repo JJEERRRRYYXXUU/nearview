@@ -72,8 +72,14 @@ public enum Kind: UInt8, CaseIterable {
     case sharing = 29
     case endSharing = 30
     case audioStats = 31
+    case displayInventory = 32
+    case selectDisplay = 33
+    case displaySwitched = 34
     public var range: ClosedRange<Int> {
         switch self {
+        case .displayInventory: return 16...481
+        case .selectDisplay: return 4...4
+        case .displaySwitched: return 10...10
         case .hello: return 2...2
         case .accepted: return 14...14
         case .pathStats: return 24...24
@@ -101,7 +107,7 @@ public enum Kind: UInt8, CaseIterable {
     }
     public var usesFeedback: Bool {
         switch self {
-        case .grant, .challenge, .heartbeat, .input, .motion, .release, .revoke,
+        case .displayInventory, .selectDisplay, .displaySwitched, .grant, .challenge, .heartbeat, .input, .motion, .release, .revoke,
             .probe, .echo, .metricsProbe, .metricsEcho, .pathStats, .featureStats, .audioStats, .endSharing:
             return true
         default: return false
@@ -109,7 +115,7 @@ public enum Kind: UInt8, CaseIterable {
     }
     public var fromClient: Bool {
         switch self {
-        case .sharing, .audioStats, .pathStats, .feedbackJoin, .textConsent, .textPayload, .hello, .audioJoin,
+        case .selectDisplay, .sharing, .audioStats, .pathStats, .feedbackJoin, .textConsent, .textPayload, .hello, .audioJoin,
             .featureStats, .ack, .probe,
             .metricsProbe, .refresh,
             .close, .heartbeat, .input, .motion, .release:
@@ -221,11 +227,12 @@ public struct Capabilities: OptionSet, Sendable {
     public static let viaOverlay = Self(rawValue: 1 << 13)
     /// Optional sharing lifetime and audio counters. Never confers input or clipboard consent.
     public static let sessionStateV1 = Self(rawValue: 1 << 14)
+    public static let multiDisplay = Self(rawValue: 1 << 15)
     public var exchangesAudioStatus: Bool { contains([.sessionStateV1, .audioOpusV1]) }
     public static let legacy: Self = [.phone, .metrics]
     public static let extensionsV2: Self = [
         .overlayDirectConnect, .audioOpusV1, .clipboardTextV1, .staticTextRefineV1, .idlePowerSaveV1,
-        .pathStatsV1, .feedbackStreamV1, .sessionStateV1,
+        .pathStatsV1, .feedbackStreamV1, .sessionStateV1, .multiDisplay,
     ]
     public var exchangesStatistics: Bool {
         !isDisjoint(with: [.audioOpusV1, .staticTextRefineV1, .idlePowerSaveV1])

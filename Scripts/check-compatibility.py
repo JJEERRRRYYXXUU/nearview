@@ -89,6 +89,9 @@ def main():
     frozen = commit("v0.2.0")
     if frozen != b"6b61bfa59f018cca903b74703c113c3cd94bddd9":
         raise RuntimeError("Unexpected v0.2.0 tag")
+    third = commit("v0.3.0")
+    if third != b"92010df144bfb4cc23f91e3ea5fb2cc507b36e40":
+        raise RuntimeError("Unexpected v0.3.0 tag")
     (ROOT / ".build").mkdir(exist_ok=True)
     with tempfile.TemporaryDirectory(dir=ROOT / ".build", prefix="versions-") as temp:
         folder = Path(temp)
@@ -103,8 +106,9 @@ def main():
             (commit("10cd86c0b9e1"), "v0.2", "v2"),
             (commit("7a17337dfe2a"), "pre-return", "v2wan"),
             (frozen, "v0.2.0", "v2final"),
+            (third, "v0.3.0", "v2final"),
         ]:
-            source = folder / version
+            source = folder / ("sources-" + label)
             source.mkdir()
             archive = subprocess.check_output(
                 ["git", "archive", ref, "Sources", "Scripts/build-local.py"], cwd=ROOT

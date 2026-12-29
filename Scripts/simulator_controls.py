@@ -20,7 +20,10 @@ def main():
     parser.add_argument("--reduce-motion", action="store_true")
     parser.add_argument("--audit", action="store_true", help="Audit editor and controls, retain native captures")
     parser.add_argument("--p2p", action="store_true", help="Check the linked v3 pairing form")
+    parser.add_argument("--precision", action="store_true", help="Exercise displays, pinch, tap and keyboard release")
     args = parser.parse_args()
+    if args.precision and args.p2p:
+        parser.error("Choose one fixture at a time")
     OUT.mkdir(exist_ok=True, parents=True)
     model = "com.apple.CoreSimulator.SimDeviceType." + args.model.replace(" ", "-")
     check(model.startswith("com.apple.CoreSimulator.SimDeviceType.iPhone-"), "Choose an iPhone")
@@ -45,6 +48,8 @@ def main():
             test = "testEditorAccessibility" if args.audit or args.accessibility_type or args.reduce_motion else "testDevBar"
             if args.p2p:
                 test = "testDirectSetup"
+            elif args.precision:
+                test = "testPrecisionControls"
             command = [
                 "xcodebuild", "-project", "Nearview.xcodeproj", "-scheme", "NearviewPhone",
                 "-configuration", "Release", "-sdk", "iphonesimulator", "-destination",

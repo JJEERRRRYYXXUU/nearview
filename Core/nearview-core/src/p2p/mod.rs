@@ -19,12 +19,15 @@ use std::{
 use tokio::time::{timeout, Instant};
 use zeroize::Zeroizing;
 mod address;
+mod failover;
+mod probe;
+pub use probe::{probe_relays, Probe};
 #[cfg(any(test, target_os = "android"))]
 mod android_dns;
 #[cfg(all(test, target_os = "macos"))]
 mod relay_test;
 mod streams;
-pub use address::{Destination, Invite, Policy, PORT, PREFIX, SAVED};
+pub use address::{Destination, Invite, Policy, RelayList, MULTI_PREFIX, PORT, PREFIX, SAVED};
 pub use streams::{Lane, PathKind, PathSample, Pipes};
 fn is_lan(ip: std::net::IpAddr) -> bool {
     match ip {
@@ -108,8 +111,16 @@ impl Node {
             .stream_receive_window((5u32 << 20).into())
             .receive_window((9u32 << 20).into())
             .send_window(9 << 20)
-            .keep_alive_interval(Duration::from_secs(2))
-            .build();
+            .keep_alive_interval(Duration::from_secs(2));
+        // A relay-only path can outlive its failed WebSocket. Bound this like
+        // the publisher's existing silence deadline so a stalled transport
+        // wakes the armed reconnect logic. Migrating paths can keep the link.
+        let transport = if matches!(&policy, Policy::Custom(list) if list.urls().len() > 1) {
+            transport.max_idle_timeout(Some(iroh::endpoint::VarInt::from_u32(4_000).into()))
+        } else {
+            transport
+        }
+        .build();
         let build = || -> Result<iroh::endpoint::Builder> {
             let mut builder = Endpoint::builder(presets::N0)
                 .secret_key(key.0.clone())
@@ -129,9 +140,9 @@ impl Node {
                     .relay_mode(RelayMode::Disabled)
                     .net_report_config(iroh::endpoint::NetReportConfig::minimal())
                     .clear_address_lookup(),
-                Policy::Custom(url) => builder
+                Policy::Custom(urls) => builder
                     .clear_address_lookup()
-                    .relay_mode(RelayMode::Custom(RelayMap::from_iter([url.clone()]))),
+                    .relay_mode(RelayMode::Custom(urls.map())),
             };
             if port != 0 {
                 builder = builder
@@ -170,7 +181,7 @@ impl Node {
         })
         .await
         .map_err(|_| Error::Timeout)??;
-        Ok(Arc::new(Self {
+        let node = Arc::new(Self {
             id: ep.id(),
             ep: std::sync::Mutex::new(Some(ep)),
             policy,
@@ -178,7 +189,9 @@ impl Node {
             invite: OnceLock::new(),
             consumed: AtomicBool::new(false),
             closing: AtomicBool::new(false),
-        }))
+        });
+        failover::watch(&node);
+        Ok(node)
     }
     pub fn id(&self) -> EndpointId {
         self.id
@@ -233,7 +246,7 @@ impl Node {
                 });
             let relay = match &self.policy {
                 Policy::DirectOnly => None,
-                Policy::Custom(url) => Some(url.clone()),
+                Policy::Custom(list) => list.urls().first().cloned(),
                 Policy::Auto => addr.relay_urls().next().cloned(),
             };
             if (lan.is_some() && (relay.is_some() || self.policy == Policy::DirectOnly))
@@ -248,7 +261,10 @@ impl Node {
                 return Ok(Destination {
                     id: self.id(),
                     lan,
-                    relay,
+                    relays: match &self.policy {
+                        Policy::Custom(list) => list.urls().to_vec(),
+                        _ => relay.into_iter().collect(),
+                    },
                 });
             }
             if self.closing.load(SeqCst) {
@@ -277,7 +293,7 @@ impl Node {
         }
         match &self.policy {
             Policy::Auto => {
-                if let Some(url) = &target.relay {
+                if let Some(url) = target.relays.first() {
                     // A scanned URL can never pick an arbitrary rendezvous service.
                     if iroh::endpoint::default_relay_mode()
                         .relay_map()
@@ -287,7 +303,11 @@ impl Node {
                     }
                 }
             }
-            Policy::Custom(url) => remote = remote.with_relay_url(url.clone()),
+            Policy::Custom(list) => {
+                for url in list.urls() {
+                    remote = remote.with_relay_url(url.clone());
+                }
+            }
             Policy::DirectOnly if target.lan.is_none() => return Err(Error::Endpoint),
             Policy::DirectOnly => {}
         }

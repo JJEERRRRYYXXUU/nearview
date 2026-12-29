@@ -67,3 +67,8 @@ Apps/AndroidViewer/**/.cxx/
 *.jks
 *.keystore
 *.iml
+
+# Operator-only relay state and configuration
+Deploy/iroh-relay/config.toml
+Deploy/iroh-relay/certs/
+Deploy/iroh-relay/state/

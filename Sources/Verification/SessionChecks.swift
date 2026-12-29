@@ -323,7 +323,7 @@ extension SessionChecks {
             capabilities.contains(.metrics) && !capabilities.contains(.interaction)
                 && !Capabilities.phone.contains(.metrics), "metrics permission or phone capability changed")
         let future = try Capabilities(wire: Data([0x80, 0x0F]))
-        try require(future == .viewer, "unknown bits must not grant authority")
+        try require(future == [.viewer, .multiDisplay] && !future.contains(.interaction), "display capability granted authority")
         let m = SessionMetrics()
         m.setDisplay(.on)
         m.setDecoder(true)

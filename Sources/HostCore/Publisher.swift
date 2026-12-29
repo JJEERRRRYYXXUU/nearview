@@ -42,6 +42,11 @@ public final class Publisher: @unchecked Sendable {
         var firstAuth: UInt64 = 0
         var challenge: (UInt64, Capabilities)?
         var captureStart: Task<Void, Never>?
+        var inventory: (version: UInt64, list: DisplayInventory)?
+        var switching = false
+        var awaitingPicture: UInt64?
+        var latestDisplay: UInt32?
+        var displayRequests: AsyncStream<UInt32?>.Continuation?
     }
     private let state: Locked<State>
     private let supported: Capabilities
@@ -55,11 +60,24 @@ public final class Publisher: @unchecked Sendable {
     private let encoders: Locked<VideoEncoder>
     private var encoder: VideoEncoder { encoders.snapshot }
     private let preferHEVC: Bool, loopback: Bool
-    private let requested: VideoSpec
+    private var requested: VideoSpec
     private let tuning: EncoderTuning
     private var appliedKbps: Int, appliedWAN: Bool
     private var sent: VideoConfig?, sequence: UInt64 = 0
-    public let geometry: Geometry
+    private let currentGeometry: Locked<Geometry>
+    public var geometry: Geometry { currentGeometry.snapshot }
+    var onDisplayChange: (() -> Void)?
+    public var offersDisplaySwitching: Bool { supported.contains(.multiDisplay) }
+    public var onActiveDisplay: ((String) -> Void)?
+    public var waitingForPicture: Bool {
+        let s = state.snapshot
+        return s.negotiated.contains(.multiDisplay) && (s.switching || s.awaitingPicture != nil || s.latestDisplay == nil)
+    }
+    var controlDisplay: UInt32? {
+        let s = state.snapshot
+        guard !s.closed, !s.switching, s.awaitingPicture == nil else { return nil }
+        return s.latestDisplay
+    }
     private var worker: LatestWorker<Job>!
     private let monitor: DispatchSourceTimer
     public var onListening: ((UInt16) -> Void)?
@@ -91,11 +109,12 @@ public final class Publisher: @unchecked Sendable {
             .union(features.intersection(.extensionsV2))
         if audio == nil { offers.remove(.audioOpusV1) }
         if offers.contains(.pathStatsV1) { offers.insert(.viaOverlay) }
+        if (source as? LiveDisplaySource)?.canSwitchDisplays != true { offers.remove(.multiDisplay) }
         supported = offers
         self.source = source
         self.profile = profile
         self.trace = trace
-        geometry = try Geometry(nonce(), width: spec.width, height: spec.height)
+        currentGeometry = Locked(try Geometry(nonce(), width: spec.width, height: spec.height))
         var options = tuning
         let localOnly = lan?.loopback == true
         options.limitNetworkBursts = !localOnly
@@ -222,7 +241,8 @@ public final class Publisher: @unchecked Sendable {
         // Build with the new rate window before PrepareToEncode. On some
         // hardware a live LAN → WAN property change leaves the old reservoir
         // in force and even the next predicted picture can exceed the cap.
-        guard desired != spec.preset || (budget != nil) != appliedWAN else { return }
+        guard desired != spec.preset || (budget != nil) != appliedWAN
+            || requested.width != spec.width || requested.height != spec.height else { return }
         var options = tuning
         options.wanBudget = budget
         func create(_ preset: MediaPreset) throws -> VideoEncoder {
@@ -320,9 +340,13 @@ public final class Publisher: @unchecked Sendable {
                 s.captureStart = Task { [weak self] in
                     guard let self, !Task.isCancelled, !self.state.snapshot.closed else { return }
                     do {
-                        try await self.source.start(
-                            deliver: { [weak self] frame in self?.accept(frame) },
-                            failure: { [weak self] _ in self?.stop(.hardware) })
+                        if capability.contains(.multiDisplay), let displays = self.source as? LiveDisplaySource {
+                            try await self.runDisplays(displays, link: link)
+                        } else {
+                            try await self.startCapture()
+                        }
+                    } catch is CancellationError {
+                        return
                     } catch { self.stop(.hardware) }
                 }
             }
@@ -333,11 +357,20 @@ public final class Publisher: @unchecked Sendable {
             s.lastContact = now
         }
         switch p.kind {
+        case .selectDisplay:
+            let selection = try SelectDisplay(wire: p.body)
+            let snapshot = state.snapshot
+            guard snapshot.negotiated.contains(.multiDisplay) else { throw Fault.unsupported }
+            // A click in a menu that was open during hot-plug is benign.
+            if let inventory = snapshot.inventory, inventory.version == p.id, inventory.list.permits(selection.id) {
+                snapshot.displayRequests?.yield(selection.id)
+            }
         case .ack:
             try state.withLock { s in
                 guard let thermal = p.body.first, thermal <= 3, let sent = s.pending.removeValue(forKey: p.id),
                     now >= sent.started
                 else { throw Fault.malformed }
+                if let first = s.awaitingPicture, first != 0, p.id >= first { s.awaitingPicture = nil }
                 s.thermal = Int(thermal)
                 let elapsed = now - sent.started
                 s.ackMS = Double(elapsed - min(elapsed, sent.pacingNS)) / 1e6
@@ -411,11 +444,107 @@ public final class Publisher: @unchecked Sendable {
         default: throw Fault.unauthorized
         }
     }
+    private func startCapture() async throws {
+        try Task.checkCancellation()
+        try await self.source.start(
+            deliver: { [weak self] frame in self?.accept(frame) },
+            failure: { [weak self] _ in self?.stop(.hardware) })
+    }
+
+    private func runDisplays(_ displays: LiveDisplaySource, link: QUICLink) async throws {
+        // The inventory is control traffic. Do not race the join echo on
+        // the dedicated lane or send it to a downgraded peer.
+        while !link.feedbackReady {
+            try await Task.sleep(for: .milliseconds(10))
+            guard !state.snapshot.closed else { throw CancellationError() }
+        }
+        let (requests, queue) = AsyncStream<UInt32?>.makeStream(bufferingPolicy: .bufferingNewest(1))
+        state.withLock { $0.displayRequests = queue }
+        let notify = { [weak self] in
+            guard let self, !self.state.snapshot.closed else { return }
+            self.onDisplayChange?()
+            queue.yield(nil)
+        }
+        displays.onDisplayLoss = notify
+        let monitor = DisplayMonitor(changed: notify)
+        defer {
+            withExtendedLifetime(monitor) {}
+            displays.onDisplayLoss = nil
+            queue.finish()
+        }
+        try await refresh(displays, preferred: nil)
+        try await startCapture()
+        for await requested in requests {
+            try Task.checkCancellation()
+            // Coalesce a burst of configuration notifications while the
+            // window server publishes new bounds and the primary screen.
+            if requested == nil { try await Task.sleep(for: .milliseconds(80)) }
+            try await refresh(displays, preferred: requested)
+        }
+    }
+    private func refresh(_ displays: LiveDisplaySource, preferred: UInt32?) async throws {
+        for attempt in 0..<5 {
+            try Task.checkCancellation()
+            guard !state.snapshot.closed else { throw CancellationError() }
+            do {
+                let list = try await displays.inventory(preferred: preferred)
+                let old = state.snapshot
+                let d = list.active
+                let version = nonce()
+                let changed = old.inventory?.list.active != d || displays.needsDisplayRepair || old.switching
+                if changed {
+                    let next = try d.video(like: requested)
+                    // Fence capture, prevent approval and synchronously release
+                    // every held control on the OLD display before changing it.
+                    state.withLock { s in
+                        s.switching = true
+                        s.latest = nil
+                        s.retry = nil
+                        s.retries = 0
+                        s.deferredAt = nil
+                    }
+                    onDisplayChange?()
+                    worker.drained()
+                    try Task.checkCancellation()
+                    try await displays.activate(d, spec: next)
+                    try Task.checkCancellation()
+                    requested = next
+                    try selectEncoder(for: negotiated, budget: state.snapshot.policy.budget)
+                    sent = nil
+                    let previous = geometry
+                    let replacement = old.inventory != nil || previous.width != next.width || previous.height != next.height
+                    if replacement {
+                        let updated = try Geometry(nonce(), width: next.width, height: next.height)
+                        currentGeometry.withLock { $0 = updated }
+                        try send(.geometry, id: updated.generation, body: updated.wire)
+                        let event = try DisplaySwitched(id: d.id, width: d.pixelWidth, height: d.pixelHeight,
+                                                        scaleFactor: d.scaleFactor)
+                        try send(.displaySwitched, id: updated.generation, body: event.wire)
+                    }
+                    state.withLock { s in
+                        s.latestDisplay = d.id
+                        s.awaitingPicture = 0
+                        s.needsSync = true
+                        s.cadence = VideoCadence(profile: profile, features: s.negotiated)
+                        s.switching = false
+                    }
+                    displays.resumeVideo()
+                }
+                state.withLock { $0.inventory = (version, list) }
+                onActiveDisplay?(list.label(for: d))
+                try send(.displayInventory, id: version, body: list.wire)
+                return
+            } catch {
+                guard attempt < 4, !state.snapshot.closed, !Task.isCancelled else { throw error }
+                try await Task.sleep(for: .milliseconds(120))
+            }
+        }
+    }
     private func accept(_ frame: RawFrame) {
         state.withLock { s in
-            guard !s.closed else { return }
+            guard !s.closed, !s.switching else { return }
             if s.cadence.activity(dirty: true, at: Mono.ns) { trace.mark(.videoActive) }
-            if s.cadence.caches || s.policy.budget != nil {
+            if s.cadence.caches || s.policy.budget != nil || s.awaitingPicture != nil {
                 if s.retry != nil {
                     trace.mark(.dropped, s.latest?.id)
                     trace.dropForFreshness(.host)
@@ -507,7 +636,7 @@ public final class Publisher: @unchecked Sendable {
         let transport = snapshot.link?.qualitySample ?? (rtt: 0, loss: 0)
         let thermal = max(snapshot.thermal, ProcessInfo.processInfo.thermalState.rawValue)
         return state.withLock { s in
-            guard !s.closed, s.session != 0 else { return nil }
+            guard !s.closed, !s.switching, s.session != 0 else { return nil }
             let oldest = s.pending.values.map(\.expected).min() ?? now
             let waiting = Double(now - min(oldest, now)) / 1e6
             let rawAge = Double(now - min(now, job.frame.displayNS)) / 1e6
@@ -643,7 +772,10 @@ public final class Publisher: @unchecked Sendable {
                 s.pending[unit.id] = Flight(
                     started: started, pacingNS: pacing, sync: unit.sync, bytes: unit.bytes.count)
                 s.encodedID = unit.id
-                if unit.sync { s.needsSync = false }
+                if unit.sync {
+                    s.needsSync = false
+                    if s.awaitingPicture == 0 { s.awaitingPicture = unit.id }
+                }
                 return true
             }
             guard reserved else {
@@ -709,6 +841,7 @@ public final class Publisher: @unchecked Sendable {
         clipboard.close()
         audio?.close()
         (source as? AudioFrameSource)?.setAudioSink(nil)
+        stopped.displayRequests?.finish()
         stopped.captureStart?.cancel()
         // Revoke and empty the held-input ledger synchronously. No new
         // connections can start media while the old capture drains.

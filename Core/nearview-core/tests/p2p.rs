@@ -32,6 +32,9 @@ fn saved_identity_and_policy_are_strict() {
     ));
     for malformed in [
         "",
+        "https://one.invalid\n",
+        "https://one.invalid\nhttp://two.invalid",
+        "https://one.invalid\nhttps://ONE.invalid/",
         "http://relay.invalid",
         "https://relay.invalid:0",
         "https://name@invalid",

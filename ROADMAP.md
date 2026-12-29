@@ -1,6 +1,6 @@
 # Nearview roadmap
 
-Nearview prioritizes readable text, responsive input and predictable control of an attended desktop. v0.3.0 is the private release for Mac, iPhone and the Android preview. Later milestones are plans. Each new client needs to preserve the [pairing and input safeguards](SECURITY.md) and report comparable [measurements](BENCHMARKS.md).
+Nearview prioritizes readable text, responsive input and predictable control of an attended desktop. v0.3.0 is the private release for Mac, iPhone and the Android preview. The active branch is v0.4-dev. Future platform targets remain plans. Each new client needs to preserve the [pairing and input safeguards](SECURITY.md) and report comparable [measurements](BENCHMARKS.md).
 
 ## v0.1 · Released baseline
 
@@ -33,7 +33,17 @@ The private release connects the Mac host, iPhone and Android viewer through [ir
 
 Complete the [owner checks](HUMAN_CHECKPOINTS.md#v03-cellular-with-vpn-off) before describing field reliability. The local relay test cannot establish a carrier success rate or public relay availability.
 
-## v0.4 · Windows host and viewer
+## v0.4-dev · Live displays, private relays and mobile control
+
+| Implemented in development | Verification still needed |
+| --- | --- |
+| [Live display selection](PROTOCOL.md#live-displays) on Mac, iPhone and Android, in-place ScreenCaptureKit updates, primary fallback and control revocation | Physically unplug a selected screen during Opus playback, check mixed-DPI corner targets and verify OS releases |
+| [Self-hosted relay kit](Deploy/iroh-relay/README.md), scanned lists, HTTPS probes, automatic home failover and separate public/custom route labels | Validate live ACME issuance and renewal, regional failover and capacity on an owner-managed service |
+| [Shared projection](Core/nearview-core/src/viewport.rs), Touch, Trackpad, 4× zoom and external keyboards | Check actual USB and Bluetooth shortcuts, safe cancellation, VoiceOver, TalkBack and hardware playback |
+
+The [owner checklist](HUMAN_CHECKPOINTS.md#v04-live-displays-relays-and-mobile-input) separates generated integration checks from device evidence. Continue supporting v0.1–v0.3 with one source and their existing pairing formats.
+
+## Future · Windows host and viewer
 
 Use DXGI Desktop Duplication or Windows Graphics Capture (WGC) for capture, Media Foundation hardware codecs, D3D11 presentation and locally authorized `SendInput`. Add an optional hook for an external virtual display. Map Cmd and Ctrl intelligently between Mac and PC, with explicit handling of physical keys and shortcuts.
 
@@ -41,8 +51,8 @@ The target is eight host and viewer combinations. Each cell shows the planned fi
 
 | Host ↓ / Viewer → | iOS | Android | Mac | Windows PC |
 | --- | --- | --- | --- | --- |
-| Mac | v0.1 | v0.3 | v0.1 | v0.4 |
-| Windows PC | v0.4 | v0.4 | v0.4 | v0.4 |
+| Mac | v0.1 | v0.3 | v0.1 | Planned |
+| Windows PC | Planned | Planned | Planned | Planned |
 
 ## v1.0 · Native polish and physical benchmarks
 

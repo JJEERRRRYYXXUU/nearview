@@ -31,6 +31,7 @@ kinds! {
     Accepted=21=>14..=14, AudioJoin=22=>0..=0, Opus=23=>9..=1283, FeatureStats=24=>36..=36,
     TextConsent=25=>8..=8, TextPayload=26=>17..=262_160, PathStats=27=>24..=24,
     FeedbackJoin=28=>0..=0, Sharing=29=>8..=8, EndSharing=30=>0..=0, AudioStats=31=>55..=55,
+    DisplayInventory=32=>16..=481, SelectDisplay=33=>4..=4, DisplaySwitched=34=>10..=10,
 }
 
 #[derive(Debug, Clone, Copy, Eq, PartialEq)]
@@ -47,7 +48,7 @@ pub enum Channel {
 
 impl Kind {
     pub fn feedback(self) -> bool {
-        matches!(self as u8, 6 | 7 | 10..=16 | 18 | 19 | 24 | 27 | 30 | 31)
+        matches!(self as u8, 6 | 7 | 10..=16 | 18 | 19 | 24 | 27 | 30..=34)
     }
     pub fn channel(self, separate_feedback: bool) -> Channel {
         if matches!(self, Self::AudioJoin | Self::Opus) {
@@ -61,7 +62,7 @@ impl Kind {
     pub fn from(self, sender: Sender) -> bool {
         match self as u8 {
             9 | 24..=29 | 31 => true,
-            1 | 5 | 6 | 8 | 12..=15 | 18 | 22 => sender == Sender::Viewer,
+            1 | 5 | 6 | 8 | 12..=15 | 18 | 22 | 33 => sender == Sender::Viewer,
             _ => sender == Sender::Host,
         }
     }
@@ -307,7 +308,8 @@ pub mod capability {
     pub const SESSION: u16 = 0x4000;
     pub const REQUIRED: u16 = H264 | BT709;
     pub const LEGACY: u16 = 0x3f;
-    pub const CURRENT: u16 = 0x7fff;
+    pub const MULTI_DISPLAY_V1: u16 = 0x8000;
+    pub const CURRENT: u16 = 0x7fff | MULTI_DISPLAY_V1;
 }
 use capability::*;
 

@@ -45,7 +45,9 @@ struct SyntheticHost {
             host.onFailure = { _ in emit("STOPPED") }
             host.start { arm in
                 let trace = try Trace()
-                let source = try ToneSource(video: SyntheticFrameSource(spec, trace: trace))
+                let source = try GeneratedDisplays(
+                    source: ToneSource(video: SyntheticFrameSource(spec, trace: trace)),
+                    alternate: SyntheticFrameSource(VideoSpec(width: 1024, height: 768)).frame(id: 1))
                 let pub = try Publisher(
                     source: source, spec: spec, lan: nil, identity: nil, peer: listener.peer, trace: trace, sharing: arm
                 )

@@ -28,7 +28,7 @@ fn n(v: &Value) -> u64 {
 fn shared_framing_every_split_and_selection() {
     let root = vectors();
     let frames = root["frames"].as_array().unwrap();
-    assert_eq!(frames.len(), 31);
+    assert_eq!(frames.len(), 34);
     for (number, row) in frames.iter().enumerate() {
         assert_eq!(n(&row["kind"]), number as u64 + 1);
         let kind = Kind::try_from(n(&row["kind"]) as u8).unwrap();
@@ -61,7 +61,7 @@ fn shared_framing_every_split_and_selection() {
                 let (view, flags) = Revision::V2.parse_reply(&packet, u16::MAX).unwrap();
                 assert_eq!(
                     (view.generation, view.width, view.height, flags),
-                    (9, 960, 540, 0x181f)
+                    (9, 960, 540, 0x981f)
                 );
             }
             Kind::Input => assert_eq!(
@@ -230,7 +230,16 @@ fn shared_lan_wan_transition_and_recovery() {
 fn shared_v3_destination_pairing_and_expiry() {
     use nearview_core::p2p::{Destination, Invite};
     let root = vectors();
+    let multi = &root["peerV4"];
     let row = &root["peerV3"];
+    let code = multi["valid"].as_str().unwrap();
+    let invitation = Invite::parse_at(code, n(&row["now"])).unwrap();
+    let ordered = invitation.target().custom_relays();
+    assert_eq!(ordered, multi["origins"].as_array().unwrap().as_slice());
+    assert_eq!(invitation.code().as_str(), code);
+    assert_eq!(invitation.target().saved(), multi["saved"]);
+    assert!(Invite::parse_at(code, n(&row["expires"])).is_err());
+    assert!(Destination::restore(&invitation.target().saved()).unwrap() == *invitation.target());
     let now = n(&row["now"]);
     let expiry = n(&row["expires"]);
     for fixture in row["valid"].as_array().unwrap() {

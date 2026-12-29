@@ -1,5 +1,8 @@
 import CoreGraphics
 import Foundation
+#if NEARVIEW_NATIVE_PEER
+import NearviewCore
+#endif
 import SharedProtocol
 
 public enum Turn: Int, CaseIterable { case zero, clockwise, half, counterclockwise }
@@ -59,7 +62,7 @@ public struct Viewport {
         let h = CGFloat(odd ? geometry.width : geometry.height)
         let scale = min(size.width / w, size.height / h)
         fit = CGSize(width: w * scale, height: h * scale)
-        self.zoom = max(1, min(6, zoom))
+        self.zoom = max(1, min(4, zoom))
         let x = max(0, (fit.width * self.zoom - size.width) / 2)
         let y = max(0, (fit.height * self.zoom - size.height) / 2)
         self.pan = CGSize(width: min(x, max(-x, pan.width)), height: min(y, max(-y, pan.height)))
@@ -71,6 +74,12 @@ public struct Viewport {
     }
     public func content(at p: CGPoint) throws -> ContentPoint {
         guard p.x >= 0, p.y >= 0, p.x <= size.width, p.y <= size.height else { throw Fault.bounds }
+        #if NEARVIEW_NATIVE_PEER
+        if rotation == .zero {
+            guard let point = try projectTouch(view: mobile, x: p.x, y: p.y) else { throw Fault.bounds }
+            return try ContentPoint(x: point.x, y: point.y, generation: geometry.generation)
+        }
+        #endif
         let u = (p.x - frame.minX) / frame.width
         let v = (p.y - frame.minY) / frame.height
         guard (0...1).contains(u), (0...1).contains(v) else { throw Fault.bounds }
@@ -100,7 +109,15 @@ public struct Viewport {
     }
     public func adjusted(factor: CGFloat, focus: CGPoint, translation: CGSize) throws -> Self {
         guard factor > 0, factor.isFinite, focus.x.isFinite, focus.y.isFinite else { throw Fault.bounds }
-        let z = max(1, min(6, zoom * factor))
+        #if NEARVIEW_NATIVE_PEER
+        if rotation == .zero {
+            let result = try adjustViewport(view: mobile, factor: factor, focusX: focus.x, focusY: focus.y,
+                                            dx: translation.width, dy: translation.height)
+            return try Self(size: size, geometry: geometry, zoom: result.scale,
+                            pan: CGSize(width: result.panX, height: result.panY))
+        }
+        #endif
+        let z = max(1, min(4, zoom * factor))
         let ratio = z / zoom
         let x = focus.x - size.width / 2
         let y = focus.y - size.height / 2
@@ -126,7 +143,7 @@ public struct ViewportState: Equatable {
     }
     public mutating func recenter() { pan = .zero }
     public mutating func zoomIn() {
-        let next = min(6, zoom + 1)
+        let next = min(4, zoom + 1)
         // Keep the point at the center fixed, including after a pan.
         pan = CGSize(width: pan.width * next / zoom, height: pan.height * next / zoom)
         zoom = next
