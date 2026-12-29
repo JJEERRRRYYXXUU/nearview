@@ -4,12 +4,12 @@
 import argparse
 import os
 from pathlib import Path
-import platform
 import re
 import subprocess
 import tempfile
 import zipfile
 
+from android_ndk import choose, sdk_path, tool_bin
 from bridge_audit import HEADER, KOTLIN, MACHINES, ROOT, declarations, validate_elf
 from privacy_audit import artifact, dex_strings
 
@@ -27,12 +27,14 @@ def require(condition, message):
 
 
 def verify_manifest(report, callback=False):
+    version = re.search(r'^\s*versionName\s*=\s*"([^"]+)"', (ROOT / "Apps/AndroidViewer/app/build.gradle.kts").read_text(), re.MULTILINE)
+    require(version and re.fullmatch(r"\d+\.\d+\.\d+", version[1]), "Expected a stable Android preview version")
     permissions = {"android.permission.CAMERA", "android.permission.INTERNET"}
     if callback:
         permissions.add("android.permission.ACCESS_NETWORK_STATE")
     found = re.findall(r"^uses-permission[^:]*: name='([^']+)'", report, re.MULTILINE)
     require(sorted(found) == sorted(permissions), "Unexpected permissions")
-    require("package: name='local.nearview.viewer'" in report
+    require("package: name='local.nearview.viewer'" in report and f"versionName='{version[1]}'" in report
             and "launchable-activity: name='local.nearview.viewer.MainActivity'" in report
             and re.search(r"^(?:minSdkVersion|sdkVersion):'28'$", report, re.MULTILINE)
             and "targetSdkVersion:'35'" in report and "application-debuggable" in report, "Unexpected app or SDK")
@@ -45,11 +47,9 @@ def main():
     parser.add_argument("--network-callback", action="store_true", help="Expect the optional callback manifest")
     args = parser.parse_args()
     apk = args.apk.resolve()
-    sdk = Path(os.environ.get("ANDROID_HOME") or os.environ.get("ANDROID_SDK_ROOT") or Path.home() / "Library/Android/sdk")
+    sdk = sdk_path()
     tools = sdk / "build-tools/35.0.0"
-    host = {"Darwin": "darwin-x86_64", "Linux": "linux-x86_64"}[platform.system()]
-    ndk = Path(os.environ.get("ANDROID_NDK_HOME") or sdk / "ndk/27.2.12479018")
-    readelf = ndk / "toolchains/llvm/prebuilt" / host / "bin/llvm-readelf"
+    readelf = tool_bin(choose(sdk, os.environ.get("ANDROID_NDK_HOME"))) / "llvm-readelf"
     permissions = verify_manifest(output(tools / "aapt2", "dump", "badging", apk), args.network_callback)
     signer = output(tools / "apksigner", "verify", "--verbose", "--print-certs", apk)
     subjects = re.findall(r"^Signer #\d+ certificate DN: (.*)$", signer, re.MULTILINE)

@@ -18,7 +18,7 @@ ELF = f"""
 
 
 class ManifestTests(unittest.TestCase):
-    sample = """package: name='local.nearview.viewer' versionCode='1'
+    sample = """package: name='local.nearview.viewer' versionCode='1' versionName='0.3.0'
 sdkVersion:'28'
 targetSdkVersion:'35'
 uses-permission: name='android.permission.INTERNET'
@@ -36,7 +36,7 @@ launchable-activity: name='local.nearview.viewer.MainActivity'
             verify(callback)
         with self.assertRaises(ValueError):
             verify(self.sample, True)
-        for bad in [self.sample.replace("28", "29"), self.sample.replace("35", "34"),
+        for bad in [self.sample.replace("0.3.0", "0.2.0"), self.sample.replace("28", "29"), self.sample.replace("35", "34"),
                     self.sample.replace("CAMERA", "RECORD_AUDIO"), self.sample.replace("MainActivity", "Other"),
                     self.sample + "uses-permission-sdk-23: name='android.permission.ACCESS_FINE_LOCATION'\n",
                     self.sample + "uses-permission: name='android.permission.CAMERA'\n"]:

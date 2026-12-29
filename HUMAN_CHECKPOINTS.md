@@ -2,7 +2,11 @@
 
 ## v0.3 cellular with VPN off
 
-Use development builds on both devices. Leave the Mac awake, online and attended. Use a disposable test display without private content. Turn off Tailscale and other VPNs on both sides for this test. A v0.2 build has no v3 option. Review the [network boundary](SECURITY.md#network-boundary) before using Auto.
+**Physical iPhone pass reported by the owner.** At `v0.3-dev` revision `49f92e2a`, a real Mac and iPhone streamed over cellular with the VPN off using **Direct P2P (No VPN) → Auto**. The owner confirmed audio, acceptable latency and automatic reconnect after switching apps. This is a functional pass. No numeric timing, selected route, relay transition or full set of cutoff results was recorded. Android hardware qualification remains open.
+
+### Repeat the test
+
+Use v0.3.0 or matching development builds on both devices. Leave the Mac awake, online and attended. Use a disposable test display without private content. Turn off Tailscale and other VPNs on both sides for this test. A v0.2 build has no v3 option. Review the [network boundary](SECURITY.md#network-boundary) before using Auto.
 
 1. On the Mac choose **Listen on → Direct P2P (No VPN)**, **Auto** and **Create pairing code**. On iPhone choose **Direct P2P (No VPN)** and scan or paste the code. On Android choose **Scan QR code** or **Enter pairing code**. Choose Auto. Compare every group of the Mac fingerprint before requesting pairing. Compare the viewer’s fingerprint at the Mac before **Approve viewer**. Check rejection, a two-minute expiry and single use with separate codes. Do not record or share a real code.
 2. Choose a display and **Start sharing** on the Mac. Confirm the floating **Stop** panel stays visible. Tap **Connect to Mac** on iPhone or **Connect in View Only** on Android. Check the initial state is View Only, clipboard off and no held input. A paired viewer alone cannot start capture.

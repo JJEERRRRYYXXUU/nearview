@@ -7,16 +7,18 @@ import json
 from pathlib import Path
 import os
 import plistlib
+import shutil
 import subprocess
 import sys
 import tempfile
 import zipfile
 
-from altstore import ROOT, SOURCE_FILE, TAG, require, read_ipa, validate
+from altstore import ROOT, SOURCE_FILE, TAG, require, read_ipa, require_v3, validate
 from privacy_audit import artifact, tracked
 
 BUILD = ROOT / ".build"
 MACS = ("NearviewHost", "NearviewMac")
+APK = ROOT / "Apps/AndroidViewer/app/build/outputs/apk/debug/app-debug.apk"
 
 
 def command(*args, **kwargs):
@@ -69,6 +71,11 @@ def check_mac(app, product, tag):
     signature = subprocess.check_output(["codesign", "-dv", "--verbose=4", app], stderr=subprocess.STDOUT)
     require(b"Signature=adhoc" in signature and b"TeamIdentifier=not set" in signature, "Not ad-hoc signed")
     info = plistlib.loads((app / "Contents/Info.plist").read_bytes())
+    executable = app / "Contents/MacOS" / product
+    require(subprocess.check_output(["xcrun", "lipo", "-archs", executable]).strip() == b"arm64",
+            "Expected an Apple Silicon Mac app")
+    if product == "NearviewHost":
+        require_v3(executable.read_bytes(), subprocess.check_output(["xcrun", "otool", "-L", executable]))
     expected = "local.nearview.host" if product == "NearviewHost" else "local.nearview.viewer"
     require(info["CFBundleIdentifier"] == expected and info["CFBundleShortVersionString"] == tag[1:]
             and info["CFBundleExecutable"] == product and info["LSMinimumSystemVersion"] == "14.0",
@@ -92,18 +99,46 @@ def checksums(files):
     return "".join(f"{hashlib.sha256(path.read_bytes()).hexdigest()}  {path.name}\n" for path in sorted(files))
 
 
-def verify(folder, tag, preflight=False):
+def verify_apk(apk, verified_digest):
+    # On macOS a hosted job consumes the exact bytes checked by the upstream
+    # Android job, pinned via job outputs independent of the transferred files.
+    # A local rehearsal or download runs the full SDK and NDK inspection.
+    if verified_digest is None:
+        command(sys.executable, "-B", "Scripts/check-android-apk.py", apk)
+    else:
+        require(hashlib.sha256(apk.read_bytes()).hexdigest() == verified_digest, "Unverified Android archive")
+        artifact(apk)
+    with zipfile.ZipFile(apk) as archive:
+        libraries = {f"lib/{abi}/lib{name}.so" for abi in ("arm64-v8a", "x86_64")
+                     for name in ("nearview_bridge", "jnidispatch")}
+        require({n for n in archive.namelist() if n.endswith(".so")} == libraries
+                and {"classes.dex", "AndroidManifest.xml"} <= set(archive.namelist()), "Missing Android payload")
+        for path in libraries:
+            if path.endswith("libnearview_bridge.so"):
+                data = archive.read(path)
+                require(data.startswith(b"\x7fELF") and b"nearview/3" in data and b"nearview/pair/3" in data,
+                        "Missing native Android peer transport")
+
+
+def verify(folder, tag, preflight=False, verified_digest=None):
     manifest = folder / SOURCE_FILE.name
     ipa = folder / f"NearviewPhone-{tag}-unsigned.ipa"
     archives = {folder / f"{product}-{tag}-macos.zip": product for product in MACS}
     icon, sums = folder / "Nearview.png", folder / "SHA256SUMS.txt"
-    payload = {ipa, manifest, icon, *archives}
+    apk = folder / f"NearviewAndroid-{tag}-debug.apk"
+    payload = {ipa, apk, manifest, icon, *archives}
     require(set(folder.iterdir()) == payload | {sums}, "Unexpected or missing release file")
-    for file in folder.iterdir():
-        artifact(file)
+    require(all(p.is_file() and not p.is_symlink() for p in payload | {sums}), "Unexpected file type")
     require(sums.read_text() == checksums(payload), "SHA256SUMS mismatch")
+    for file in (manifest, icon, sums, *archives):
+        artifact(file)
+    gradle = (ROOT / "Apps/AndroidViewer/app/build.gradle.kts").read_text()
+    require(f'versionName = "{tag[1:]}"' in gradle, "Tag differs from Android version")
+    verify_apk(apk, verified_digest)
+    # validate -> read_ipa inspects all IPA members before reading app metadata.
     require(icon.read_bytes()[:8] == b"\x89PNG\r\n\x1a\n", "Missing source icon")
     source = json.loads(manifest.read_text())
+    require(source["apps"][0]["versions"][0]["version"] == tag[1:], "Release must be newest in feed")
     validate(source, ipa, tag)
     if preflight:
         # An Xcode change can change the byte count. Compare all other metadata
@@ -122,13 +157,15 @@ def verify(folder, tag, preflight=False):
             app = Path(scratch) / (product + ".app")
             require(set(Path(scratch).iterdir()) == {app}, "Unexpected ZIP root")
             check_mac(app, product, tag)
-    print("Verified three apps, permissions, source, icon, checksums and privacy for", tag, flush=True)
+    print("Verified four apps, permissions, source, icon, checksums and privacy for", tag, flush=True)
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("tag")
     parser.add_argument("--out", type=Path, default=BUILD / "distribution")
+    parser.add_argument("--apk", type=Path, default=APK, help="Linked standard preview APK")
+    parser.add_argument("--verified-apk-sha256", help="Digest from the upstream CI SDK and NDK verification job")
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--preflight", action="store_true", help="Rehearse a build and report CI size changes")
     mode.add_argument("--verify", action="store_true", help="Check a complete downloaded release")
@@ -139,7 +176,7 @@ def main():
     BUILD.mkdir(exist_ok=True)
     output = args.out.resolve()
     if args.verify:
-        verify(output, args.tag)
+        verify(output, args.tag, verified_digest=args.verified_apk_sha256)
         return
     require(BUILD.resolve() in output.parents, "Build under the ignored output directory")
     output.mkdir(parents=True, exist_ok=True)
@@ -163,9 +200,11 @@ def main():
             app = build(work, product, args.tag)
             command("ditto", "-c", "-k", "--sequesterRsrc", "--keepParent", app,
                     output / f"{product}-{args.tag}-macos.zip")
+        require(args.apk.is_file() and not args.apk.is_symlink(), "Build the Android preview before packaging")
+        shutil.copyfile(args.apk, output / f"NearviewAndroid-{args.tag}-debug.apk")
         listing = checksums(output.iterdir())
         (output / "SHA256SUMS.txt").write_text(listing)
-        verify(output, args.tag, args.preflight)
+        verify(output, args.tag, args.preflight, args.verified_apk_sha256)
 
 
 if __name__ == "__main__":

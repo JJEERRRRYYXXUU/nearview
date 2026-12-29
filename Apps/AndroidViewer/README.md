@@ -1,6 +1,6 @@
 # Nearview for Android
 
-This experimental viewer connects to an attended Nearview Mac host on a private LAN, an overlay or an authenticated iroh path without a VPN. The app uses Kotlin and Android views with minimum API 28 and target API 35. The [Rust core](../../Core/nearview-core/README.md) owns transport, enrollment, grants and input. Android owns the display, sound, camera and local key protection. A local debug build is available through the steps below. No APK is tracked or published.
+This experimental viewer connects to an attended Nearview Mac host on a private LAN, an overlay or an authenticated iroh path without a VPN. The app uses Kotlin and Android views with minimum API 28 and target API 35. The [Rust core](../../Core/nearview-core/README.md) owns transport, enrollment, grants and input. Android owns the display, sound, camera and local key protection. A debug-signed preview is available with the [private v0.3.0 release](../../README.md#android-preview). Build it locally with the steps below. Signing keys and APKs stay out of source control.
 
 ## Check the sources without a device SDK
 
@@ -21,13 +21,13 @@ The pinned wrapper uses Gradle 8.9. The [host harness](host-tests/build.gradle.k
 
 ## Build a debug APK
 
-Install JDK 17, rustup with stable Rust and Android SDK Command-line Tools. Set `ANDROID_HOME` to the SDK directory. With `sdkmanager` on PATH the exact SDK setup command is
+Install JDK 17, rustup with stable Rust and Android SDK Command-line Tools. Set `ANDROID_HOME` to the SDK directory. If those packages are missing, one compatible setup with `sdkmanager` on PATH is
 
 ```sh
 sdkmanager --sdk_root="$ANDROID_HOME" --install "platform-tools" "platforms;android-35" "build-tools;35.0.0" "ndk;27.2.12479018"
 ```
 
-Review the Android license prompts locally. The app uses AGP 8.7.3, Kotlin 2.0.21 and NDK r27c. From this directory on macOS or Linux run
+Review the Android license prompts locally. The app uses AGP 8.7.3, Kotlin 2.0.21 and NDK r27. A complete `ANDROID_NDK_HOME` at version 27.x takes priority, followed by the highest complete 27.x revision under the SDK. Gradle, the Rust linker and the APK check share [one selector](../../Scripts/android_ndk.py). From this directory on macOS or Linux run
 
 ```sh
 rustup target add aarch64-linux-android x86_64-linux-android

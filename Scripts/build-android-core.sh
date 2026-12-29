@@ -3,18 +3,13 @@
 set -euo pipefail
 root="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$root/Core/nearview-core"
-sdk="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-$HOME/Library/Android/sdk}}"
-ndk="${ANDROID_NDK_HOME:-$sdk/ndk/27.2.12479018}"
+ndk="$(python3 -B "$root/Scripts/android_ndk.py")"
 case "$(uname -s)" in
     Darwin) host=darwin-x86_64 ;;
     Linux) host=linux-x86_64 ;;
     *) echo "Use a macOS or Linux NDK host" >&2; exit 2 ;;
 esac
 bin="$ndk/toolchains/llvm/prebuilt/$host/bin"
-if [ ! -x "$bin/llvm-ar" ] || ! grep -Eq 'Pkg.Revision[[:space:]]*=[[:space:]]*27[.]2[.]12479018([[:space:]]|$)' "$ndk/source.properties"; then
-    echo 'Install NDK 27.2.12479018 and set ANDROID_HOME or ANDROID_NDK_HOME.' >&2
-    exit 2
-fi
 export CARGO_TARGET_DIR="${CARGO_TARGET_DIR:-$root/.build/rust}"
 out="$root/Apps/AndroidViewer/app/build/generated/nearview/jniLibs"
 for target in aarch64-linux-android x86_64-linux-android; do

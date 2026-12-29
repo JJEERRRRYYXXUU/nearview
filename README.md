@@ -1,28 +1,36 @@
 # Nearview
 
-Nearview shares one Mac window or display with one viewer. The v0.2 release supports Mac and iPhone over a private network. Sessions are attended. The host starts each share and keeps a floating **Stop** button on screen. A new connection always starts **View Only**.
+**Nearview v0.3.0** shares one Mac window or display with one viewer. Connect an iPhone or the native [Android preview](Apps/AndroidViewer/README.md) over Wi-Fi or cellular with **Direct P2P (No VPN)**. The Apple Silicon Mac host uses the shared Rust [nearview-core](Core/nearview-core/README.md) and iroh 1.7.0 for authenticated QUIC. **Auto** tries a direct route and can use an end-to-end encrypted relay when networks block it.
 
-**Nearview v0.2** supports private LAN and overlay connections. Start with the [Mac and iPhone downloads](#install-v02) or [build in Xcode](#run-locally). A v0.1 peer can still connect with the older feature set.
+Every share is attended. The host starts sharing, keeps a floating **Stop** button visible and approves any control request locally. Every connection starts **View Only**.
 
-<!-- Demo slot: docs/media/nearview-cellular-audio.mp4. Replace this comment with the reviewed 10–15 second live recording when available. -->
+[Install v0.3.0](#install-v030) · [First cellular session](#first-cellular-session) · [Build from source](#run-locally) · [Private release](https://github.com/JJEERRRRYYXXUU/nearview/releases/tag/v0.3.0)
+
+<!-- Demo slot: docs/media/nearview-cellular-audio.mp4. Replace this comment with a reviewed 10–15 second recording, at most 1920 px on the long edge. -->
 
 [Roadmap](ROADMAP.md) · [Architecture](ARCHITECTURE.md) · [Wire protocol](PROTOCOL.md) · [Security](SECURITY.md) · [Benchmarks](BENCHMARKS.md) · [Contributing](CONTRIBUTING.md)
 
-**v0.3 development** adds [Direct P2P (No VPN)](PROTOCOL.md#endpoint-pairing-and-transport-v3) from a Mac to iPhone or [Android](Apps/AndroidViewer/README.md). Auto uses external lookup and encrypted relay fallback when a direct path is unavailable. Review the [network boundary](SECURITY.md#network-boundary) before choosing it. The private v0.2.0 downloads remain unchanged.
+## First cellular session
+
+1. Turn off the VPN on both devices. In **Listen on** on the Mac choose **Direct P2P (No VPN)** and **Auto**. Choose the same mode on iPhone or use a v3 invitation on Android.
+2. On the Mac select **Create pairing code**. Scan the QR code or enter the invitation within two minutes. Compare the Mac fingerprint before requesting pairing, then compare the viewer fingerprint on the Mac before choosing **Approve viewer**.
+3. Pick a safe window or display, check whether system audio is appropriate and select **Start sharing**. Leave **Stop** visible. With the phone on cellular, tap **Connect to Mac** on iPhone or **Connect in View Only** on Android.
+4. Check **LAN**, **Direct P2P** or **Encrypted Relay** in session telemetry. The route can change during a share. End with **Stop** on the Mac.
+
+Auto can publish a stable endpoint identifier and relay information to external discovery services. Operators can observe timing and network metadata. For a reachable private route without directory or relay use, select **Direct only** on both devices. Review the [network boundary](SECURITY.md#network-boundary) and [cellular test record](HUMAN_CHECKPOINTS.md#v03-cellular-with-vpn-off).
 
 ## How a frame gets to the viewer
 
 ScreenCaptureKit captures the selected source. VideoToolbox encodes H.264 or HEVC in hardware. Private-address sessions use Network.framework and mutually authenticated QUIC. Direct P2P uses iroh with separate streams for video, control, audio and clipboard. Apple viewers decode with VideoToolbox and present through Metal. Android sends coded frames to MediaCodec for direct presentation on a SurfaceView. Bounded queues let the viewer show the freshest available decoded frame when it falls behind.
 
-## What changed in v0.2
+## Everyday controls
 
-- **Pair by QR code.** Scan the two-minute invitation, compare both device codes and approve on the Mac. Choose a LAN or Tailscale / Overlay address on the host. The viewer accepts private IPv4, shared-space IPv4, ULA IPv6 and explicit private names such as a MagicDNS name. Set up the private VPN separately. Nearview provides no public relay or unattended access.
-- **Adapt to cellular.** On a private VPN over cellular, delay-based adaptive bitrate (ABR) cuts the target as queues grow and restores quality as they drain. Automatic encoding keeps H.264 on LAN and prefers HEVC on a compatible overlay. Open the Mac telemetry HUD or iPhone **Audio and clipboard → Session activity** for the link class, delay, target and skipped frames. **High RTT / Possible Relay** flags elevated latency. Check the VPN separately to confirm its route. See [WAN behavior and local comparisons](BENCHMARKS.md#wan-control-and-lan-parity).
+- **Adapt to cellular.** Delay-based adaptive bitrate (ABR) cuts the target as queues grow and restores quality as they drain. Check route, RTT, queue delay, target and skipped frames in the host HUD. Freshness limits discard old frames instead of extending the queue. See [WAN behavior and local comparisons](BENCHMARKS.md#wan-control-and-lan-parity).
 - **Listen in stereo.** Native Opus carries system audio at 48 kHz. Share system audio defaults on where supported. Switch it off before starting a share if other apps might play private sound. The viewer’s **Audio and clipboard** menu controls Mute and Volume. A same-Mac preview starts muted. On iPhone, playback starts unmuted at full app volume and works in Silent Mode. Use **Session activity** to check audio delivery and the output route. The microphone stays off.
-- **Share text deliberately.** Both sides must enable **Sync clipboard text** for the current session. New plain text up to 256 KiB replaces the other clipboard. Use **Send Clipboard** for existing text and the native Paste button on iPhone. Clipboard sharing can work in View Only. Check [what gets filtered](SECURITY.md#clipboard-and-macros) before opting in.
-- **Use the Dev and Macro bar.** After local control approval, tap **Dev** for Esc, Tab, Ctrl+C, Enter, arrows and sticky modifiers. A highlighted, underlined modifier stays down until released. Open **Manage macros** to edit, drag to reorder in Edit mode, swipe to delete or add a shortcut or snippet. Snippets never append Return. Release extra modifiers before running a named shortcut.
+- **Share text on Apple devices.** Both sides must enable **Sync clipboard text** for the current session. New plain text up to 256 KiB replaces the other clipboard. Use **Send Clipboard** for existing text and the native Paste button on iPhone. Clipboard sharing can work in View Only. Check [what gets filtered](SECURITY.md#clipboard-and-macros) before opting in.
+- **Use the thumb-zone Dev and Macro bar.** On iPhone, after local control approval, tap **Dev** for Esc, Tab, Ctrl+C, Enter, arrows and sticky modifiers. A highlighted, underlined modifier stays down until released. Open **Manage macros** to edit, drag to reorder in Edit mode, swipe to delete or add a shortcut or snippet. Snippets never append Return. Release extra modifiers before running a named shortcut.
 - **Keep small text clear.** Balanced is the default. Choose **Text Priority** on the host for a single higher-quality frame after 300 ms of quiet. On WAN a busy path can delay or skip that optional update. In the idle trials both profiles reached **0 kb/s encoded video**. Suppressing repeat frames saves encoding work. Probes and optional audio continue.
-- **Return from another app.** The phone covers the desktop and disconnects on backgrounding. On return it automatically reconnects in View Only if the Mac is still waiting. The owner can end the share at any time with Stop.
+- **Return from another app.** The phone shields the desktop and disconnects on backgrounding. The host stays armed for that share. On return the phone reconnects automatically in View Only, with control and clipboard consent cleared. The owner can end the share at any time with Stop.
 
 In [16 matched Release trials](BENCHMARKS.md#v02-audio-text-and-idle-video), the median time from a ready Opus source block to simulated output was about 20 ms. Idle encoded video fell to zero with both codecs. The [physical checks](HUMAN_CHECKPOINTS.md#v02-device-pass) cover VPN handoff, live sound, clipboard permission prompts and thumb reach.
 
@@ -54,25 +62,31 @@ See the [hardware results and methods](BENCHMARKS.md#physical-iphone-18-pro-max-
 - The host keeps a floating **Stop** button visible throughout sharing. Losing the indicator ends the session. System overlays can obscure the panel. Stop before leaving or locking the Mac.
 - On cutoff the host refuses new input, then attempts to release held buttons, keys and modifiers from its safety ledger. A cleared ledger cannot confirm delivery to every app. See [safety limits and recovery](SECURITY.md#attended-control).
 
-## Install v0.2
+## Install v0.3.0
 
-Sign in with an account that has access to the [private releases](https://github.com/JJEERRRRYYXXUU/nearview/releases). Download the files for one tag and `SHA256SUMS.txt`. In the download folder run `shasum -a 256 -c SHA256SUMS.txt` with all listed files present. For a single file, compare its `shasum -a 256` output with the corresponding entry before opening.
+Sign in with an account that has access to the [private v0.3.0 release](https://github.com/JJEERRRRYYXXUU/nearview/releases/tag/v0.3.0). Download the files for one tag and `SHA256SUMS.txt`. In the download folder run `shasum -a 256 -c SHA256SUMS.txt` with all listed files present. For a single file, compare its `shasum -a 256` output with the corresponding entry before opening.
 
 ### Mac archives
 
-On Apple Silicon with macOS 14 or later, expand `NearviewHost-<tag>-macos.zip` on the sharing Mac or `NearviewMac-<tag>-macos.zip` on the viewing Mac. Move the app into Applications and open it. These ad-hoc builds lack Developer ID notarization. If Gatekeeper blocks an unidentified developer, first verify the source and checksum. Only if you trust that build, try opening it once and use **System Settings → Privacy & Security → Open Anyway** for that app. Stop on a malware or damaged-file warning. Keep system protections enabled. See [Apple’s first-launch guidance](https://support.apple.com/en-us/102445).
+On Apple Silicon with macOS 14 or later, expand `NearviewHost-v0.3.0-macos.zip` on the sharing Mac or `NearviewMac-v0.3.0-macos.zip` on the viewing Mac. Move the app into Applications and open it. These ad-hoc builds lack Developer ID notarization. If Gatekeeper blocks an unidentified developer, first verify the source and checksum. Only if you trust that build, try opening it once and use **System Settings → Privacy & Security → Open Anyway** for that app. Stop on a malware or damaged-file warning. Keep system protections enabled. See [Apple’s first-launch guidance](https://support.apple.com/en-us/102445).
 
 ### iPhone archive and source
 
-Use iOS 17.4 or later. The `NearviewPhone-<tag>-unsigned.ipa` requires signing on installation. Set up [AltStore Classic](https://faq.altstore.io/altstore-classic/how-to-install-altstore-macos) with its AltServer or [SideStore](https://docs.sidestore.io/) first. Transfer the verified IPA to Files, open **My Apps → +** in the installer, select the IPA and follow its signing and refresh instructions. Enable Developer Mode if required. Allow Local Network access to connect and Camera only for QR scanning.
+Use iOS 17.4 or later. The `NearviewPhone-v0.3.0-unsigned.ipa` requires signing on installation. Set up [AltStore Classic](https://faq.altstore.io/altstore-classic/how-to-install-altstore-macos) with its AltServer or [SideStore](https://docs.sidestore.io/) first. Transfer the verified IPA to Files, open **My Apps → +** in the installer, select the IPA and follow its signing and refresh instructions. Enable Developer Mode if required. Allow Local Network access to connect and Camera only for QR scanning.
 
 For source installs, the [v2 feed](https://raw.githubusercontent.com/JJEERRRRYYXXUU/nearview/main/altstore-source.json) points to the same private release assets. **GitHub requires access to both the feed and the downloads.** A normal anonymous installer cannot fetch them. Use the verified file import above unless your client can access both URLs. Never put a GitHub token in a source URL. With authenticated access, add that feed under **Browse → Sources → +** in AltStore Classic or via [SideStore’s Add an AltSource](https://docs.sidestore.io/docs/advanced/url-schema), review Nearview’s permissions and select Install. Each release includes its own matching JSON for inspection. See [how packages and permissions are verified](TESTING.md#private-release-rehearsal).
+
+### Android preview
+
+On Android 9 (API 28) or newer, use `NearviewAndroid-v0.3.0-debug.apk` on an arm64-v8a or x86_64 device. Verify its checksum, open the file on the phone, allow the chosen installer to install unknown apps if prompted, then revoke that permission. The APK requests Internet and Camera only. Manual code entry works without camera access. Hardware MediaCodec playback requires a compatible device.
+
+The preview uses a disposable Android debug signature so CI needs no private signing key. A rebuild or a [source build](Apps/AndroidViewer/README.md#build-a-debug-apk) can have a different key. Android may require removal of the old preview first, which erases the local pairing and macros. This preview has no clipboard sync. Physical Android playback still needs [device testing](Apps/AndroidViewer/README.md#physical-verification-still-required).
 
 ## Run locally
 
 Use an Apple Silicon Mac running macOS 14 or later, full Xcode with its command-line tools selected, and Python 3. The private-address Swift build stands alone. For Direct P2P, run the [Rust and Apple build steps](TESTING.md#shared-core-and-android) first. The [Swift package](Package.swift) detects the local XCFramework during package resolution.
 
-For a first cellular test, select **Direct P2P (No VPN)** and **Auto** on both development builds, create a code on the Mac and compare both fingerprints. Choose a display, **Start sharing** on the Mac and connect from the phone. Follow the [attended checklist](HUMAN_CHECKPOINTS.md#v03-cellular-with-vpn-off) to check the actual route, media and control cutoffs. Live carrier behavior remains unverified.
+For VPN-free sessions, build the native framework first and use the Xcode schemes. The standalone Swift build below is for private-address development.
 
 ### Mac host and viewer
 
@@ -93,6 +107,8 @@ open .build/apps/NearviewMac.app
 
 ### Pair and share
 
+Use the [cellular instructions](#first-cellular-session) for the mobile v3 transport. For a Mac viewer, older v0.1 or v0.2 peer, or a separately configured private VPN, use the compatible LAN or overlay mode.
+
 1. On the host choose one private address and **Create pairing code**. For a remote connection, keep both devices on the same trusted overlay and permit the selected peer to reach UDP 49514. No Bonjour setup is needed.
 2. On iPhone use **Scan host QR code**. On Mac use **Scan QR image…** with a local copy. On either viewer you can paste the compact code and choose **Review**. Compare every group of the host fingerprint with the Mac. Choose **Request pairing**, compare the viewer fingerprint on the host and choose **Approve viewer**. The code expires after two minutes.
 3. As a fallback, choose **Open my device code** at each end and enter the two fingerprints manually. This also works with **This Mac only** and **This Mac** for loopback. Enter the private host address when needed. The iPhone rejects loopback.
@@ -106,7 +122,11 @@ With the iOS Simulator SDK installed, `python3 -B Scripts/simulator.py --build-o
 
 ## Verification
 
+Build the XCFramework before SwiftPM resolves the package. The shared check uses the Android SDK and an installed NDK 27.x. See the [full verification steps](TESTING.md#shared-core-and-android).
+
 ```sh
+bash Scripts/build-apple-core.sh
+bash Scripts/check-shared.sh --apk
 swift test -c debug
 swift test -c release
 python3 -B -m unittest discover -s Scripts -p 'test_*.py'
@@ -116,4 +136,4 @@ python3 -B Scripts/verify-report.py
 
 The Swift suite needs Metal, VideoToolbox and localhost access. It uses generated frames, disposable identities and mock input. The report verifier rebuilds the tables from [aggregate measurements](Benchmarks). Keep raw traces, session reports and signing material local.
 
-[Apache License 2.0](LICENSE)
+[Apache License 2.0](LICENSE) · [Third-party notices and UniFFI bridge licensing](NOTICE)

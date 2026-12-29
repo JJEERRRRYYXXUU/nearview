@@ -1,6 +1,6 @@
 # Nearview roadmap
 
-Nearview prioritizes readable text, responsive input and predictable control of an attended desktop. v0.2.0 is the private Apple release. v0.3 is in local development. Later milestones are plans. Each new client needs to preserve the [pairing and input safeguards](SECURITY.md) and report comparable [measurements](BENCHMARKS.md).
+Nearview prioritizes readable text, responsive input and predictable control of an attended desktop. v0.3.0 is the private release for Mac, iPhone and the Android preview. Later milestones are plans. Each new client needs to preserve the [pairing and input safeguards](SECURITY.md) and report comparable [measurements](BENCHMARKS.md).
 
 ## v0.1 · Released baseline
 
@@ -22,7 +22,7 @@ The [loopback trials](BENCHMARKS.md#v02-audio-text-and-idle-video) and [Simulato
 
 ## v0.3 · No-VPN mobile connections
 
-The local branch connects the Mac host, iPhone and Android viewer through [iroh 1.7.0](Core/nearview-core/README.md). Each platform keeps its own identity. [Pairing v3](PROTOCOL.md#endpoint-pairing-and-transport-v3) is separate from the existing LAN and overlay modes. The [Android viewer](Apps/AndroidViewer/README.md) targets API 35 and supports API 28 and newer. Neither the Android debug APK nor the new Apple builds are part of v0.2.0.
+The private release connects the Mac host, iPhone and Android viewer through [iroh 1.7.0](Core/nearview-core/README.md). Each platform keeps its own identity. [Pairing v3](PROTOCOL.md#endpoint-pairing-and-transport-v3) is separate from the existing LAN and overlay modes. The [Android viewer](Apps/AndroidViewer/README.md) targets API 35 and supports API 28 and newer. The owner confirmed cellular audio, responsiveness and app-switch reconnect on [a physical iPhone](HUMAN_CHECKPOINTS.md#v03-cellular-with-vpn-off).
 
 | Implemented and exercised locally | Evidence still needed |
 |---|---|

@@ -238,7 +238,7 @@ python3 -B Scripts/simulator_peer.py
 
 The [v3 Simulator check](Scripts/simulator_peer.py) needs a reachable private interface, the matching simulator runtime and a free UDP port 49515. Select another installed device with `--model` and `--runtime`. The check creates a disposable iPhone, compares the temporary keys, verifies decoded Opus and Metal completions in six View Only sessions, and requires a terminal Stop. It uses generated content and in-memory identities. No screen recording, phone signing or public relay is needed.
 
-The [development APK](Apps/AndroidViewer/README.md#build-a-debug-apk) was linked with SDK 35 and NDK 27.2.12479018 for arm64-v8a and x86_64. The package audit checks both stripped bridges, including all 167 generated entry points. The JVM suite loads the desktop bridge. Lint and native graphics checks complement that suite. A separate [ARM64 emulator pass](Apps/AndroidViewer/README.md#android-35-emulator-check) ran both APK variants against the synthetic Mac host. Phone radios, physical hardware codecs, speaker output, live input and real network handoff remain [owner checks](HUMAN_CHECKPOINTS.md#v03-cellular-with-vpn-off). The private overlay fixture sets a policy on loopback. The v3 relay test uses a local test server, a temporary CA in the test endpoints and no public lookup.
+The [Android preview](Apps/AndroidViewer/README.md#build-a-debug-apk) was linked with SDK 35 and NDK 27.2.12479018 for arm64-v8a and x86_64. The package audit checks both stripped bridges, including all 167 generated entry points. The JVM suite loads the desktop bridge. Lint and native graphics checks complement that suite. A separate [ARM64 emulator pass](Apps/AndroidViewer/README.md#android-35-emulator-check) ran both APK variants against the synthetic Mac host. The physical iPhone no-VPN session passed owner testing. Android radios, physical hardware codecs, speaker output, live input and real network handoff remain [owner checks](HUMAN_CHECKPOINTS.md#v03-cellular-with-vpn-off). The private overlay fixture sets a policy on loopback. The v3 relay test uses a local test server, a temporary CA in the test endpoints and no public lookup.
 
 ## Local source handoff
 
@@ -246,21 +246,27 @@ Run `python3 Scripts/handoff.py` in the reviewed Git checkout when the index mat
 
 ## Private release rehearsal
 
-Use the [release workflow](.github/workflows/release.yml) for an annotated version tag on main. Both tag pushes and manual runs require a private repository, a tag that points into main history and an exact marketing version. A checkout with full history is required for the compatibility checks. Only the publication step and visibility checks receive GitHub's default token. Release builds require no signing certificate, provisioning profile, team setting or repository secret.
+Use the [release workflow](.github/workflows/release.yml) for an annotated version tag on main. Both tag pushes and manual runs require a private repository, a tag that points into main history and an exact marketing version. A checkout with full history is required for the compatibility checks. Only the publication job has repository write permission. GitHub supplies the default token. Release builds need no Apple certificate, provisioning profile, team setting or custom secret. The Android runner creates a disposable debug key.
 
 For a new version, update the generated project and its version checks. From the repository root, use empty output directories and a UTC release date. The [source generator](Scripts/update-altstore-source.py) takes the bundle version, build, minimum OS, permissions and size from the actual unsigned IPA. Its [AltStore v2 metadata](https://faq.altstore.io/developers/make-a-source) lists every usage description and requires an empty entitlement set. A signature, entitlement section, extra app, profile, unexpected library or missing hardware decoder symbol fails verification.
 
 ```sh
-tag=v0.2.0
+tag=v0.3.0
+bash Scripts/build-apple-core.sh
+bash Scripts/check-shared.sh --apk
 python3 -B Scripts/release.py "$tag" --phone-only --out .build/phone
 ipa=".build/phone/NearviewPhone-$tag-unsigned.ipa"
 python3 -B Scripts/update-altstore-source.py --ipa "$ipa" --tag "$tag" \
-  --date 2026-12-29T00:00:00Z --description "Release notes for this version"
+  --date "$(date -u +%Y-%m-%dT%H:%M:%SZ)" --description "Release notes for this version"
 NEARVIEW_IPA="$ipa" python3 -B -m unittest discover -s Scripts -p 'test_altstore.py'
 python3 -B Scripts/release.py "$tag" --out .build/rehearsal
 ```
 
-To reproduce an existing entry, omit the date and description. Different Xcode versions can produce different sizes. Main CI runs `--preflight` to check all three packages and report the hosted byte count without modifying the feed or uploading files. Review any reported difference and update the tracked entry before tagging. The tag workflow requires byte-for-byte feed equality. It verifies the tagged notes, apps, ad-hoc Mac signatures, private feed icon, source and checksums, publishes a private prerelease, then downloads and checks the assets again. From the matching tag, repeat the check with
+To reproduce an existing entry, omit the date and description. Different Xcode versions can produce different sizes. Main CI rehearses all four packages with `--preflight` and reports any hosted byte-count difference. Reconcile that value before tagging. Preflight leaves the checked-in feed unchanged. A tag build must match it byte for byte, including the prior versions.
+
+The [CI workflow](.github/workflows/ci.yml) runs the Android and Apple checks in parallel. Android uses an installed 27.x NDK and installs missing SDK components only when necessary. Its result includes the SHA-256 of the verified standard APK. Apple builds all three native slices before resolving the Swift package, requires the live v3 tests and checks legacy interop. Packaging verifies the incoming hashes from both jobs. Only an annotated tag on the private repository can publish. Tag pushes and manual runs reuse the same gate at the resolved commit.
+
+The release has seven files. The checksum list covers the unsigned phone IPA, both ad-hoc Mac ZIPs, the debug-signed preview APK, the source JSON and the PNG. The publisher compares the downloaded list with the one produced by the build, then checks every download. For an independent check, use the matching revision with the Android SDK, NDK 27.x and Rust toolchain available. The verifier also needs the generated bindings from `bash Scripts/generate-uniffi-bindings.sh` or the shared check above.
 
 ```sh
 gh release download "$tag" --dir .build/download
