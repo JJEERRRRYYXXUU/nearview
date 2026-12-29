@@ -225,3 +225,30 @@ fn shared_lan_wan_transition_and_recovery() {
         assert_eq!((backlog * 1000.).round() as u64, n(&step["backlogUS"]));
     }
 }
+
+#[test]
+fn shared_v3_destination_pairing_and_expiry() {
+    use nearview_core::p2p::{Destination, Invite};
+    let root = vectors();
+    let row = &root["peerV3"];
+    let now = n(&row["now"]);
+    let expiry = n(&row["expires"]);
+    for fixture in row["valid"].as_array().unwrap() {
+        let code = fixture["valid"].as_str().unwrap();
+        let offer = Invite::parse_at(code, now).unwrap();
+        assert_eq!(offer.code().as_str(), code);
+        assert_eq!(offer.expires(), expiry);
+        assert!(Invite::parse_at(code, expiry).is_err());
+        let dest = offer.target();
+        assert_eq!(dest.id().as_bytes().as_slice(), bytes(&row["publicKey"]));
+        assert_eq!(dest.fingerprint().display(), row["fingerprint"]);
+        assert_eq!(dest.has_lan(), fixture["lan"] != "");
+        assert_eq!(dest.has_relay(), fixture["relay"] != "");
+        assert_eq!(dest.saved(), fixture["saved"]);
+        assert!(Destination::restore(&dest.saved()).unwrap() == *dest);
+        assert!(Destination::restore(code).is_err());
+    }
+    for invalid in row["invalid"].as_array().unwrap() {
+        assert!(Invite::parse_at(invalid.as_str().unwrap(), now).is_err());
+    }
+}

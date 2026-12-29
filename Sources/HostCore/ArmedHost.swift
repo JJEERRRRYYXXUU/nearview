@@ -15,7 +15,7 @@ import TransportCore
     public var onFailure: ((Fault) -> Void)?
     public nonisolated let generation = nonce()
     nonisolated let listener: QUICHost
-    nonisolated let lan: LAN
+    nonisolated let lan: LAN?
     nonisolated let peer: Fingerprint
     private var activity: NSObjectProtocol?
     private var prepare: ((ArmedHost) throws -> Publisher)?
@@ -27,6 +27,11 @@ import TransportCore
         self.lan = lan
         self.peer = peer
         listener = try QUICHost(lan: lan, port: port, identity: identity, peer: peer, advertise: advertise)
+    }
+    public init(direct: any DirectListener) {
+        self.lan = nil
+        self.peer = direct.peer
+        self.listener = QUICHost(direct: direct)
     }
     public func start(prepare: @escaping (ArmedHost) throws -> Publisher) {
         guard phase == .idle else { return }

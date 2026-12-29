@@ -15,6 +15,10 @@ ALLOWED = {
     "Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT", "Unlicense OR MIT", "ISC",
     "MIT OR Apache-2.0 OR Zlib", "MIT OR Apache-2.0 OR LGPL-2.1-or-later",
     "MIT OR BSD-3-Clause", "Apache-2.0 AND ISC", "Apache-2.0 OR ISC OR MIT", "BSD-3-Clause",
+    "Apache-2.0 / MIT", "Apache-2.0/MIT", "Apache-2.0 OR BSL-1.0", "BSD-2-Clause",
+    "BSD-2-Clause OR Apache-2.0 OR MIT", "BSD-3-Clause OR MIT OR Apache-2.0", "CDLA-Permissive-2.0",
+    "CC0-1.0 OR Apache-2.0 OR Apache-2.0 WITH LLVM-exception", "CC0-1.0 OR MIT-0 OR Apache-2.0",
+    "MIT OR Apache-2.0 OR BSD-1-Clause", "Unicode-3.0", "Unlicense", "Unlicense/MIT", "Zlib",
     "Apache-2.0 WITH LLVM-exception", "Zlib OR Apache-2.0 OR MIT", "(MIT OR Apache-2.0) AND Unicode-3.0",
 }
 UNIFFI = {

@@ -4,10 +4,11 @@ import Foundation
 import HostCore
 import InputCore
 import MediaCore
+import NativePeer
 import SharedProtocol
 import Testing
 @testable import TransportCore
-import Verification
+@testable import Verification
 
 private final class TrackedCapture: AudioFrameSource, @unchecked Sendable {
     struct Counts {
@@ -43,6 +44,50 @@ private final class TrackedCapture: AudioFrameSource, @unchecked Sendable {
     }
 }
 
+/// Real iroh QUIC, ephemeral credentials and private-interface hints only.
+/// No directory, system capture, pasteboard, audio output or OS injection.
+private struct PairedSockets: Sendable {
+    let host, viewer: any PeerSecret
+    let allowed, destination: PeerTarget
+
+    static func make() async throws -> Self {
+        guard let engine = NativePeers.engine else { throw Fault.missing }
+        let mac = Enrollment.inMemory()
+        let phone = Enrollment.inMemory()
+        let a = try mac.peerKey(using: engine)
+        let b = try phone.peerKey(using: engine)
+        let server = try a.pairing(host: true, policy: "direct_only")
+        let client = try b.pairing(host: false, policy: "direct_only")
+        defer {
+            server.shutdown()
+            client.shutdown()
+        }
+        let offer = try engine.preview(server.issue().code)
+        guard offer.pin == a.pin, a.pin != b.pin else { throw Fault.validation }
+        let receiving = Task.detached { try client.enroll(offer) }
+        let request = try server.request()
+        guard request.current, request.candidate.pin == b.pin else {
+            request.deny()
+            throw Fault.unauthorized
+        }
+        try mac.pair(request.candidate, using: engine)
+        try request.approve()
+        try await phone.pair(receiving.value, using: engine)
+        guard let target = try phone.savedTarget(using: engine),
+            let allowed = try mac.savedTarget(using: engine), target.pin == a.pin,
+            try phone.peerKey(using: engine).pin == b.pin, try mac.peerKey(using: engine).pin == a.pin
+        else { throw Fault.validation }
+        return Self(host: a, viewer: b, allowed: allowed, destination: target)
+    }
+
+    func listen() async throws -> any DirectListener {
+        try await Task.detached { try host.listen(for: allowed, policy: "direct_only") }.value
+    }
+    func connect() async throws -> any DirectTransport {
+        try await Task.detached { try viewer.connect(to: destination, policy: "direct_only") }.value
+    }
+}
+
 extension VerificationTests {
     @MainActor private func until(_ label: String, _ predicate: () -> Bool) async throws {
         let timeout = Mono.ns + 6_000_000_000
@@ -55,19 +100,25 @@ extension VerificationTests {
     @Test func interruptedPacedStreamDoesNotFinishPartialPicture() throws {
         // Use the real QUIC link without a feedback companion, so the feedback
         // close cannot win the race and conceal a truncated primary stream.
-        let a = try DeviceIdentity.ephemeral(), b = try DeviceIdentity.ephemeral()
+        let a = try DeviceIdentity.ephemeral()
+        let b = try DeviceIdentity.ephemeral()
         let host = try QUICHost(lan: .loopbackOnly, port: 0, identity: a, peer: b.pin)
         let port = Locked<UInt16?>(nil)
-        let bound = DispatchSemaphore(value: 0), ready = DispatchSemaphore(value: 0)
+        let bound = DispatchSemaphore(value: 0)
+        let ready = DispatchSemaphore(value: 0)
         let stopped = DispatchSemaphore(value: 0)
         let server = Locked<QUICLink?>(nil)
-        let reason = Locked<Fault?>(nil), partialDelivered = Locked(false)
+        let reason = Locked<Fault?>(nil)
+        let partialDelivered = Locked(false)
         let hello = try Packet(.hello, session: 1, id: 1, body: Capabilities.viewer.wire)
         let prefix = try Packet(
             .accepted, session: 1, id: 1, body: Geometry(1, width: 960, height: 540).wire + Capabilities.viewer.wire)
         // Even at full speed the paced body needs over six seconds.
         let picture = try Packet(.picture, session: 1, id: 1, body: Data(repeating: 1, count: 1_000_000))
-        host.onReady = { number in port.withLock { $0 = number }; bound.signal() }
+        host.onReady = { number in
+            port.withLock { $0 = number }
+            bound.signal()
+        }
         host.onAccept = { link in
             server.withLock { $0 = link }
             link.onPacket = { [weak link] packet in
@@ -86,7 +137,10 @@ extension VerificationTests {
         client.onPacket = { packet in
             if packet == prefix { ready.signal() } else { partialDelivered.withLock { $0 = true } }
         }
-        client.onClose = { fault in reason.withLock { $0 = fault }; stopped.signal() }
+        client.onClose = { fault in
+            reason.withLock { $0 = fault }
+            stopped.signal()
+        }
         client.start()
         defer { client.close() }
         try #require(ready.wait(timeout: .now() + 5) == .success)
@@ -148,11 +202,26 @@ extension VerificationTests {
     }
 
     @Test @MainActor func armedViewerCycles() async throws {
+        try await checkViewerCycles(nil)
+    }
+
+    @Test(.enabled(if: NativePeers.engine != nil)) @MainActor func irohArmedViewerCycles() async throws {
+        try await checkViewerCycles(PairedSockets.make())
+    }
+
+    @MainActor private func checkViewerCycles(_ direct: PairedSockets?) async throws {
         let a = try DeviceIdentity.ephemeral()
         let b = try DeviceIdentity.ephemeral()
         let spec = try VideoSpec(width: 960, height: 540)
         let counts = Locked(TrackedCapture.Counts())
-        let host = try ArmedHost(lan: .loopbackOnly, port: 0, identity: a, peer: b.pin)
+        let macPin = direct?.host.pin ?? a.pin
+        let phonePin = direct?.viewer.pin ?? b.pin
+        let host: ArmedHost
+        if let direct {
+            host = try await ArmedHost(direct: direct.listen())
+        } else {
+            host = try ArmedHost(lan: .loopbackOnly, port: 0, identity: a, peer: b.pin)
+        }
         defer { host.stop() }
         let authority = Locked<InputAuthority?>(nil)
         let reports = Locked<Trace?>(nil)
@@ -163,7 +232,8 @@ extension VerificationTests {
             let tx = try Trace()
             let pub = try Publisher(
                 source: TrackedCapture(spec, trace: tx, counts: counts),
-                spec: spec, lan: .loopbackOnly, identity: a, peer: b.pin, trace: tx, sharing: arm)
+                spec: spec, lan: direct == nil ? .loopbackOnly : nil, identity: direct == nil ? a : nil,
+                peer: phonePin, trace: tx, sharing: arm)
             reports.withLock { $0 = tx }
             pub.onViewing = { [weak pub] session in
                 guard let pub else { return }
@@ -180,15 +250,29 @@ extension VerificationTests {
         }
         try await until("bind") { host.port != nil }
         let port = try #require(host.port)
-        let endpoint = ViewerReturn.Endpoint(address: LAN.loopbackOnly.address, port: port, viewer: b.pin, host: a.pin)
+        let endpoint = ViewerReturn.Endpoint(
+            address: direct == nil ? LAN.loopbackOnly.address : "p2p", port: port,
+            viewer: phonePin, host: macPin)
         var intent = ViewerReturn()
         #expect(counts.snapshot.starts == 0)
         // Initial connection, five automatic returns, one timeout retry, then a manual connection.
         for cycle in 0...7 {
             let rx = try Trace()
+            let transport = try await direct?.connect()
             let viewer = try Receiver(
-                host: endpoint.address, port: port, identity: b, peer: a.pin,
-                trace: rx, offersInput: true, viaOverlay: true, deviceAudio: false, resuming: intent.generation)
+                host: endpoint.address, port: port, identity: direct == nil ? b : nil, peer: macPin,
+                trace: rx, direct: transport, offersInput: true, viaOverlay: direct == nil, deviceAudio: false,
+                resuming: intent.generation)
+            let stereo = Locked(false)
+            viewer.audio?.onDecoded = { _, block in
+                let data = block.interleaved
+                let channels = stride(from: 0, to: data.count, by: 2)
+                if channels.contains(where: {
+                    abs(data[$0]) > 0.01 && abs(data[$0 + 1]) > 0.01 && abs(data[$0] - data[$0 + 1]) > 0.01
+                }) {
+                    stereo.withLock { $0 = true }
+                }
+            }
             defer { viewer.stop() }
             let remote = RemoteController(session: viewer.session, trace: rx) { [weak viewer] p in
                 viewer?.send(p.kind, id: p.id, body: p.body) ?? false
@@ -207,6 +291,20 @@ extension VerificationTests {
             let pub = try #require(host.viewer)
             let tx = try #require(reports.snapshot)
             let ledger = try #require(authority.snapshot)
+            if direct != nil {
+                try await until("decoded stereo and selected path") {
+                    stereo.snapshot && rx.features.path.transport != nil && tx.features.path.transport != nil
+                }
+                for path in [try #require(rx.features.path.transport), try #require(tx.features.path.transport)] {
+                    #expect(path.route != TransportRoute.relay)
+                    #expect(path.minimumMS > 0)
+                    #expect(path.rttMS >= path.minimumMS)
+                    #expect(path.queueMS >= 0)
+                }
+                #expect(viewer.hardware == true && pub.hardware == true)
+                #expect(viewer.isDirect && pub.path.measured)
+                viewer.notifyNetworkChange()
+            }
             #expect(viewer.sharingGeneration == host.generation)
             #expect(viewer.negotiated.contains([.audioOpusV1, .sessionStateV1, .feedbackStreamV1]))
             #expect(!remote.interactive && ledger.held == 0 && ledger.permission == .viewOnly)
@@ -215,6 +313,7 @@ extension VerificationTests {
             let text = Locked(false)
             viewer.clipboard.observe(
                 change: { _ in }, delivery: { value, _ in text.withLock { $0 = value == "sample" } })
+            #expect(!pub.clipboard.send("sample", types: []))
             viewer.clipboard.setEnabled(true)
             pub.clipboard.setEnabled(true)
             try await until("fresh consent") { pub.clipboard.consent.active && viewer.clipboard.consent.active }
@@ -266,17 +365,26 @@ extension VerificationTests {
         #expect(sessions.snapshot.count == 8 && waits == 8)
         #expect(counts.snapshot.starts == 8 && counts.snapshot.stops == 8 && counts.snapshot.peak == 1)
         // The same port is reusable, but an old background intent cannot enter the new share.
-        let next = try ArmedHost(lan: .loopbackOnly, port: port, identity: a, peer: b.pin)
+        let next: ArmedHost
+        if let direct {
+            try await Task.sleep(for: .milliseconds(450))
+            next = try await ArmedHost(direct: direct.listen())
+        } else {
+            next = try ArmedHost(lan: .loopbackOnly, port: port, identity: a, peer: b.pin)
+        }
         defer { next.stop() }
         next.start { arm in
             let trace = try Trace()
             return try Publisher(
-                source: TrackedCapture(spec, trace: trace, counts: counts), spec: spec, lan: .loopbackOnly,
-                identity: a, peer: b.pin, trace: trace, sharing: arm)
+                source: TrackedCapture(spec, trace: trace, counts: counts), spec: spec,
+                lan: direct == nil ? .loopbackOnly : nil, identity: direct == nil ? a : nil, peer: phonePin,
+                trace: trace, sharing: arm)
         }
         try await until("port reuse") { next.port == port }
+        let last = try await direct?.connect()
         let stale = try Receiver(
-            host: endpoint.address, port: port, identity: b, peer: a.pin, trace: Trace(), deviceAudio: false,
+            host: endpoint.address, port: port, identity: direct == nil ? b : nil, peer: macPin, trace: Trace(),
+            direct: last, deviceAudio: false,
             resuming: host.generation)
         let stopped = Locked<Fault?>(nil)
         stale.onStop = { reason in stopped.withLock { $0 = reason } }

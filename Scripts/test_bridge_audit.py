@@ -1,4 +1,6 @@
+import runpy
 import unittest
+from pathlib import Path
 
 from bridge_audit import declarations, validate_elf
 
@@ -13,6 +15,33 @@ ELF = f"""
     1: 00000000000008ce  22 FUNC    GLOBAL DEFAULT    10 {CONTRACT}
     2: 0000000000000b04  30 FUNC    GLOBAL DEFAULT    10 {API}
 """
+
+
+class ManifestTests(unittest.TestCase):
+    sample = """package: name='local.nearview.viewer' versionCode='1'
+sdkVersion:'28'
+targetSdkVersion:'35'
+uses-permission: name='android.permission.INTERNET'
+uses-permission: name='android.permission.CAMERA'
+application-debuggable
+launchable-activity: name='local.nearview.viewer.MainActivity'
+"""
+
+    def test_only_the_callback_variant_may_request_network_state(self):
+        verify = runpy.run_path(str(Path(__file__).with_name("check-android-apk.py")))["verify_manifest"]
+        callback = self.sample + "uses-permission: name='android.permission.ACCESS_NETWORK_STATE'\n"
+        self.assertEqual(len(verify(self.sample)), 2)
+        self.assertEqual(len(verify(callback, True)), 3)
+        with self.assertRaises(ValueError):
+            verify(callback)
+        with self.assertRaises(ValueError):
+            verify(self.sample, True)
+        for bad in [self.sample.replace("28", "29"), self.sample.replace("35", "34"),
+                    self.sample.replace("CAMERA", "RECORD_AUDIO"), self.sample.replace("MainActivity", "Other"),
+                    self.sample + "uses-permission-sdk-23: name='android.permission.ACCESS_FINE_LOCATION'\n",
+                    self.sample + "uses-permission: name='android.permission.CAMERA'\n"]:
+            with self.assertRaises(ValueError):
+                verify(bad)
 
 
 class BindingTests(unittest.TestCase):

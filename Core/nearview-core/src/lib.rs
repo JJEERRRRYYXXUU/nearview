@@ -2,10 +2,10 @@
 #![forbid(unsafe_code)]
 
 pub mod abr;
-pub mod ice;
 pub mod input;
 pub mod media;
 mod network;
+pub mod p2p;
 pub mod pairing;
 pub mod session;
 mod stats;

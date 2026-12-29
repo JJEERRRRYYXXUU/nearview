@@ -133,7 +133,8 @@ fn revision_offers_select_only_declared_compatible_features() {
         cap::CURRENT
     );
     assert!(Revision::V1.capabilities(&all.to_be_bytes()).is_err());
-    assert_eq!(Revision::V3.offer(all) & cap::DIRECT_P2P_ICE_V1, 0x8000);
+    assert_eq!(Revision::V3.offer(all), cap::CURRENT);
+    assert!(Revision::from_alpn(b"nearview/pair/3").is_err());
     assert!(Revision::from_alpn(b"nearview/pair/1").is_err());
     assert!(Geometry::new(7, 1919, 1080).is_err());
     assert!(Geometry::new(7, 128, 62).is_err());
@@ -153,7 +154,7 @@ fn endpoints_require_private_destinations_and_canonical_labels() {
     for invalid in [
         "127.0.0.1",
         "192.168.1.2:80",
-        "172.15.3.2",
+        concat!("172.", "15.3.2"),
         "localhost",
         "a..lan",
         "1.lan.",

@@ -11,8 +11,12 @@ import UniformTypeIdentifiers
 
 public enum PairingQR {
     public static func image(for invitation: Invitation) -> CGImage? {
+        image(forCode: invitation.compact)
+    }
+    public static func image(forCode code: String) -> CGImage? {
+        guard !code.isEmpty, code.utf8.count <= 1024 else { return nil }
         let qr = CIFilter.qrCodeGenerator()
-        qr.message = Data(invitation.compact.utf8)
+        qr.message = Data(code.utf8)
         qr.correctionLevel = "M"
         guard let output = qr.outputImage else { return nil }
         let padded = output.extent.insetBy(dx: -4, dy: -4)
@@ -47,10 +51,11 @@ struct InvitationSymbol: View {
 
 extension Pairing {
     func copyInvitation() {
-        guard let invite, invite.valid else { return }
+        let raw = directOffer.flatMap { $0.valid ? $0.code : nil } ?? invite.flatMap { $0.valid ? $0.compact : nil }
+        guard let raw else { return }
         let board = NSPasteboard.general
         let item = NSPasteboardItem()
-        item.setString(invite.compact, forType: .string)
+        item.setString(raw, forType: .string)
         item.setData(Data(), forType: .init("org.nspasteboard.ConcealedType"))
         item.setData(Data(), forType: .init("org.nspasteboard.TransientType"))
         board.prepareForNewContents(with: .currentHostOnly)
@@ -72,13 +77,45 @@ extension Pairing {
 #endif
 
 struct InvitationPanel: View {
+    @Environment(\.dynamicTypeSize) private var typeSize
     @ObservedObject var model: Pairing
     let route: LAN?
     let setEndpoint: ((String, UInt16) -> Void)?
     @State private var scan = false
 
     var body: some View {
-        if let offer = model.invite {
+        if let offer = model.directOffer {
+            if let candidate = model.candidate {
+                Text("Compare every group with the viewer before approving.").font(.callout)
+                Text(candidate.display).font(.system(.body, design: .monospaced))
+                Button("Approve viewer", action: model.approveCandidate).buttonStyle(.borderedProminent)
+            } else if model.waiting {
+                Label(model.role == .host ? "Finishing pairing…" : "Waiting for Mac approval", systemImage: "clock")
+            } else if model.role == .host {
+                #if os(macOS)
+                HStack(alignment: .center, spacing: 16) {
+                    if let image = PairingQR.image(forCode: offer.code) {
+                        Image(decorative: image, scale: 1).interpolation(.none).resizable()
+                            .frame(width: 216, height: 216).accessibilityHidden(true)
+                    }
+                    VStack(alignment: .leading, spacing: 8) {
+                        Text("Scan on your phone").font(.headline)
+                        Text("Single use. Expires in two minutes.").foregroundStyle(.secondary)
+                        Text(offer.pin.display).font(.system(.body, design: .monospaced))
+                            .fixedSize(horizontal: false, vertical: true)
+                        Button("Copy pairing code", action: model.copyInvitation)
+                    }
+                }
+                #endif
+            } else {
+                Text("Compare this code with the Mac.").font(.callout)
+                Text(offer.pin.display).font(.system(.body, design: .monospaced)).fixedSize(
+                    horizontal: false, vertical: true)
+                Button("Request pairing", action: model.joinDirect)
+                    .buttonStyle(.borderedProminent).controlSize(.large).disabled(!model.validPolicy)
+            }
+            Button("Cancel pairing", role: .cancel, action: model.cancelInvitation).controlSize(.large)
+        } else if let offer = model.invite {
             if let candidate = model.candidate {
                 Text("Compare every group with the viewer before approving.").font(.callout)
                 Text(candidate.display).font(.system(.body, design: .monospaced))
@@ -111,6 +148,10 @@ struct InvitationPanel: View {
             Button("Cancel pairing", role: .cancel, action: model.cancelInvitation).controlSize(.large)
         } else if model.waiting {
             Button("Cancel pairing", role: .cancel, action: model.cancelInvitation)
+        } else if model.direct && model.role == .host {
+            Button(action: model.startDirectPairing) {
+                Label("Create pairing code", systemImage: "qrcode")
+            }.buttonStyle(.borderedProminent).controlSize(.large).disabled(!model.validPolicy || model.loadFailed)
         } else if let route, !route.loopback {
             Button {
                 model.createInvitation(on: route)
@@ -142,15 +183,31 @@ struct InvitationPanel: View {
                 }
             }
             #endif
-            HStack {
-                SecureField("Paste pairing code", text: $model.invitationText)
-                    .textFieldStyle(.roundedBorder).autocorrectionDisabled()
-                    #if os(iOS)
+            let layout =
+                typeSize.isAccessibilitySize ? AnyLayout(VStackLayout(alignment: .leading)) : AnyLayout(HStackLayout())
+            layout {
+                SecureField(
+                    "Paste pairing code", text: $model.invitationText,
+                    prompt: Text("Paste code").foregroundColor(.nearviewDetail)
+                )
+                .pairingField().autocorrectionDisabled()
+                #if os(iOS)
                 .textInputAutocapitalization(.never).keyboardType(.asciiCapable).frame(minHeight: 44)
-                    #endif
-                    .onSubmit { model.review(model.invitationText) }
-                Button("Review") { model.review(model.invitationText) }
-                    .disabled(model.invitationText.isEmpty).buttonStyle(.bordered).controlSize(.large)
+                #endif
+                .accessibilityLabel("Pairing code")
+                .onSubmit { model.review(model.invitationText) }
+                Button("Review") {
+                    if model.invitationText.isEmpty {
+                        model.notice = "Enter the pairing code from your Mac first."
+                    } else {
+                        model.review(model.invitationText)
+                    }
+                }
+                .buttonStyle(.bordered).controlSize(.large)
+                #if os(iOS)
+                .fixedSize(horizontal: false, vertical: true)
+                .tint(.nearviewAction)
+                #endif
             }
         }
     }

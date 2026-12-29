@@ -65,6 +65,18 @@ public struct PathEstimator {
         }
         return true
     }
+    /// Preserve the selected path's twenty-second minimum across the
+    /// bridge. A relay-to-UDP migration starts a new delay history.
+    public mutating func apply(_ path: TransportSample, at now: UInt64) {
+        let newClass: LinkClass = path.route == .lan ? .lan : .wan
+        if link != newClass { self = PathEstimator(overlay: newClass == .wan) }
+        let delta = latest > 0 ? min(100, abs(path.rttMS - latest)) : 0
+        jitter += (delta - jitter) / 8
+        latest = path.rttMS
+        minimum = path.minimumMS
+        smoothed = path.minimumMS + path.queueMS
+        last = now
+    }
     public func statistics(kbps: Int = 0) -> PathStatistics {
         func us(_ value: Double) -> UInt32 { value == 0 ? 0 : max(1, UInt32((value * 1000).rounded())) }
         // Only locally measured and bounded samples enter this conversion.
@@ -82,6 +94,7 @@ public struct PathController {
     private let ceiling: Int, fps: Int
     public private(set) var targetKbps: Int
     private var backoff: UInt64?, clear: UInt64?, lastSignal: UInt64?
+    private var selectedRoute: TransportRoute?
     private var lastQueue = 0.0, gradient = 0.0, noise = 0.0
     public init(ceilingMbps: Int, overlay: Bool, fps: Int = 60, loopback: Bool = false) {
         self.fps = fps == 30 ? 30 : 60
@@ -97,6 +110,15 @@ public struct PathController {
         if rtt.link != .wan { targetKbps = min(ceiling, WANBudget.initialKbps) }
         rtt.requireOverlay()
     }
+    public mutating func sample(_ path: TransportSample, at now: UInt64, active: Bool = true) {
+        if selectedRoute != path.route {
+            self = PathController(ceilingMbps: home.ceiling, overlay: path.route != .lan, fps: fps)
+            selectedRoute = path.route
+        }
+        rtt.apply(path, at: now)
+        guard rtt.link == .wan else { return }
+        adapt(at: now, active: active, changed: false, loss: path.loss)
+    }
     /// Apply every *new* RTT observation once. A stationary high floor by
     /// itself means distance, not a queue. Do not repeatedly smooth stale RTTs.
     public mutating func sample(_ ms: Double, at now: UInt64, active: Bool = true) {
@@ -110,16 +132,19 @@ public struct PathController {
             home = BitrateController(ceiling: home.ceiling)
             targetKbps = rtt.link == .wan ? min(ceiling, WANBudget.initialKbps) : home.ceiling * 1000
         }
+        adapt(at: now, active: active, changed: previous != rtt.link)
+    }
+    private mutating func adapt(at now: UInt64, active: Bool, changed: Bool, loss: Double = 0) {
         // A decaying envelope avoids chasing every jitter excursion. Bound
         // it tightly at low floors, allowing more variation on long paths.
         // It affects subsequent backoffs, never the reported queue delay.
         noise =
-            previous == rtt.link ? max(noise * 0.995, min(35, max(6, (rtt.minimum - 22) * 0.75), rtt.jitter * 2.25)) : 0
+            !changed ? max(noise * 0.995, min(35, max(6, (rtt.minimum - 22) * 0.75), rtt.jitter * 2.25)) : 0
         let delay = rtt.queueDelay
         gradient = 0.65 * gradient + 0.35 * (delay - lastQueue)
         lastQueue = delay
         guard rtt.link == .wan else { return }
-        update(at: now, active: active, canProbe: true)
+        update(at: now, active: active, canProbe: true, loss: loss)
     }
     /// An ACK is expected after propagation and intentional pacing. Charge
     /// only the excess or an overdue local write to transport backpressure.

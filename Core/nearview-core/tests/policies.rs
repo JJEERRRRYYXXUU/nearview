@@ -1,9 +1,8 @@
 use nearview_core::{
     abr::{Budget, Capture, Feedback, Link, Pacer, PathController, PathEstimator, Reason},
-    ice::{Event, IcePlan, State},
     input::{Action, Control, Cutoff, Ledger, Sender},
     media::{AudioClock, Config, Continuity, Decision, Latest, Picture},
-    wire::{capability as cap, Geometry, Kind, Packet, Revision},
+    wire::{capability as cap, Geometry, Kind, Packet},
     Error,
 };
 
@@ -389,133 +388,51 @@ fn opus_clock_handles_gaps_and_rejects_stale_wan_bursts() {
     assert!(clock.accept(packet(5, 40), 1031, true).is_err());
     assert!(clock.accept(packet(6, 39), 1032, true).is_err());
 }
-#[test]
-fn direct_ice_requires_opt_in_v3_and_an_authenticated_nomination() {
-    let mut plan = IcePlan::default();
-    assert!(plan.start(Revision::V2, u16::MAX, true, 3, 0).is_err());
-    assert!(plan.start(Revision::V3, cap::CURRENT, true, 3, 0).is_err());
-    assert!(plan.start(Revision::V3, u16::MAX, false, 3, 0).is_err());
-    for missing in [cap::SESSION, cap::H264, cap::BT709] {
-        assert!(plan.start(Revision::V3, !missing, true, 3, 0).is_err());
-    }
-    assert_eq!(plan.state(), State::Disabled);
-    plan.start(Revision::V3, u16::MAX, true, 3, 0).unwrap();
-    for (i, (event, state)) in [
-        (
-            Event::Candidates {
-                local: 1,
-                remote: 4,
-            },
-            State::Checking,
-        ),
-        (
-            Event::VerifiedChecks {
-                local: 1,
-                remote: 4,
-            },
-            State::Nominated,
-        ),
-        (Event::PinnedHandshake, State::Connected),
-        (Event::Consent { check: 1 }, State::Connected),
-        (Event::Stop, State::Stopped),
-    ]
-    .into_iter()
-    .enumerate()
-    {
-        assert_eq!(plan.advance(3, event, 1 + i as u64), Ok(state));
-    }
-    assert!(plan.advance(3, Event::Consent { check: 1 }, 10).is_err());
-}
-#[test]
-fn ice_never_falls_through_on_changed_share_route_timeout_or_pair() {
-    for (id, event, at) in [
-        (4, Event::Tick, 2),
-        (3, Event::NetworkChange, 2),
-        (3, Event::PinnedHandshake, 2),
-        (3, Event::Tick, 8_000_000_001),
-        (3, Event::Tick, 0),
-        (
-            3,
-            Event::VerifiedChecks {
-                local: 9,
-                remote: 2,
-            },
-            32,
-        ),
-    ] {
-        let mut p = IcePlan::default();
-        p.start(Revision::V3, u16::MAX, true, 3, 0).unwrap();
-        p.advance(
-            3,
-            Event::Candidates {
-                local: 1,
-                remote: 2,
-            },
-            1,
-        )
-        .unwrap();
-        assert!(p.advance(id, event, at).is_err());
-        assert_eq!(p.state(), State::Failed);
-    }
+
+fn opus_at(clock: &mut AudioClock, id: u64, source_ms: u64, arrive_ns: u64) -> Option<bool> {
+    let stamp = ((source_ms + 1000) * 1_000_000).to_be_bytes();
+    let packet = Packet::new(Kind::Opus, 4, id, [stamp.as_slice(), &[1]].concat()).unwrap();
+    clock
+        .accept(packet, arrive_ns, true)
+        .unwrap()
+        .map(|block| block.reset)
 }
 
 #[test]
-fn direct_consent_requires_fresh_responses_and_an_unexpired_pair() {
-    fn advance(to: State) -> IcePlan {
-        let mut plan = IcePlan::default();
-        plan.start(Revision::V3, u16::MAX, true, 42, 1).unwrap();
-        for (i, event) in [
-            Event::Candidates {
-                local: 5,
-                remote: 8,
-            },
-            Event::VerifiedChecks {
-                local: 5,
-                remote: 8,
-            },
-            Event::PinnedHandshake,
-        ]
-        .into_iter()
-        .enumerate()
-        {
-            if plan.state() == to {
-                break;
-            }
-            plan.advance(42, event, 2 + i as u64).unwrap();
-        }
-        assert_eq!(plan.state(), to);
-        plan
-    }
-    for (state, deadline) in [
-        (State::Gathering, 5_000_000_001),
-        (State::Checking, 8_000_000_002),
-        (State::Nominated, 6_000_000_003),
-        (State::Connected, 15_000_000_004),
-    ] {
-        let mut p = advance(state);
-        assert_eq!(p.advance(42, Event::Tick, deadline - 1), Ok(state));
+fn opus_clock_recovers_a_paced_slower_path_without_replaying_old_bursts() {
+    let mut clock = AudioClock::default();
+    assert_eq!(opus_at(&mut clock, 1, 10, 10_000_000), Some(false));
+    // The first six are late. Six regular intervals establish the new path.
+    for id in 2..8 {
         assert_eq!(
-            p.advance(42, Event::Tick, deadline),
-            Err(nearview_core::Error::Timeout)
+            opus_at(&mut clock, id, id * 10, (id * 10 + 95) * 1_000_000),
+            None
         );
-        assert_eq!(p.state(), State::Failed);
-        assert!(p
-            .advance(42, Event::Consent { check: 1 }, deadline + 1)
-            .is_err());
     }
-    for duplicate in [0, 1, 2] {
-        let mut p = advance(State::Connected);
+    assert_eq!(opus_at(&mut clock, 8, 80, 175_000_000), Some(true));
+    assert_eq!(opus_at(&mut clock, 9, 90, 185_000_000), Some(false));
+    // A reliable backlog arriving in a burst must never move the floor up.
+    for id in 10..23 {
         assert_eq!(
-            p.advance(42, Event::Consent { check: 2 }, 14_000_000_004),
-            Ok(State::Connected)
+            opus_at(&mut clock, id, id * 10, 400_000_000 + id * 10_000),
+            None
         );
-        assert_eq!(
-            p.advance(42, Event::Tick, 15_000_000_004),
-            Ok(State::Connected)
-        );
-        assert!(p
-            .advance(42, Event::Consent { check: duplicate }, 16_000_000_000)
-            .is_err());
-        assert_eq!(p.state(), State::Failed);
     }
+    assert_eq!(opus_at(&mut clock, 23, 320, 415_000_000), Some(true));
+    assert_eq!(opus_at(&mut clock, 24, 330, 425_000_000), Some(false));
+}
+
+#[test]
+fn opus_clock_tolerates_clock_skew_and_resets_after_silence() {
+    let mut clock = AudioClock::default();
+    for id in 1..=5000 {
+        assert_eq!(
+            opus_at(&mut clock, id, id * 10, id * 10_010_000),
+            Some(false)
+        );
+    }
+    assert_eq!(
+        opus_at(&mut clock, 5001, 50_250, 50_300_000_000),
+        Some(true)
+    );
 }

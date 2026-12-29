@@ -75,13 +75,14 @@ deps = dict(
     ClientCore=modules[:4],
     Verification=modules[:6],
     NearviewLab=modules,
-    NearviewHost=modules[:6],
+    NearviewHost=modules[:6] + ["NativePeer"],
+    NativePeer=["SharedProtocol", "TransportCore"],
     NearviewMac=modules[:4] + ["ClientCore"],
 )
 apps = dict(NearviewLab="Sources/NearviewLab", NearviewHost="Apps/Host", NearviewMac="Apps/MacViewer")
 if phone:
     apps["NearviewPhone"] = "Apps/PhoneViewer"
-    deps["NearviewPhone"] = modules[:4] + ["ClientCore"]
+    deps["NearviewPhone"] = modules[:4] + ["ClientCore", "NativePeer"]
 if fixtures and not phone:
     deps["NearviewMac"] = modules[:6]
 # Only the pipe-driven interoperability fixture may import test-only hooks.
@@ -92,6 +93,16 @@ if requested == ["CorePeer"] and not fixtures:
     flags.append("-enable-testing")
     apps["CorePeer"] = "Tests/Fixtures/CorePeer"
     deps["CorePeer"] = modules
+apple = P(".build/apple")
+native = apple / "NearviewCoreFFI.xcframework/macos-arm64"
+library = native / "libNearviewCoreFFI.a"
+if not phone and "NearviewHost" in (requested or apps) and library.is_file():
+    if platform.machine() != "arm64":
+        raise ValueError("The native peer framework requires an Apple Silicon host")
+    deps["NearviewCore"] = []
+    deps["NativePeer"].append("NearviewCore")
+    deps["NearviewHost"].append("NearviewCore")
+    flags += ["-Xcc", "-fmodule-map-file=" + str(native / "Headers/module.modulemap")]
 built = {}
 
 
@@ -101,6 +112,8 @@ def build(name):
     for dep in deps[name]:
         build(dep)
     files = sorted(P(apps.get(name, "Sources/" + name)).glob("*.swift"))
+    if name == "NearviewCore":
+        files = [apple / "Swift/NearviewCore.swift"]
     if fixtures and name in apps:
         folder = P(apps[name]).name
         fixture = P("Tests/Fixtures")
@@ -118,11 +131,16 @@ def build(name):
     if not files:
         raise ValueError("missing sources for " + name)
     args = flags + ["-module-name", name, *map(str, files)]
+    if "NearviewCore" in deps[name]:
+        args += ["-D", "NEARVIEW_NATIVE_PEER"]
     if name in apps:
         product = out / ("nearview-lab" if name == "NearviewLab" else name)
         if name != "NearviewLab":
-            args += ["-Xlinker", "-dead_strip"]
+            args += ["-Xlinker", "-dead_strip", "-Xlinker", "-S"]
         args += [str(out / (dep + ".o")) for dep in deps[name] if dep in built]
+        if "NearviewCore" in deps[name]:
+            args += [str(library), "-framework", "Network", "-framework", "Security",
+                     "-framework", "SystemConfiguration", "-lresolv"]
     else:
         product = out / (name + ".o")
         args += ["-emit-object", "-emit-module", "-emit-module-path", str(out / (name + ".swiftmodule"))]
@@ -130,6 +148,9 @@ def build(name):
     h = hashlib.sha256((version + str(args) + str([built.get(d) for d in deps[name]])).encode())
     for f in files:
         h.update(f.read_bytes())
+    if name == "NearviewCore":
+        h.update(library.read_bytes())
+        h.update((native / "Headers/NearviewCoreFFI.h").read_bytes())
     key = h.hexdigest()
     stamp = out / (name + ".hash")
     if not (

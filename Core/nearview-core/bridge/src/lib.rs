@@ -1,5 +1,7 @@
-//! Generated clients see typed actions and session events. No peer pin, network
-//! byte or input transition bypasses nearview-core. No Apple app links this crate.
+//! Generated clients see typed actions and session events. Apple packet I/O
+//! uses the same pinned endpoint and bounded stream framing as the native viewer.
+mod direct;
+pub use direct::*;
 use nearview_core::{
     input::{Action, Control, Cutoff},
     pairing::{canonical, Pin},
@@ -200,6 +202,7 @@ pub enum SessionEvent {
     Path {
         wan: bool,
         rtt_ms: u32,
+        active: Option<PeerPath>,
     },
     Ended {
         retryable: bool,
@@ -258,7 +261,15 @@ impl From<Event> for SessionEvent {
                 opus: p.opus,
             },
             Event::AudioOff => Self::AudioOff,
-            Event::Path { wan, rtt_ms } => Self::Path { wan, rtt_ms },
+            Event::Path {
+                wan,
+                rtt_ms,
+                active,
+            } => Self::Path {
+                wan,
+                rtt_ms,
+                active: active.map(Into::into),
+            },
             Event::Ended(error) => Self::Ended {
                 retryable: matches!(error, Error::Timeout | Error::Transport),
                 message: error.to_string(),

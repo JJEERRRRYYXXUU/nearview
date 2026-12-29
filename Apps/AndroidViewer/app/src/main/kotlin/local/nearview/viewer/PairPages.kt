@@ -9,6 +9,7 @@ import android.widget.RadioButton
 import android.widget.RadioGroup
 import local.nearview.core.InvitationPreview
 import local.nearview.core.Peer
+import local.nearview.core.validPeerPolicy
 
 internal class PairPages(private val ui: Ui) {
     private val c = ui.colors
@@ -26,21 +27,22 @@ internal class PairPages(private val ui: Ui) {
     fun welcome(
         viewer: String, message: String?, scan: () -> Unit, paste: () -> Unit, manual: () -> Unit,
     ): View = ui.page(heading("Pair a Mac",
-        "Open Nearview Host on your Mac. Choose Pair, then scan its QR code on this phone.").apply {
+        "On your Mac, choose Direct P2P (No VPN) and create a pairing code. Scan it here, or use a LAN pairing.").apply {
         message?.let { add(notice(it), top = 16) }
         add(ui.button("Scan QR code", Style.PRIMARY, action = scan), top = 26)
         add(ui.button("Enter pairing code", action = paste), top = 10)
         add(ui.button("Enter host details", Style.PLAIN, action = manual), top = 4)
         add(ui.separator(), height = ui.dp(1), top = 24)
         add(ui.fingerprint("This viewer", viewer), top = 24)
-        add(ui.label("Compare this fingerprint on the Mac before approving the pairing.", 15, color = c.quiet), top = 10)
+        add(ui.label("Use this fingerprint for manual LAN pairing. A P2P code shows its own fingerprint during review.", 15, color = c.quiet), top = 10)
     })
 
     fun entry(manual: Boolean, back: () -> Unit, submit: (String, String, String) -> Boolean): View {
         val address = ui.field("Mac address", "Private IP or hostname", 253)
-        val port = ui.field("Port", "49514", 5).apply {
+        val defaultPort = "49514"
+        val port = ui.field("Port", defaultPort, 5).apply {
             inputType = InputType.TYPE_CLASS_NUMBER
-            setText("49514")
+            setText(defaultPort)
             setSelectAllOnFocus(true)
         }
         val code = if (manual) ui.field("Mac fingerprint", "Eight groups of four characters", 96)
@@ -112,16 +114,99 @@ internal class PairPages(private val ui: Ui) {
         })
     }
 
+    private fun relayName(value: String) = when (value) {
+        "auto" -> "Auto"
+        "direct_only" -> "Direct only"
+        else -> "Custom relay"
+    }
+
+    private fun relayForm(
+        body: android.widget.LinearLayout, current: String, button: String, action: (String) -> Unit,
+    ): View {
+        val choices = listOf("Auto", "Direct only", "Custom relay")
+        val input = ui.field("HTTPS relay origin", "https://…", 240)
+        val description = ui.label("", 15, color = c.quiet)
+        val error = notice("Enter an HTTPS origin with no credentials, path or query.").apply { visibility = View.GONE }
+        val group = RadioGroup(context).apply {
+            id = View.generateViewId()
+            orientation = RadioGroup.VERTICAL
+            isSaveEnabled = false
+        }
+        var selected = 0
+        choices.forEachIndexed { index, name ->
+            group.addView(RadioButton(context).apply {
+                id = View.generateViewId()
+                isSaveEnabled = false
+                text = name
+                textSize = 17f
+                setTextColor(c.ink)
+                buttonTintList = ColorStateList.valueOf(c.action)
+                setPadding(ui.dp(8), ui.dp(6), ui.dp(6), ui.dp(6))
+                minimumHeight = ui.dp(48)
+            }, RadioGroup.LayoutParams(MATCH, WRAP))
+        }
+        group.setOnCheckedChangeListener { _, id ->
+            selected = group.indexOfChild(group.findViewById(id))
+            input.visibility = if (selected == 2) View.VISIBLE else View.GONE
+            error.visibility = View.GONE
+            description.text = when (selected) {
+                0 -> "Try a direct connection first. n0 publishes the endpoint ID and relay. Traffic stays encrypted."
+                1 -> "Use the private address in the code. No public lookup or relay. Both devices need a reachable direct route."
+                else -> "Use the same trusted HTTPS relay as the Mac."
+            }
+        }
+        if (current.startsWith("https://")) input.setText(current)
+        group.check(group.getChildAt(choices.indexOf(relayName(current))).id)
+        ui.labeled(body, "Relay policy", group)
+        body.add(input, top = 6)
+        body.add(description, top = 8)
+        body.add(error, top = 8)
+        body.add(ui.button(button, Style.PRIMARY) {
+            val value = when (selected) {
+                0 -> "auto"
+                1 -> "direct_only"
+                else -> input.text.toString().trim()
+            }
+            if ((selected != 2 || value.startsWith("https://")) && validPeerPolicy(value)) action(value)
+            else {
+                error.visibility = View.VISIBLE
+                input.requestFocus()
+            }
+        }, top = 18)
+        return ui.page(body)
+    }
+
+    fun reviewDirect(
+        mac: String, viewer: String, cancel: () -> Unit, request: (String) -> Unit,
+    ): View {
+        val page = heading("Compare fingerprints",
+            "Check the Mac fingerprint first. After you send the request, compare the viewer fingerprint on your Mac.", cancel)
+        page.add(ui.fingerprint("Mac", mac), top = 18)
+        page.add(ui.fingerprint("This viewer", viewer), top = 12)
+        return relayForm(page, "auto", "Mac matches · Request pairing", request)
+    }
+
+    fun relay(current: String, cancel: () -> Unit, save: (String) -> Unit): View {
+        val page = heading("Connection", "Choose how to reach your paired Mac.", cancel)
+        return relayForm(page, current, "Save relay policy", save)
+    }
+
     fun paired(
         peer: Peer, message: String?, sound: Boolean, allowHevc: Boolean,
         connect: (Boolean, Boolean) -> Unit, forget: () -> Unit,
+        policy: String = "auto", options: (() -> Unit)? = null,
     ): View {
         val soundCheck = ui.check("Play Mac audio", sound)
         val hevcCheck = ui.check("Allow HEVC when available", allowHevc)
         return ui.page(heading("Paired Mac", "Choose Start Sharing on the Mac. You’ll connect in View Only.").apply {
             message?.let { add(notice(it), top = 12) }
-            add(ui.label(peer.address, 21, true), top = 20)
-            add(ui.label("Private connection · Port " + peer.port, 15, color = c.quiet), top = 2)
+            if (peer.direct) {
+                add(ui.label("Direct P2P (No VPN)", 21, true), top = 20)
+                if (options != null) add(ui.button("Relay policy · " + relayName(policy), action = options), top = 12)
+            } else {
+                add(ui.label(peer.address, 21, true), top = 20)
+                add(ui.label("Private connection · Port " + peer.port, 15, color = c.quiet), top = 2)
+            }
             add(ui.fingerprint("Mac fingerprint", peer.fingerprint), top = 16)
             add(soundCheck, top = 14)
             add(hevcCheck, top = 2)

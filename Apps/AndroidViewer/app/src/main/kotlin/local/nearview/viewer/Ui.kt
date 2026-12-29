@@ -6,7 +6,7 @@ import android.content.res.Configuration
 import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.Paint
-import android.graphics.RectF
+import android.graphics.Rect
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
 import android.graphics.drawable.RippleDrawable
@@ -166,13 +166,15 @@ internal class Ui(val context: Context) {
             addView(content, FrameLayout.LayoutParams(MATCH, WRAP, Gravity.TOP or Gravity.CENTER_HORIZONTAL))
         }
         return object : ScrollView(context) {
+            private val focusBounds = Rect()
             override fun onLayout(changed: Boolean, left: Int, top: Int, right: Int, bottom: Int) {
                 super.onLayout(changed, left, top, right, bottom)
                 // The keyboard can resize a landscape editor without moving
                 // focus. Keep the whole field below the fixed panel header.
                 val field = findFocus() as? EditText ?: return
                 if (changed && field.height > 0) {
-                    field.requestRectangleOnScreen(android.graphics.Rect(0, 0, field.width, field.height), true)
+                    focusBounds.set(0, 0, field.width, field.height)
+                    field.requestRectangleOnScreen(focusBounds, true)
                 }
             }
         }.apply {
@@ -228,20 +230,20 @@ internal class Emblem(context: Context) : View(context) {
         canvas.scale(width / 48f, height / 48f)
         pen.style = Paint.Style.FILL
         pen.color = Color.rgb(18, 90, 218)
-        canvas.drawRoundRect(RectF(0f, 0f, 48f, 48f), 12f, 12f, pen)
+        canvas.drawRoundRect(0f, 0f, 48f, 48f, 12f, 12f, pen)
         pen.style = Paint.Style.STROKE
         pen.color = Color.WHITE
         pen.strokeWidth = 2.6f
         pen.strokeCap = Paint.Cap.ROUND
-        canvas.drawRoundRect(RectF(7f, 10f, 35f, 30f), 3f, 3f, pen)
+        canvas.drawRoundRect(7f, 10f, 35f, 30f, 3f, 3f, pen)
         canvas.drawLine(20f, 30f, 20f, 35f, pen)
         canvas.drawLine(14f, 35f, 24f, 35f, pen)
         pen.style = Paint.Style.FILL
         pen.color = Color.rgb(18, 90, 218)
-        canvas.drawRoundRect(RectF(25f, 17f, 44f, 43f), 7f, 7f, pen)
+        canvas.drawRoundRect(25f, 17f, 44f, 43f, 7f, 7f, pen)
         pen.style = Paint.Style.STROKE
         pen.color = Color.WHITE
-        canvas.drawRoundRect(RectF(29f, 21f, 40f, 39f), 2f, 2f, pen)
+        canvas.drawRoundRect(29f, 21f, 40f, 39f, 2f, 2f, pen)
         canvas.drawLine(34f, 35f, 35f, 35f, pen)
         canvas.restore()
     }

@@ -1,5 +1,17 @@
 # Nearview owner checks
 
+## v0.3 cellular with VPN off
+
+Use development builds on both devices. Leave the Mac awake, online and attended. Use a disposable test display without private content. Turn off Tailscale and other VPNs on both sides for this test. A v0.2 build has no v3 option. Review the [network boundary](SECURITY.md#network-boundary) before using Auto.
+
+1. On the Mac choose **Listen on → Direct P2P (No VPN)**, **Auto** and **Create pairing code**. On iPhone choose **Direct P2P (No VPN)** and scan or paste the code. On Android choose **Scan QR code** or **Enter pairing code**. Choose Auto. Compare every group of the Mac fingerprint before requesting pairing. Compare the viewer’s fingerprint at the Mac before **Approve viewer**. Check rejection, a two-minute expiry and single use with separate codes. Do not record or share a real code.
+2. Choose a display and **Start sharing** on the Mac. Confirm the floating **Stop** panel stays visible. Tap **Connect to Mac** on iPhone or **Connect in View Only** on Android. Check the initial state is View Only, clipboard off and no held input. A paired viewer alone cannot start capture.
+3. On Wi-Fi, record the observed route and RTT. Turn off Wi-Fi on the phone and confirm it has carrier data. Test a fresh connection with Wi-Fi still off, then switch Wi-Fi on and off during playback. **LAN**, **Direct P2P** and **Encrypted Relay** are observed routes. A relay may appear before a direct path. A migration may keep the same session. A new connection must start View Only. Record time to picture and sound, minimum RTT, queue delay and any interruption. Do not infer a relay from latency.
+4. Repeat [five returns and audio](#return-and-audio-check) and [held-input cutoffs](#interactive-safety) on cellular. Verify a shield in the app switcher, no background playback, no stale frame and no resumed control. Try Stop while the phone is offline, start a different share and verify automatic return cannot join it. A deliberate Disconnect must stay disconnected.
+5. On a suitable restricted network, check Auto with a relay path. Separately try **Direct only** on the same LAN, then away from it. Without a reachable private hint expect failure and no fallback. For **Custom relay**, use the same trusted HTTPS origin on both devices. Check an invalid origin, an unreachable relay without a direct path and a return to Auto. Do not publish server names or any network addresses.
+6. On physical iPhone verify hardware VideoToolbox decode, stereo speaker and Bluetooth recovery, the Dev bar and clipboard with consent on both ends. On physical Android check hardware MediaCodec to SurfaceView, stereo AudioTrack, TalkBack, rotation, screen lock, manual input release and default-network changes. Test the standard and [callback variants](Apps/AndroidViewer/README.md#build-a-debug-apk) separately. Android does not request clipboard consent.
+7. Export a local [Session Report](TESTING.md#mac-session-diagnostics). Check it contains route labels and measurements only. Share no raw logs, captures, keys, device labels, addresses or relay URLs.
+
 ## v0.2 device pass
 
 Use two devices you control and disposable, non-sensitive content. Keep someone at the host with Stop visible. End the session before changing the source or permission settings. These physical checks remain open.
@@ -35,6 +47,7 @@ Only if testing control, select a display cleared of sensitive material and conn
 ## Owner Test Feedback Template
 
 ```text
+Build, policy, route before and after Wi-Fi changes, time to recovery ___
 Live ScreenCaptureKit and permissions [Pass / Fail] ___
 Five returns, shield, Stop and manual Disconnect ___
 Audio counters, route class, Silent Mode and audible stereo ___

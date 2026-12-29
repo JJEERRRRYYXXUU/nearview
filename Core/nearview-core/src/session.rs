@@ -4,6 +4,7 @@ use crate::{
     input::{Action, Control, Cutoff, Sender},
     media::{AudioBlock, AudioClock, Config, Continuity, Decision, Picture},
     nonce,
+    p2p::{Destination, Node, PathSample},
     pairing::{canonical, Pin},
     stats::Stats,
     transport::{Identity, Route},
@@ -74,6 +75,7 @@ pub enum Event {
     Path {
         wan: bool,
         rtt_ms: u32,
+        active: Option<PathSample>,
     },
     Ended(Error),
 }
@@ -110,6 +112,18 @@ pub struct Viewer {
     inbox: Mutex<sync::Receiver<Event>>,
     admission: Arc<Admission>,
 }
+enum Plan {
+    Private(Arc<Identity>, Option<Route>),
+    Direct(Arc<Node>, Destination),
+}
+impl Plan {
+    async fn open(self, options: &Options) -> Result<Joined> {
+        match self {
+            Self::Private(key, route) => links::connect(key, options, route).await,
+            Self::Direct(node, target) => links::direct(node, target, options).await,
+        }
+    }
+}
 struct Driver {
     commands: mpsc::Receiver<Command>,
     stop: watch::Receiver<Option<Cutoff>>,
@@ -125,6 +139,19 @@ impl Viewer {
         Self::launch(identity, options, None)
     }
     fn launch(identity: Arc<Identity>, options: Options, route: Option<Route>) -> Result<Self> {
+        Self::start(Plan::Private(identity, route), options)
+    }
+    pub fn connect_direct(node: Arc<Node>, options: Options) -> Result<Self> {
+        let target = Destination::restore(&options.address)?;
+        if target.fingerprint() != options.peer
+            || target.id() == node.id()
+            || options.returning == Some(0)
+        {
+            return Err(Error::Trust);
+        }
+        Self::start(Plan::Direct(node, target), options)
+    }
+    fn start(plan: Plan, options: Options) -> Result<Self> {
         let (send, commands) = mpsc::channel(64);
         let (stop, signal) = watch::channel(None);
         let (events, inbox) = sync::sync_channel(24);
@@ -143,7 +170,7 @@ impl Viewer {
                     .build();
                 let ended = match runtime {
                     Ok(rt) => rt
-                        .block_on(driver.run(identity, options, route))
+                        .block_on(driver.run(plan, options))
                         .err()
                         .unwrap_or(Error::Stopped),
                     Err(_) => Error::Transport,
@@ -243,14 +270,9 @@ struct Running {
 }
 
 impl Driver {
-    async fn run(
-        &mut self,
-        identity: Arc<Identity>,
-        options: Options,
-        route: Option<Route>,
-    ) -> Result<()> {
+    async fn run(&mut self, plan: Plan, options: Options) -> Result<()> {
         let Joined {
-            route,
+            overlay,
             id,
             view,
             sharing,
@@ -259,7 +281,7 @@ impl Driver {
         } = tokio::select! {
             biased;
             _=self.stop.changed()=>return Err(Error::Stopped),
-            opened=timeout(Duration::from_secs(16),links::connect(identity,&options,route))=>{
+            opened=timeout(Duration::from_secs(16),plan.open(&options))=>{
                 opened.map_err(|_|Error::Timeout)??
             }
         };
@@ -270,7 +292,7 @@ impl Driver {
             sharing,
             input: Sender::new(id, view.generation)?,
             epoch: 0,
-            stats: Stats::new(id, flags, route.overlay),
+            stats: Stats::new(id, flags, overlay),
             codec: None,
             continuity: Continuity::default(),
             last_frame: 0,
@@ -288,7 +310,7 @@ impl Driver {
             view,
             sharing,
             flags,
-            wan: route.overlay,
+            wan: overlay,
         })?;
         let result = state.serve(self).await;
         self.admission.closed.store(true, SeqCst);
@@ -337,6 +359,7 @@ impl Running {
                     }
                     if last_probe==0 || self.stats.wan() || now-last_probe>=475_000_000{
                         self.links.check()?;
+                        if let Some(path)=self.links.sample(){self.stats.observe_active(path,now);}
                         for packet in self.stats.probe(now)?{self.links.send(&packet).await?;}
                         last_probe=now;
                     }
@@ -527,6 +550,7 @@ impl Running {
                     self.emit(Event::Path {
                         wan: self.stats.wan(),
                         rtt_ms: self.stats.path.smoothed.round() as u32,
+                        active: self.stats.active,
                     })?;
                 }
             }

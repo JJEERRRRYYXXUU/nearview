@@ -29,11 +29,11 @@ for target in aarch64-linux-android x86_64-linux-android; do
     lower="${target//-/_}"
     upper="$(printf '%s' "$lower" | tr '[:lower:]' '[:upper:]')"
     linker="$bin/${target}28-clang"
-    # Encoded flags keep a checkout path containing spaces intact.
+    # Encoded flags preserve spaces. The last matching remap wins.
     separator=$'\x1f'
     env "CC_$lower=$linker" "AR_$lower=$bin/llvm-ar" \
         "CARGO_TARGET_${upper}_LINKER=$linker" \
-        "CARGO_ENCODED_RUSTFLAGS=--remap-path-prefix=$root=nearview${separator}--remap-path-prefix=$HOME=~${separator}-Clink-arg=-Wl,-z,max-page-size=16384" \
+        "CARGO_ENCODED_RUSTFLAGS=--remap-path-prefix=$HOME=~${separator}--remap-path-prefix=$root=nearview${separator}--remap-path-prefix=${CARGO_HOME:-$HOME/.cargo}=cargo${separator}-Clink-arg=-Wl,-z,max-page-size=16384" \
         cargo build --release --locked --target "$target" -p nearview-bridge
     lib="libnearview_bridge.so"
     mkdir -p "$out/$abi"

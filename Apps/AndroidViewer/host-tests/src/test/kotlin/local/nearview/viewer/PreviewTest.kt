@@ -10,6 +10,8 @@ import android.widget.EditText
 import android.widget.TextView
 import java.io.File
 import local.nearview.core.Peer
+import local.nearview.core.PeerPath
+import local.nearview.core.PeerRoute
 import local.nearview.core.SessionEvent
 import local.nearview.core.SessionInterface
 import java.lang.reflect.Proxy
@@ -121,6 +123,15 @@ class PreviewTest {
             page.expand(true)
             page.path(true, 103u)
             capture(page.root, 390, 820, "controls")
+            for ((route, label) in listOf(PeerRoute.LAN to "LAN", PeerRoute.DIRECT to "Direct P2P",
+                PeerRoute.RELAY to "Encrypted Relay")) {
+                page.path(false, 0u, PeerPath(route, 107.0, 77.0, 30.0, 0.0))
+                val line = page.root.nodes().filterIsInstance<TextView>().single { it.text.contains(label) }
+                assertEquals("⚠ $label · 107 ms", line.text.toString())
+                assertEquals("$label, round trip 107 milliseconds, minimum 77, queue delay 30 milliseconds",
+                    line.contentDescription.toString())
+                if (route == PeerRoute.RELAY) capture(page.root, 390, 820, "peer-session")
+            }
             assertTrue(page.root.button("Ctrl").isSelected)
             assertTrue(page.root.button("Ctrl").contentDescription.contains("release"))
             assertTrue(page.root.button("Clear").contentDescription.contains("Ctrl, Shift"))
@@ -233,6 +244,36 @@ class PreviewTest {
             assertEquals(3, values.size)
             assertEquals(encodeMacros(Macro.defaults()), encodeMacros(values))
             assertTrue(runCatching { decodeMacros("[{}]") }.isFailure)
+        }
+    }
+
+    @Test fun directReviewDoesNotAutoJoinAndRequiresAValidOrigin() {
+        Robolectric.buildActivity(Activity::class.java).setup().use { controller ->
+            val pages = PairPages(Ui(controller.get()))
+            var selected = ""
+            val review = pages.reviewDirect(code, code.reversed(), {}) { selected = it }
+            capture(review, 390, 910, "peer-review")
+            assertTrue(selected.isEmpty())
+            review.button("Direct only").performClick()
+            review.button("Mac matches · Request pairing").performClick()
+            assertEquals("direct_only", selected)
+            val relay = pages.relay("auto", {}) { selected = it }
+            relay.button("Custom relay").performClick()
+            val input = relay.nodes().filterIsInstance<EditText>().single()
+            assertFalse(input.isSaveEnabled)
+            input.setText("http://relay.invalid/path")
+            relay.button("Save relay policy").performClick()
+            assertEquals("direct_only", selected)
+            capture(relay, 320, 720, "peer-relay")
+            input.setText("https://relay.invalid")
+            relay.button("Save relay policy").performClick()
+            assertEquals("https://relay.invalid", selected)
+            val paired = pages.paired(Peer("nv3.fixture", 49515u, code), null, true, true,
+                { _, _ -> }, {}, selected) { selected = "" }
+            capture(paired, 390, 820, "peer-paired")
+            assertFalse(paired.nodes().filterIsInstance<TextView>().any { it.text.contains("nv3.") })
+            paired.button("Relay policy · Custom relay").performClick()
+            assertTrue(selected.isEmpty())
         }
     }
 }

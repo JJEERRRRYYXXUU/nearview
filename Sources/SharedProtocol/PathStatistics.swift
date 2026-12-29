@@ -64,17 +64,27 @@ public struct PathStatistics: Equatable, Sendable {
 public final class PathMeter: @unchecked Sendable {
     private struct State {
         var local: PathStatistics?, peer: PathStatistics?
+        var transport: TransportSample?
         var dropped: UInt32 = 0
     }
     private let state = Locked(State())
     public init() {}
     public func drop() { state.withLock { if $0.dropped < .max { $0.dropped += 1 } } }
+    public var transport: TransportSample? { state.withLock { $0.transport } }
+    public func observe(_ value: TransportSample) { state.withLock { $0.transport = value } }
     public func update(_ value: PathStatistics) { state.withLock { $0.local = value } }
     public func receive(_ peer: PathStatistics) { state.withLock { $0.peer = peer } }
     public var local: PathStatistics? { state.withLock { $0.local?.withDrops($0.dropped) } }
     public var snapshot: PathStatistics? {
         let s = state.snapshot
-        let report = s.peer?.targetKbps ?? 0 > 0 ? s.peer : s.local
+        var report = s.peer?.targetKbps ?? 0 > 0 ? s.peer : s.local
+        // A peer report may be from before migration. Use only its rate
+        // and drop count when the local iroh endpoint has a measured path.
+        if s.transport != nil, let local = s.local, local.measured, let rate = report?.targetKbps {
+            report = try? PathStatistics(
+                link: local.link, targetKbps: rate, latestUS: local.latestUS,
+                minimumUS: local.minimumUS, smoothedUS: local.smoothedUS, jitterUS: local.jitterUS)
+        }
         return report?.withDrops(UInt32(clamping: UInt64(s.dropped) + UInt64(s.peer?.freshnessDrops ?? 0)))
     }
 }

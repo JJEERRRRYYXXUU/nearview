@@ -26,6 +26,10 @@ android {
         java.srcDirs("src/main/kotlin", "build/generated/nearview/kotlin")
         jniLibs.srcDir("build/generated/nearview/jniLibs")
     }
+    // Opt in only for builds that need ConnectivityManager's default-network callback.
+    if (providers.gradleProperty("networkCallback").orNull == "true") {
+        sourceSets["debug"].manifest.srcFile("src/callback/AndroidManifest.xml")
+    }
     buildTypes {
         release { isMinifyEnabled = false }
     }

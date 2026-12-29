@@ -7,6 +7,11 @@ import android.view.WindowManager
 import android.widget.TextView
 import android.view.View
 import android.view.ViewGroup
+import java.io.File
+import local.nearview.core.ViewerException
+import local.nearview.core.peerPreviewAt
+import local.nearview.core.peerTarget
+import org.json.JSONObject
 import org.junit.Assert.*
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -16,8 +21,32 @@ import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
 
 @RunWith(RobolectricTestRunner::class)
-@Config(sdk = [28, 35], manifest = Config.NONE)
+@Config(sdk = [28, 29, 35], manifest = Config.NONE)
 class ActivityTest {
+    @Test fun nativeInvitationAndSavedTargetsAgreeWithSwiftAndRust() {
+        val corpus = JSONObject(File(checkNotNull(System.getProperty("nearview.vectors"))).readText())
+            .getJSONObject("peerV3")
+        val now = corpus.getLong("now").toULong()
+        val expires = corpus.getLong("expires").toULong()
+        val cases = corpus.getJSONArray("valid")
+        for (i in 0 until cases.length()) {
+            val item = cases.getJSONObject(i)
+            val uri = item.getString("valid")
+            val preview = peerPreviewAt(uri, now)
+            assertEquals(corpus.getString("fingerprint"), preview.fingerprint)
+            assertEquals(expires, preview.expires)
+            assertEquals(item.getString("lan").isNotEmpty(), preview.lan)
+            assertEquals(item.getString("relay").isNotEmpty(), preview.relay)
+            assertEquals(preview.fingerprint, peerTarget(item.getString("saved")).fingerprint)
+            assertThrows(ViewerException::class.java) { peerPreviewAt(uri, expires) }
+            assertThrows(ViewerException::class.java) { peerTarget(uri) }
+        }
+        val invalid = corpus.getJSONArray("invalid")
+        for (i in 0 until invalid.length()) {
+            assertThrows(ViewerException::class.java) { peerPreviewAt(invalid.getString(i), now) }
+        }
+    }
+
     private fun Activity.text(): List<TextView> {
         fun visit(view: View): List<TextView> = when (view) {
             is TextView -> listOf(view)
@@ -64,7 +93,9 @@ class ActivityTest {
     }
 
     private fun Activity.tap(label: String) {
-        assertTrue(text().filterIsInstance<android.widget.Button>().single { it.text.toString() == label }.performClick())
+        val button = text().filterIsInstance<android.widget.Button>().single { it.text.toString() == label }
+        val clicked = button.performClick()
+        if (button is android.widget.RadioButton) assertTrue(button.isChecked) else assertTrue(clicked)
     }
 
     @Test
@@ -145,6 +176,112 @@ class ActivityTest {
             app.awaitPage("Pair a Mac")
             val replacement = app.text().single { it.contentDescription?.startsWith("This viewer,") == true }.text
             assertNotEquals(viewer.toString(), replacement.toString())
+        }
+    }
+
+    private fun Activity.reviewDirect(code: String) {
+        tap("Enter pairing code")
+        text().filterIsInstance<android.widget.EditText>().single().setText(code)
+        tap("Review pairing")
+        awaitPage("Compare fingerprints")
+        tap("Direct only")
+        tap("Mac matches · Request pairing")
+        awaitPage("Approve on your Mac")
+    }
+
+    @Test fun nativeEnrollmentRequiresApprovalAndRestoresOnlyTheSealedDestination() = TestKeyStore.duringTest {
+        val host = local.nearview.core.PeerKey.generate()
+        host.use {
+            Robolectric.buildActivity(MainActivity::class.java).setup().use { controller ->
+                val app = controller.get()
+                app.awaitPage("Pair a Mac")
+                val vault = Vault(app)
+                val viewer = vault.endpointKey().use { key -> key.fingerprint() }
+                val peerFile = java.io.File(app.noBackupFilesDir, "peer.v1")
+                app.tap("Enter pairing code")
+                app.text().filterIsInstance<android.widget.EditText>().single().setText("nearview://pair/3/broken")
+                app.tap("Review pairing")
+                assertTrue(app.text().any { it.text.startsWith("This code is invalid") })
+                app.text().filterIsInstance<android.widget.Button>().first { it.contentDescription == "Back" }.performClick()
+                app.awaitPage("Pair a Mac")
+                repeat(2) { attempt ->
+                    host.enrollment("direct_only").use { server ->
+                        try {
+                            val code = server.issue()
+                            val request = java.util.concurrent.CompletableFuture.supplyAsync { server.request() }
+                            app.reviewDirect(code)
+                            request.get(8, java.util.concurrent.TimeUnit.SECONDS).use { pending ->
+                                assertTrue(pending.current())
+                                assertTrue(viewer == pending.peer().fingerprint)
+                                assertFalse(peerFile.exists())
+                                if (attempt == 0) {
+                                    app.tap("Cancel")
+                                    pending.deny()
+                                    app.awaitPage("Pair a Mac")
+                                    assertFalse(peerFile.exists())
+                                } else {
+                                    pending.approve()
+                                    app.awaitPage("Paired Mac")
+                                    val peer = checkNotNull(vault.peer())
+                                    assertTrue(peer.direct && peer.fingerprint == host.fingerprint())
+                                    val raw = peerFile.readBytes().decodeToString()
+                                    assertFalse(raw.contains(peer.address) || raw.contains(peer.fingerprint))
+                                    assertFalse(raw.contains(code) || raw.contains("direct_only"))
+                                    assertFalse(app.text().any { it.text.contains(peer.address) })
+                                }
+                            }
+                        } finally {
+                            server.shutdown()
+                        }
+                    }
+                }
+                app.tap("Relay policy · Direct only")
+                app.tap("Custom relay")
+                val input = app.text().filterIsInstance<android.widget.EditText>().single()
+                input.setText("https://relay.invalid/path?secret")
+                app.tap("Save relay policy")
+                assertEquals("direct_only", vault.policy())
+                input.setText("https://relay.invalid")
+                app.tap("Save relay policy")
+                app.awaitPage("Paired Mac")
+                assertEquals("https://relay.invalid", vault.policy())
+                controller.pause().stop().restart().start().resume().visible()
+                app.awaitPage("Relay policy · Custom relay")
+                assertTrue(viewer == vault.endpointKey().use { key -> key.fingerprint() })
+                assertFalse(app.text().any { it.text.contains("relay.invalid") })
+                app.tap("Forget Mac")
+                app.tap("Forget Mac")
+                app.awaitPage("Pair a Mac")
+                assertFalse(peerFile.exists())
+                assertEquals("auto", vault.policy())
+                assertTrue(viewer == vault.endpointKey().use { key -> key.fingerprint() })
+            }
+        }
+    }
+
+    @Test fun defaultNetworkChangesTriggerReprobeOnlyWhileWatching() {
+        Robolectric.buildActivity(Activity::class.java).setup().use { controller ->
+            val app = controller.get()
+            val manager = app.getSystemService(android.net.ConnectivityManager::class.java)!!
+            val shadow = shadowOf(manager)
+            val permission = android.Manifest.permission.ACCESS_NETWORK_STATE
+            shadowOf(app.application).denyPermissions(permission)
+            val previous = shadow.networkCallbacks.toSet()
+            var changes = 0
+            PathWatch(app) { changes++ }.use { assertEquals(previous, shadow.networkCallbacks.toSet()) }
+            shadowOf(app.application).grantPermissions(permission)
+            val watch = PathWatch(app) { changes++ }
+            val callback = (shadow.networkCallbacks.toSet() - previous).single()
+            val network = org.robolectric.shadows.ShadowNetwork.newInstance(9)
+            callback.onAvailable(network)
+            callback.onLinkPropertiesChanged(network, android.net.LinkProperties())
+            callback.onLost(network)
+            assertEquals(3, changes)
+            watch.close()
+            watch.close()
+            callback.onAvailable(network)
+            assertEquals(3, changes)
+            assertEquals(previous, shadow.networkCallbacks.toSet())
         }
     }
 }

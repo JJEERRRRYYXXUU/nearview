@@ -1,6 +1,6 @@
 # Nearview
 
-Nearview shares one Mac window or display with one Mac or iPhone over a private network. Sessions are attended. The host starts each share and keeps a floating **Stop** button on screen. A new connection always starts **View Only**.
+Nearview shares one Mac window or display with one viewer. The v0.2 release supports Mac and iPhone over a private network. Sessions are attended. The host starts each share and keeps a floating **Stop** button on screen. A new connection always starts **View Only**.
 
 **Nearview v0.2** supports private LAN and overlay connections. Start with the [Mac and iPhone downloads](#install-v02) or [build in Xcode](#run-locally). A v0.1 peer can still connect with the older feature set.
 
@@ -8,11 +8,11 @@ Nearview shares one Mac window or display with one Mac or iPhone over a private 
 
 [Roadmap](ROADMAP.md) · [Architecture](ARCHITECTURE.md) · [Wire protocol](PROTOCOL.md) · [Security](SECURITY.md) · [Benchmarks](BENCHMARKS.md) · [Contributing](CONTRIBUTING.md)
 
-On the local **v0.3 development branch**, the [shared Rust core](Core/nearview-core/README.md) and [Android viewer](Apps/AndroidViewer/README.md) are experimental. The Apple downloads above remain at v0.2.0. See the [verification guide](TESTING.md#shared-core-and-android) for build requirements and current limits.
+**v0.3 development** adds [Direct P2P (No VPN)](PROTOCOL.md#endpoint-pairing-and-transport-v3) from a Mac to iPhone or [Android](Apps/AndroidViewer/README.md). Auto uses external lookup and encrypted relay fallback when a direct path is unavailable. Review the [network boundary](SECURITY.md#network-boundary) before choosing it. The private v0.2.0 downloads remain unchanged.
 
 ## How a frame gets to the viewer
 
-ScreenCaptureKit captures the selected source. VideoToolbox encodes H.264 or HEVC in hardware. Network.framework carries video, control and input over QUIC with mutual TLS. The viewer decodes with VideoToolbox and presents through Metal. Bounded queues let the viewer show the freshest available decoded frame when it falls behind.
+ScreenCaptureKit captures the selected source. VideoToolbox encodes H.264 or HEVC in hardware. Private-address sessions use Network.framework and mutually authenticated QUIC. Direct P2P uses iroh with separate streams for video, control, audio and clipboard. Apple viewers decode with VideoToolbox and present through Metal. Android sends coded frames to MediaCodec for direct presentation on a SurfaceView. Bounded queues let the viewer show the freshest available decoded frame when it falls behind.
 
 ## What changed in v0.2
 
@@ -49,7 +49,7 @@ See the [hardware results and methods](BENCHMARKS.md#physical-iphone-18-pro-max-
 ## Who can control the Mac?
 
 - The host must be present and start each share. Sessions begin **View Only**. Windows and same-Mac sessions stay view only.
-- Both peers verify pinned certificates with mutual TLS. Pairing alone grants no control.
+- Each side checks the other device’s pinned certificate for private-address sessions or its Ed25519 endpoint key for Direct P2P. Pairing alone grants no control.
 - A remote display share needs local **Allow control** approval and macOS Accessibility access. **Return to view only** revokes control. A display grant can affect the entire signed-in desktop.
 - The host keeps a floating **Stop** button visible throughout sharing. Losing the indicator ends the session. System overlays can obscure the panel. Stop before leaving or locking the Mac.
 - On cutoff the host refuses new input, then attempts to release held buttons, keys and modifiers from its safety ledger. A cleared ledger cannot confirm delivery to every app. See [safety limits and recovery](SECURITY.md#attended-control).
@@ -70,7 +70,9 @@ For source installs, the [v2 feed](https://raw.githubusercontent.com/JJEERRRRYYX
 
 ## Run locally
 
-Use an Apple Silicon Mac running macOS 14 or later, full Xcode with its command-line tools selected, and Python 3. The [Swift package](Package.swift) has no external dependencies. Use v0.2 at both ends to enable all [negotiated features](PROTOCOL.md#negotiation-and-geometry).
+Use an Apple Silicon Mac running macOS 14 or later, full Xcode with its command-line tools selected, and Python 3. The private-address Swift build stands alone. For Direct P2P, run the [Rust and Apple build steps](TESTING.md#shared-core-and-android) first. The [Swift package](Package.swift) detects the local XCFramework during package resolution.
+
+For a first cellular test, select **Direct P2P (No VPN)** and **Auto** on both development builds, create a code on the Mac and compare both fingerprints. Choose a display, **Start sharing** on the Mac and connect from the phone. Follow the [attended checklist](HUMAN_CHECKPOINTS.md#v03-cellular-with-vpn-off) to check the actual route, media and control cutoffs. Live carrier behavior remains unverified.
 
 ### Mac host and viewer
 

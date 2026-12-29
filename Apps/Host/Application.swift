@@ -1,5 +1,6 @@
 import AppKit
 import ClientCore
+import NativePeer
 import HostCore
 import InputCore
 import MediaCore
@@ -23,7 +24,7 @@ import TransportCore
         }
     }
     @StateObject private var owner = HostModel()
-    @StateObject private var pairing = Pairing(.host)
+    @StateObject private var pairing = Pairing(.host, engine: NativePeers.engine, preferences: .standard)
     var body: some Scene {
         Window("Nearview Host", id: "host") {
             HostView(model: owner, pairing: pairing)

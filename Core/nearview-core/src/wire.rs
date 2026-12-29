@@ -305,7 +305,6 @@ pub mod capability {
     pub const FEEDBACK: u16 = 0x1000;
     pub const VIA_OVERLAY: u16 = 0x2000;
     pub const SESSION: u16 = 0x4000;
-    pub const DIRECT_P2P_ICE_V1: u16 = 0x8000;
     pub const REQUIRED: u16 = H264 | BT709;
     pub const LEGACY: u16 = 0x3f;
     pub const CURRENT: u16 = 0x7fff;
@@ -336,8 +335,9 @@ impl Revision {
         flags
             & match self {
                 Self::V1 => LEGACY,
-                Self::V2 => CURRENT,
-                Self::V3 => CURRENT | DIRECT_P2P_ICE_V1,
+                // v3 is its own authenticated transport ALPN. It cannot be
+                // enabled on a classic connection by setting a feature bit.
+                Self::V2 | Self::V3 => CURRENT,
             }
     }
     pub fn capabilities(self, bytes: &[u8]) -> Result<u16> {

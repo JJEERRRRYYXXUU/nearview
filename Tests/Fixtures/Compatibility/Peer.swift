@@ -14,17 +14,20 @@ import Verification
     }
     static func main() throws {
         let args = CommandLine.arguments
-        guard args.count == 4, ["v1", "v2", "v2wan"].contains(args[3]), ["host", "viewer"].contains(args[1]),
+        guard args.count == 4, ["v1", "v2", "v2wan", "v2final"].contains(args[3]), ["host", "viewer"].contains(args[1]),
             ["h264", "hevc"].contains(args[2]),
             isatty(STDIN_FILENO) == 0, isatty(STDOUT_FILENO) == 0
         else { throw Fault.validation }
+        let full = args[3] == "v2final"
+        let audio = args[3] == "v2wan" || full
         #if CURRENT_PEER
         var common = Capabilities.viewer.union(.metrics)
         if args[3] != "v1" {
             common.formUnion([.overlayDirectConnect, .clipboardTextV1, .staticTextRefineV1, .idlePowerSaveV1])
         }
-        if args[3] == "v2wan" {
+        if audio {
             common.formUnion([.audioOpusV1, .pathStatsV1, .feedbackStreamV1, .viaOverlay])
+            if full { common.insert(.sessionStateV1) }
         }
         #endif
         let identity = try DeviceIdentity.ephemeral()
@@ -36,7 +39,7 @@ import Verification
             let spec = try VideoSpec(preset: args[2] == "hevc" ? .hevcRealtime : .h264Realtime)
             let video = try SyntheticFrameSource(spec, trace: trace)
             #if CURRENT_PEER || WAN_PEER
-            let source: FrameSource = args[3] == "v2wan" ? ToneSource(video: video) : video
+            let source: FrameSource = audio ? ToneSource(video: video) : video
             #else
             let source = video
             #endif
@@ -51,8 +54,8 @@ import Verification
             else { throw Fault.validation }
             #if CURRENT_PEER
             guard publisher.negotiated == common else { throw Fault.unsupported }
-            if args[3] == "v2wan" {
-                guard trace.total(.audioEncode) > 0, trace.features.audio.snapshot(for: .host)?.viewer == nil else {
+            if audio {
+                guard trace.total(.audioEncode) > 0, full || trace.features.audio.snapshot(for: .host)?.viewer == nil else {
                     throw Fault.validation
                 }
             }
@@ -77,9 +80,9 @@ import Verification
             else { throw Fault.validation }
             #if CURRENT_PEER
             guard receiver.negotiated == common else { throw Fault.unsupported }
-            if args[3] == "v2wan" {
+            if audio {
                 guard receiver.sharingGeneration == nil, trace.total(.audioDecode) > 0,
-                    trace.features.audio.snapshot(for: .viewer)?.host == nil
+                    full || trace.features.audio.snapshot(for: .viewer)?.host == nil
                 else { throw Fault.validation }
             }
             #endif

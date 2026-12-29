@@ -373,6 +373,49 @@
       "feedback": true
     }
   ],
+  "peerV3": {
+    "now": 1700000000,
+    "expires": 1700000120,
+    "publicKey": "d75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511a",
+    "fingerprint": "21FE 31DF A154 A261 626B F854 046F D227",
+    "valid": [
+      {
+        "lan": "192.168.40.8:49515",
+        "relay": "https://relay.invalid/",
+        "saved": "nv3.11qYAYKxCrfVS_7TyWQHOg7hcvPapiMlrwIaaPcHURoSMTkyLjE2OC40MC44OjQ5NTE1Fmh0dHBzOi8vcmVsYXkuaW52YWxpZC8",
+        "valid": "nearview://pair/3/TlZQM9damAGCsQq31Uv-08lkBzoO4XLz2qYjJa8CGmj3B1EaEjE5Mi4xNjguNDAuODo0OTUxNRZodHRwczovL3JlbGF5LmludmFsaWQvAAAAAGVT8XgAAQIDBAUGBwgJCgsMDQ4PEBESExQVFhc"
+      },
+      {
+        "lan": "",
+        "relay": "",
+        "saved": "nv3.11qYAYKxCrfVS_7TyWQHOg7hcvPapiMlrwIaaPcHURoAAA",
+        "valid": "nearview://pair/3/TlZQM9damAGCsQq31Uv-08lkBzoO4XLz2qYjJa8CGmj3B1EaAAAAAAAAZVPxeAABAgMEBQYHCAkKCwwNDg8QERITFBUWFw"
+      },
+      {
+        "lan": "[fd12::3]:49515",
+        "relay": "",
+        "saved": "nv3.11qYAYKxCrfVS_7TyWQHOg7hcvPapiMlrwIaaPcHURoPW2ZkMTI6OjNdOjQ5NTE1AA",
+        "valid": "nearview://pair/3/TlZQM9damAGCsQq31Uv-08lkBzoO4XLz2qYjJa8CGmj3B1EaD1tmZDEyOjozXTo0OTUxNQAAAAAAZVPxeAABAgMEBQYHCAkKCwwNDg8QERITFBUWFw"
+      },
+      {
+        "lan": "",
+        "relay": "https://relay.invalid/",
+        "saved": "nv3.11qYAYKxCrfVS_7TyWQHOg7hcvPapiMlrwIaaPcHURoAFmh0dHBzOi8vcmVsYXkuaW52YWxpZC8",
+        "valid": "nearview://pair/3/TlZQM9damAGCsQq31Uv-08lkBzoO4XLz2qYjJa8CGmj3B1EaABZodHRwczovL3JlbGF5LmludmFsaWQvAAAAAGVT8XgAAQIDBAUGBwgJCgsMDQ4PEBESExQVFhc"
+      }
+    ],
+    "invalid": [
+      "nearview://pair/3/TlZQM9damAGCsQq31Uv-08lkBzoO4XLz2qYjJa8CGmj3B1EaEjE5Mi4xNjguNDAuODo0OTUxNRZodHRwczovL3JlbGF5LmludmFsaWQvAAAAAGVT8XgAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
+      "nearview://pair/3/TlZQMwAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAEjE5Mi4xNjguNDAuODo0OTUxNRZodHRwczovL3JlbGF5LmludmFsaWQvAAAAAGVT8XgAAQIDBAUGBwgJCgsMDQ4PEBESExQVFhc",
+      "nearview://pair/3/TlZQM9damAGCsQq31Uv-08lkBzoO4XLz2qYjJa8CGmj3B1EaCzEyNy4wLjAuMTo0Fmh0dHBzOi8vcmVsYXkuaW52YWxpZC8AAAAAZVPxeAABAgMEBQYHCAkKCwwNDg8QERITFBUWFw",
+      "nearview://pair/3/TlZQM9damAGCsQq31Uv-08lkBzoO4XLz2qYjJa8CGmj3B1EaCzE5Mi4wLjIuMTo4Fmh0dHBzOi8vcmVsYXkuaW52YWxpZC8AAAAAZVPxeAABAgMEBQYHCAkKCwwNDg8QERITFBUWFw",
+      "nearview://pair/3/TlZQM9damAGCsQq31Uv-08lkBzoO4XLz2qYjJa8CGmj3B1EaEjE5Mi4xNjguNDAuODo0OTUxNRdodHRwczovL3JlbGF5LmludmFsaWQvcQAAAABlU_F4AAECAwQFBgcICQoLDA0ODxAREhMUFRYX",
+      "nearview://pair/3/TlZQM9damAGCsQq31Uv-08lkBzoO4XLz2qYjJa8CGmj3B1EaEjE5Mi4xNjguNDAuODo0OTUxNRZodHRwczovL3JlbGF5LmludmFsaWQvAAAAAGVT8QAAAQIDBAUGBwgJCgsMDQ4PEBESExQVFhc",
+      "nearview://pair/3/TlZQM9damAGCsQq31Uv-08lkBzoO4XLz2qYjJa8CGmj3B1EaEjE5Mi4xNjguNDAuODo0OTUxNRZodHRwczovL3JlbGF5LmludmFsaWQvAAAAAGVT8XkAAQIDBAUGBwgJCgsMDQ4PEBESExQVFhc",
+      "nearview://pair/3/TlZQM9damAGCsQq31Uv-08lkBzoO4XLz2qYjJa8CGmj3B1EaEjE5Mi4xNjguNDAuODo0OTUxNRZodHRwczovL3JlbGF5LmludmFsaWQvAAAAAGVT8XgAAQIDBAUGBwgJCgsMDQ4PEBESExQVFhc=",
+      "nearview://pair/3/TlZQM9damAGCsQq31Uv-08lkBzoO4XLz2qYjJa8CGmj3B1EaEjE5Mi4xNjguNDAuODo0OTUxNRZodHRwczovL3JlbGF5LmludmFsaWQvAAAAAGVT8XgAAQIDBAUGBwgJCgsMDQ4PEBESExQVF"
+    ]
+  },
   "pair": {
     "now": 1700000000,
     "host": "24981c99a8a03528d51b115ed3547275",
@@ -408,7 +451,7 @@
       "office.private": true,
       "10.0.00.1": false,
       "0.0.0.0": false,
-      "172.32.3.5": false,
+      "198.51.100.5": false,
       "fd00::4%en0": false,
       "[fd00::4]": false,
       "::ffff:10.1.2.3": false,

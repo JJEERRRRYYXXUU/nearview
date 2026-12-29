@@ -52,7 +52,9 @@ def configurations(name, settings, base=None):
                 CLANG_ENABLE_MODULES="YES",
                 SWIFT_OPTIMIZATION_LEVEL="-Onone" if mode == "Debug" else "-O",
                 SWIFT_ACTIVE_COMPILATION_CONDITIONS="DEBUG" if mode == "Debug" else "",
-                DEBUG_INFORMATION_FORMAT="dwarf" if mode == "Debug" else "dwarf-with-dsym",
+                DEBUG_INFORMATION_FORMAT="dwarf",
+                # Keep absolute object paths and local debug maps out of release binaries.
+                OTHER_LDFLAGS=["$(inherited)"] + (["-Wl,-S"] if mode == "Release" else []),
             )
         reference = {"baseConfigurationReference": base} if base else {}
         refs.append(add(name + mode, "XCBuildConfiguration", name=mode, buildSettings=values, **reference))
@@ -123,7 +125,7 @@ for name, folder, bid in [
     products.append(product)
     deps = []
     frameworks = []
-    for lib in libraries + (["HostCore"] if bid == "host" else []):
+    for lib in libraries + (["HostCore"] if bid == "host" else []) + (["NativePeer"] if bid != "viewer" else []):
         token = add(name + lib, "XCSwiftPackageProductDependency", package=local, productName=lib)
         deps.append(token)
         frameworks.append(add(name + lib + "link", "PBXBuildFile", productRef=token))
@@ -146,7 +148,7 @@ for name, folder, bid in [
         if ios
         else ("Nearview Host" if bid == "host" else "Nearview Viewer"),
         INFOPLIST_KEY_NSLocalNetworkUsageDescription="Connect to one paired device on your LAN or private VPN.",
-        MARKETING_VERSION="0.2.0",
+        MARKETING_VERSION="0.3.0",
         CURRENT_PROJECT_VERSION="1",
         CODE_SIGN_STYLE="Automatic",
         ENABLE_PREVIEWS="YES",

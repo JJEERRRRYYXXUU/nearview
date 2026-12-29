@@ -20,6 +20,26 @@ import Foundation
             _ = try device.connect(peer: peer, hevc: false, audio: false, returning: nil)
             throw CheckFailure.invalidResult
         } catch ViewerError.Trust {}
-        print("Swift binding round trip and private-route checks passed")
+        struct Vectors: Decodable {
+            struct PeerRow: Decodable {
+                struct Entry: Decodable { let valid, saved: String }
+                let now, expires: UInt64
+                let fingerprint: String
+                let valid: [Entry], invalid: [String]
+            }
+            let peerV3: PeerRow
+        }
+        let source = URL(fileURLWithPath: "Tests/Fixtures/CoreParity.json")
+        let row = try JSONDecoder().decode(Vectors.self, from: Data(contentsOf: source)).peerV3
+        for entry in row.valid {
+            let preview = try peerPreviewAt(code: entry.valid, now: row.now)
+            guard preview.fingerprint == row.fingerprint, preview.expires == row.expires,
+                  try peerTarget(saved: entry.saved).fingerprint == row.fingerprint
+            else { throw CheckFailure.invalidResult }
+        }
+        for code in row.invalid {
+            guard (try? peerPreviewAt(code: code, now: row.now)) == nil else { throw CheckFailure.invalidResult }
+        }
+        print("Swift binding round trip, v3 pairing vectors and private-route checks passed")
     }
 }

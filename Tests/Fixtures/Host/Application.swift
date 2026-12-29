@@ -1,11 +1,23 @@
 import AppKit
 import ClientCore
+import NativePeer
+import TransportCore
 import SharedProtocol
 import SwiftUI
 
+@MainActor private func previewPairing() throws -> Pairing {
+    if Preview.enabled && CommandLine.arguments.contains("--peer-setup") {
+        let pairing = Pairing(.host, vault: .inMemory(), engine: NativePeers.engine)
+        pairing.selectDirect(true)
+        guard pairing.direct && !pairing.code.isEmpty else { throw Fault.validation }
+        return pairing
+    }
+    return try fixturePairing(.host, paired: Preview.session || Preview.retry)
+}
+
 @main struct FixtureHost: App {
     @StateObject private var owner = HostModel(reports: Preview.reports(.host))
-    @StateObject private var pairing = try! fixturePairing(.host, paired: Preview.session || Preview.retry)
+    @StateObject private var pairing = try! previewPairing()
     var body: some Scene {
         Window("Host – Synthetic fixture", id: "host") {
             ThemePreview { HostView(model: owner, pairing: pairing) }

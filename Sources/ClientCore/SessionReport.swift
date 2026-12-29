@@ -102,9 +102,12 @@ public enum SessionReport {
         var details = [String]()
         if let path = session.path {
             details.append(
-                "- \(path.linkReading) · RTT \(path.rttReading) · Target \(path.targetReading) · \(path.dropReading)")
+                "- \(session.route?.rawValue ?? path.linkReading) · RTT \(path.rttReading) · Target \(path.targetReading) · \(path.dropReading)"
+            )
             details.append("- \(path.baselineReading) · \(path.delayReading)")
-            if path.highRTT { details.append("- \(PathStatistics.relayHint) · Route unconfirmed") }
+            if session.route == nil && path.highRTT {
+                details.append("- \(PathStatistics.relayHint) · Route unconfirmed")
+            }
         }
         if let audio = session.audio {
             details += audio.readings.map { "- " + $0 }

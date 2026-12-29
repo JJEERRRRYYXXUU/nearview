@@ -28,6 +28,8 @@ import local.nearview.core.EndReason
 import local.nearview.core.Enrollment
 import local.nearview.core.InvitationPreview
 import local.nearview.core.Peer
+import local.nearview.core.PeerKey
+import local.nearview.core.peerPreview
 import local.nearview.core.SessionEvent
 import local.nearview.core.reviewedPeer
 
@@ -47,6 +49,13 @@ class MainActivity : Activity() {
     private var generation = 0L
     private var device: Device? = null
     private var paired: Peer? = null
+    private var key: PeerKey? = null
+    private var directJoin: DirectJoin? = null
+    private var policy = "auto"
+
+    private data class Storage(
+        val device: Device, val key: PeerKey, val peer: Peer?, val policy: String, val macros: List<Macro>,
+    )
     private var macros = emptyList<Macro>()
     private var camera: PairCamera? = null
     private var offer: Enrollment? = null
@@ -87,7 +96,7 @@ class MainActivity : Activity() {
         frame = FrameLayout(this).apply {
             setBackgroundColor(ui.colors.base)
             isSaveFromParentEnabled = false
-            if (Build.VERSION.SDK_INT >= 29) {
+            if (Build.VERSION.SDK_INT >= 30) {
                 importantForContentCapture = View.IMPORTANT_FOR_CONTENT_CAPTURE_NO_EXCLUDE_DESCENDANTS
             }
             importantForAutofill = View.IMPORTANT_FOR_AUTOFILL_NO_EXCLUDE_DESCENDANTS
@@ -157,6 +166,9 @@ class MainActivity : Activity() {
         endMedia(reason)
         device?.close()
         device = null
+        key?.close()
+        key = null
+        policy = "auto"
         paired = null
         macros = emptyList()
         // A full opaque cover also protects split screen and app transitions.
@@ -195,13 +207,19 @@ class MainActivity : Activity() {
         generation++
         device?.close()
         device = null
+        key?.close()
+        key = null
+        policy = "auto"
         display(pages.message("Nearview", "Opening secure storage…"))
         background({
             val peer = vault.peer()
             val values = vault.macros()
-            Triple(vault.device(), peer, values)
-        }, { it.first.close() }) { result ->
-            val (current, target, saved) = result.getOrElse { error ->
+            val option = vault.policy()
+            val current = vault.device()
+            try { Storage(current, vault.endpointKey(), peer, option, values) }
+            catch (failure: Throwable) { current.close(); throw failure }
+        }, { it.device.close(); it.key.close() }) { result ->
+            val (current, endpoint, target, option, saved) = result.getOrElse { error ->
                 if (error is LinkageError) {
                     returning.clear()
                     display(pages.message("Viewer unavailable",
@@ -210,6 +228,8 @@ class MainActivity : Activity() {
                 return@background
             }
             device = current
+            key = endpoint
+            policy = option
             paired = target
             macros = saved
             val share = target?.let(returning::resume)
@@ -237,6 +257,8 @@ class MainActivity : Activity() {
         camera = null
         offer?.let { it.cancel(); it.close() }
         offer = null
+        directJoin?.cancel()
+        directJoin = null
     }
 
     private fun home(message: String? = null) {
@@ -259,8 +281,21 @@ class MainActivity : Activity() {
                 sound = audio
                 hevc = preferHevc
                 start(target, null)
-            }, ::forget))
+            }, ::forget, policy) { relayOptions(target) })
         }
+    }
+
+    private fun relayOptions(target: Peer) {
+        if (!target.direct || paired != target || stage != null) return
+        display(pages.relay(policy, { home() }) { selected ->
+            display(pages.message("Nearview", "Saving connection settings…"))
+            background({ vault.updatePolicy(target, selected) }) {
+                if (it.isFailure) storageError() else {
+                    policy = selected
+                    home()
+                }
+            }
+        }) { home() }
     }
 
     private fun forget() {
@@ -271,6 +306,7 @@ class MainActivity : Activity() {
             background({ vault.forget() }) {
                 if (it.isSuccess) {
                     paired = null
+                    policy = "auto"
                     sound = false
                     home()
                 } else storageError()
@@ -315,6 +351,7 @@ class MainActivity : Activity() {
 
     private fun review(manual: Boolean, address: String, port: String, code: String): Boolean {
         val id = device ?: return false
+        if (!manual && code.startsWith("nearview://pair/3/")) return reviewDirect(code)
         val preview = try {
             if (manual) {
                 val target = reviewedPeer(address, port.toUShortOrNull() ?: return false, code)
@@ -334,7 +371,7 @@ class MainActivity : Activity() {
             else if (pending != null) {
                 display(pages.waitForApproval(id.fingerprint()) { home() }) { home() }
                 background({ pending.enroll(id, selected, preview.fingerprint) }) { result ->
-                    result.fold(::savePeer) {
+                    result.fold({ savePeer(it) }) {
                         home("Pairing didn’t finish. Check both devices and request a new code on the Mac.")
                     }
                 }
@@ -343,12 +380,35 @@ class MainActivity : Activity() {
         return true
     }
 
-    private fun savePeer(target: Peer) {
+    private fun reviewDirect(code: String): Boolean {
+        val identity = key ?: return false
+        val preview = runCatching { peerPreview(code) }.getOrNull() ?: return false
+        val pin = identity.fingerprint()
+        if (preview.fingerprint == pin || paired != null) return false
+        display(pages.reviewDirect(preview.fingerprint, pin, { home() }) { chosen ->
+            if (chosen == "direct_only" && !preview.lan) {
+                home("This code has no private route. Create a new code on the same LAN.")
+            } else {
+                val task = DirectJoin()
+                directJoin = task
+                display(pages.waitForApproval(pin) { home() }) { home() }
+                background({ task.join(identity, chosen, code, preview.fingerprint) }) { result ->
+                    result.fold({ savePeer(it, chosen) }) {
+                        home("Pairing didn’t finish. Check the relay policy and create a new code on the Mac.")
+                    }
+                }
+            }
+        }) { home() }
+        return true
+    }
+
+    private fun savePeer(target: Peer, chosen: String = "auto") {
         closeReview()
         display(pages.message("Nearview", "Saving the verified Mac…"))
-        background({ vault.remember(target) }) {
+        background({ vault.remember(target, chosen) }) {
             if (it.isSuccess) {
                 paired = target
+                policy = chosen
                 home()
             } else storageError()
         }
@@ -357,6 +417,7 @@ class MainActivity : Activity() {
     private fun start(target: Peer, share: ULong?, delayMs: Long = 0) {
         if (!active || !unlocked() || paired != target) return
         val id = device ?: return
+        val identity = key ?: return
         val token = ++generation
         val page = SessionScreen(ui, { disconnect() }, ::openSound, { panels?.list() }) {
             Toast.makeText(this, it, Toast.LENGTH_SHORT).show()
@@ -378,7 +439,8 @@ class MainActivity : Activity() {
                 main.postDelayed({
                     if (token == generation && active && unlocked() && stage === page &&
                         worker == null && holder.surface.isValid) {
-                        val job = ViewerWorker(applicationContext, id, target, holder.surface, share, hevc, sound, ::event)
+                        val job = ViewerWorker(applicationContext, id, target, identity, policy,
+                            holder.surface, share, hevc, sound, ::event)
                         job.muted = mute
                         job.volume = volume
                         worker = job
@@ -442,7 +504,7 @@ class MainActivity : Activity() {
             }
             is SessionEvent.Resize -> page.resize(value.width, value.height)
             is SessionEvent.Access -> page.reflect(value)
-            is SessionEvent.Path -> page.path(value.wan, value.rttMs)
+            is SessionEvent.Path -> page.path(value.wan, value.rttMs, value.active)
             SessionEvent.AudioOff -> {
                 audioAvailable = false
                 page.soundStatus(false, mute)

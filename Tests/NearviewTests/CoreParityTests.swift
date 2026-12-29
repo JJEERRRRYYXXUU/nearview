@@ -1,5 +1,12 @@
 #if canImport(Testing)
+import ClientCore
+import CoreImage
+import CryptoKit
 import Foundation
+#if NEARVIEW_NATIVE_PEER
+import func NearviewCore.peerPreviewAt
+import func NearviewCore.peerTarget
+#endif
 import InputCore
 import SharedProtocol
 import Testing
@@ -17,6 +24,13 @@ private struct CoreVectors: Decodable {
         let sync: Bool
         let decision: String
     }
+    struct Direct: Decodable {
+        struct Record: Decodable { let lan, relay, valid, saved: String }
+        let now, expires: UInt64
+        let publicKey, fingerprint: String
+        let valid: [Record], invalid: [String]
+    }
+    let peerV3: Direct
     struct Pair: Decodable {
         let now: UInt64, expires: UInt64
         let host: String, viewer: String, proof: String, valid: String
@@ -134,6 +148,47 @@ extension VerificationTests {
         #expect(hexVector(proof) == row.proof)
         for invalid in row.invalid { #expect(throws: (any Error).self) { try Invitation(invalid, at: row.now) } }
         for (candidate, expected) in row.addresses { #expect(LAN.validCandidate(candidate) == expected) }
+    }
+
+    @Test func sharedPeerV3CodesAndRenderedQR() throws {
+        // Independently construct the canonical bytes. The binding smoke test
+        // and native clients use Rust for untrusted input.
+        let row = try CoreVectors.read().peerV3
+        let key = try vectorBytes(row.publicKey)
+        let digest = Data(SHA256.hash(data: key).prefix(16))
+        #expect(hexVector(digest).uppercased() == row.fingerprint.replacingOccurrences(of: " ", with: ""))
+        func base64URL(_ bytes: Data) -> String {
+            bytes.base64EncodedString().replacingOccurrences(of: "+", with: "-")
+                .replacingOccurrences(of: "/", with: "_").replacingOccurrences(of: "=", with: "")
+        }
+        for fixture in row.valid {
+            var target = key
+            for value in [fixture.lan, fixture.relay] {
+                target.append(UInt8(value.utf8.count))
+                target.append(contentsOf: value.utf8)
+            }
+            #expect("nv3." + base64URL(target) == fixture.saved)
+            var packet = Data("NVP3".utf8) + target
+            withUnsafeBytes(of: row.expires.bigEndian) { packet.append(contentsOf: $0) }
+            packet.append(contentsOf: UInt8(0)..<24)
+            let code = "nearview://pair/3/" + base64URL(packet)
+            #expect(code == fixture.valid)
+            let image = try #require(PairingQR.image(forCode: code))
+            #expect(PairingQR.read(CIImage(cgImage: image)) == code)
+            #expect(throws: (any Error).self) { try Invitation(code, at: row.now) }
+            #if NEARVIEW_NATIVE_PEER
+            let checked = try peerPreviewAt(code: code, now: row.now)
+            #expect(checked.expires == row.expires && checked.fingerprint == row.fingerprint)
+            #expect(checked.lan == !fixture.lan.isEmpty && checked.relay == !fixture.relay.isEmpty)
+            #expect(try peerTarget(saved: fixture.saved).fingerprint == row.fingerprint)
+            #expect(throws: (any Error).self) { try peerPreviewAt(code: code, now: row.expires) }
+            #endif
+        }
+        #if NEARVIEW_NATIVE_PEER
+        for code in row.invalid {
+            #expect(throws: (any Error).self) { try peerPreviewAt(code: code, now: row.now) }
+        }
+        #endif
     }
 
     @Test func sharedLedgerVectors() throws {

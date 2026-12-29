@@ -11,6 +11,12 @@ private final class TransientRecords: EnrollmentStore {
             records[name] = data
         }
     }
+    func update(_ data: Data, at name: String) throws {
+        try state.withLock { records in
+            guard records[name] != nil else { throw Fault.missing }
+            records[name] = data
+        }
+    }
     func delete(_ name: String) throws { state.withLock { $0[name] = nil } }
 }
 

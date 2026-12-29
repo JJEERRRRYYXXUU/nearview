@@ -20,18 +20,18 @@ The release implements [negotiated extensions](PROTOCOL.md#negotiation-and-geome
 
 The [loopback trials](BENCHMARKS.md#v02-audio-text-and-idle-video) and [Simulator checks](TESTING.md#simulator) use generated content. Complete the [owner checks](HUMAN_CHECKPOINTS.md#v02-device-pass) before treating these changes as physically qualified. Compare Metal submission timing with refresh cadence on the same device as the v0.1 run.
 
-## v0.3 · Shared core and Android viewer
+## v0.3 · No-VPN mobile connections
 
-The local v0.3 branch adds [nearview-core](Core/nearview-core/README.md), a pinned UniFFI 0.33.0 bridge and a [Kotlin viewer](Apps/AndroidViewer/README.md) with minimum API 28 and target API 35. The Apple release stays on Swift. Both implementations read [the same golden vectors](Tests/Fixtures/CoreParity.json). They also communicate through a Swift test host and a Quinn viewer on loopback. These tests use generated media and a mock input sink.
+The local branch connects the Mac host, iPhone and Android viewer through [iroh 1.7.0](Core/nearview-core/README.md). Each platform keeps its own identity. [Pairing v3](PROTOCOL.md#endpoint-pairing-and-transport-v3) is separate from the existing LAN and overlay modes. The [Android viewer](Apps/AndroidViewer/README.md) targets API 35 and supports API 28 and newer. Neither the Android debug APK nor the new Apple builds are part of v0.2.0.
 
-| Implemented in development | Next evidence needed |
+| Implemented and exercised locally | Evidence still needed |
 |---|---|
-| Private endpoint checks, mutual TLS, one-time enrollment, v1 and v2 sessions, bounded feedback and audio | Pair a physical Android viewer with the released Mac on a private LAN and an actual VPN. Check rejection on a changed pin, endpoint and sharing generation |
-| Delay controller, freshness budgets, native H.264 and HEVC SurfaceView output and stereo Opus | Build both Android ABIs, identify the hardware codec, verify low-latency settings, measure burst recovery, text clarity, speaker delay and energy use across chipsets |
-| Secure viewer window, foreground return, touch control, sticky keys and local macros | Check TalkBack, keyboard, lock, app switching, route changes, Stop while held and zero remaining keys or buttons on both endpoints |
-| Shared source and generated interfaces | Resolve the UniFFI MPL-2.0 exception before any permissive-only distribution. Keep Apple targets independent pending platform and dependency review |
+| One-time pairing, pinned sessions, four QUIC streams, automatic View Only return and immediate host cutoff | Pair real phones, refuse a mismatched code, switch Wi-Fi and cellular with VPN off, Stop while disconnected and try an old return |
+| Real direct endpoints, loopback HTTPS relay with UDP unavailable, path telemetry, delay and freshness budgets | Record the actual selected path and recovery on carrier NAT, restrictive networks and a trusted self-hosted relay. Check service availability and metadata exposure |
+| [Swift host to both viewer implementations](TESTING.md#shared-core-and-android), real coded frames, Opus and mock input releases | Confirm live ScreenCaptureKit, physical audio routing, zero held OS keys, clip consent and VoiceOver or TalkBack on device |
+| Local Apple XCFramework, [iPhone simulator sessions](Scripts/simulator_peer.py), [Android emulator playback](Apps/AndroidViewer/README.md#android-35-emulator-check), verified arm64 and x86-64 bridges, shared vectors and dependency audit | Qualify hardware MediaCodec latency, SurfaceView, thermal behavior and battery. Review [notices](NOTICE) and redistribution before shipping |
 
-[`direct_p2p_ice_v1`](PROTOCOL.md#proposed-direct_p2p_ice_v1) is reserved for a future opt-in path. The [scaffold](Core/nearview-core/src/ice.rs) checks ordering, deadlines, sharing generations and consent events. Candidate gathering, authenticated signaling, STUN checks, UDP hole punching and direct media are unimplemented. Require a separate security review and measured NAT, cellular and failure cases before enabling v3.
+Complete the [owner checks](HUMAN_CHECKPOINTS.md#v03-cellular-with-vpn-off) before describing field reliability. The local relay test cannot establish a carrier success rate or public relay availability.
 
 ## v0.4 · Windows host and viewer
 

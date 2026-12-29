@@ -76,12 +76,12 @@ internal class HardwareVideo(private val surface: Surface) : AutoCloseable {
                     setInteger(MediaFormat.KEY_COLOR_TRANSFER, MediaFormat.COLOR_TRANSFER_SDR_VIDEO)
                     setInteger(MediaFormat.KEY_COLOR_RANGE,
                         if (event.fullRange) MediaFormat.COLOR_RANGE_FULL else MediaFormat.COLOR_RANGE_LIMITED)
-                    if (Build.VERSION.SDK_INT >= 29) setInteger(MediaFormat.KEY_ALLOW_FRAME_DROP, 1)
                     if (Build.VERSION.SDK_INT >= 30 &&
                         caps.isFeatureSupported(MediaCodecInfo.CodecCapabilities.FEATURE_LowLatency)) {
                         setInteger(MediaFormat.KEY_LOW_LATENCY, 1)
                     }
                     if (Build.VERSION.SDK_INT >= 31) {
+                        setInteger(MediaFormat.KEY_ALLOW_FRAME_DROP, 1)
                         codec.supportedVendorParameters.filter(DecoderPolicy::latencySwitch).forEach { name ->
                             if (codec.getParameterDescriptor(name)?.type == MediaFormat.TYPE_INTEGER) {
                                 setInteger(name, 1)

@@ -2,6 +2,9 @@
 """Reject personal records and signing material without printing matching bytes."""
 
 import argparse
+import hashlib
+import ipaddress
+import struct
 from pathlib import Path, PurePosixPath
 import re
 import stat
@@ -27,17 +30,142 @@ PATTERNS = {
 CHECKS = {rule: re.compile(pattern) for rule, pattern in PATTERNS.items()}
 
 
+# Rust's linked copies of webpki-roots include DER subject names with
+# public CA contact and registration fields. Pin the precise source bytes
+# with 12 bytes before and 4 after the match. Never exempt a whole library.
+CA_FIELDS = {
+    "465680bb0bb78318bdf80d8a860f606d",
+    "f4bd0601b0200719a06ab407906cafa8",
+    "00eb662664cc3c1a417397c6a86a5b37",
+    "1a7b6a5af66c37b2c0856f4ea1982e9a",
+    "0c9fd65f2027f04261cae7a2e3af0cd9",
+    "01347be4b4ca398ed59ba0c2c21885e7",
+}
+ASSEMBLY_CREDIT = "46434cca93b7ebb58778f471b7f6069230ab252ea6175d60cd2c5afaa51c295f"
+IPV4 = re.compile(rb"(?<![a-zA-Z0-9.])(?:[0-9]{1,3}\.){3}[0-9]{1,3}(?![0-9.])")
+# Restrict this scan to global unicast syntax. A bare :: in Rust code,
+# multicast masks and Python slices must not become network identifiers.
+IPV6 = re.compile(rb"(?i)(?<![a-z0-9_:.])[23][0-9a-f]{3}:[0-9a-f:.]{2,40}(?![a-z0-9_])")
+UTF16 = re.compile(rb"(?:[\t\r\n -~]\0){5,}|(?:\0[\t\r\n -~]){5,}")
+
+
+def page_hashes(data):
+    """Mach-O CodeDirectory page digests are arbitrary binary bytes.
+    Keep scanning bundle IDs, signer information and all other metadata.
+    """
+    if not data.startswith(b"\xcf\xfa\xed\xfe"):
+        return
+    commands, = struct.unpack_from("<I", data, 16)
+    offset = 32
+    for _ in range(commands):
+        command, size = struct.unpack_from("<II", data, offset)
+        if size < 8 or offset + size > len(data):
+            raise ValueError("Invalid binary command")
+        if command == 0x1D:  # LC_CODE_SIGNATURE
+            start, length = struct.unpack_from("<II", data, offset + 8)
+            magic, total, count = struct.unpack_from(">III", data, start)
+            if magic != 0xFADE0CC0 or total > length or start + length > len(data):
+                raise ValueError("Invalid signature")
+            for i in range(count):
+                relative, = struct.unpack_from(">I", data, start + 16 + 8 * i)
+                directory = start + relative
+                kind, n = struct.unpack_from(">II", data, directory)
+                if kind != 0xFADE0C02:
+                    continue
+                first, pages = struct.unpack_from(">I8xI", data, directory + 16)
+                end = first + pages * data[directory + 36]
+                if 40 <= first <= end <= n <= total - relative:
+                    yield range(directory + first, directory + end)
+        offset += size
+
+
+def machine_code(data):
+    """Identify binary instruction, bytecode and encoded metadata ranges."""
+    if data.startswith(b"\x7fELF\x02\x01"):
+        start, = struct.unpack_from("<Q", data, 40)
+        size, count = struct.unpack_from("<HH", data, 58)
+        for index in range(count):
+            _, kind, flags, _, offset, length = struct.unpack_from("<IIQQQQ", data, start + index * size)
+            if kind == 1 and flags & 4 and offset + length <= len(data):
+                yield range(offset, offset + length)
+    if data.startswith(b"dex\n"):
+        # DEX code, encoded debug info and annotation indices live in
+        # distinct regions from string_data. Recheck all strings below.
+        offset, = struct.unpack_from("<I", data, 52)
+        count, = struct.unpack_from("<I", data, offset)
+        entries = [struct.unpack_from("<HxxII", data, offset + 4 + i * 12) for i in range(count)]
+        for (kind, _, start), (_, _, end) in zip(entries, entries[1:]):
+            if kind in (0x2001, 0x2003, 0x2004) and start < end <= len(data):
+                yield range(start, end)
+
+
+def dex_strings(data):
+    count, start = struct.unpack_from("<II", data, 56)
+    for i in range(count):
+        pos, = struct.unpack_from("<I", data, start + i * 4)
+        for _ in range(5):
+            pos += 1
+            if data[pos - 1] < 128:
+                break
+        else:
+            raise ValueError("Invalid DEX string length")
+        yield data[pos:data.index(b"\0", pos)]
+
+
 def inspect(label, data):
-    # Include UTF-16 strings embedded in property lists and executables.
-    for candidate in (data, data.replace(b"\0", b"")) if b"\0" in data else (data,):
+    native = data.startswith((b"\x7fELF", b"\xcf\xfa\xed\xfe", b"!<arch>\n"))
+    executable = tuple(machine_code(data))
+    digests = tuple(page_hashes(data))
+    # Avoid forming new strings by removing unrelated binary padding.
+    def candidates():
+        yield data
+        if data.startswith(b"dex\n"):
+            yield b"\n".join(dex_strings(data))
+        if b"\0" in data:
+            yield b"\n".join(m.group().replace(b"\0", b"") for m in UTF16.finditer(data))
+
+    for candidate in candidates():
+        for m in IPV4.finditer(candidate):
+            try:
+                address = ipaddress.IPv4Address(m.group().decode("ascii"))
+            except ValueError:
+                continue
+            if address.is_global and not address.is_multicast:
+                raise ValueError(f"{label}: public IP")
+        for m in IPV6.finditer(candidate):
+            try:
+                address6 = ipaddress.IPv6Address(m.group().rstrip(b".").decode("ascii"))
+            except ValueError:
+                continue
+            if address6.is_global:
+                raise ValueError(f"{label}: public IPv6")
         for rule, pattern in CHECKS.items():
             for match in pattern.finditer(candidate):
-                # Objective-C method encoding and Swift CryptoKit type reference,
-                # not bare IDs. Require the surrounding runtime metadata too.
-                prefix = candidate[max(0, match.start() - 32):match.start()]
+                start, end = match.span()
+                prefix = candidate[max(0, start - 32):start]
+                if candidate is data and any(start in r and end - 1 in r for r in digests):
+                    continue
+                if native and candidate is data:
+                    # LLVM can merge adjacent, length-delimited Rust literals.
+                    if (rule == "team identifier" and prefix.endswith(b"PEM headers disallowed by ")
+                            and match.group() == b"RFC7468" + b"PEM" and data[end:end + 19] == b" type label invalid"):
+                        continue
+                    if (rule == "overlay name" and match.group() == b"-" + b".ts.net"
+                            and data[start - 3:start] == b"\x19\x32\x0a" and data[end:end + 2] == b"\x07\x08"):
+                        continue
+                if native and candidate is data and rule in ("team identifier", "email"):
+                    if hashlib.sha256(data[max(0, start - 12):end + 4]).hexdigest()[:32] in CA_FIELDS:
+                        continue
+                    if (rule == "email" and prefix.endswith((b"CRYPTOGAMS by <", b"version by <"))
+                            and data[end:end + 2] == b">\0"
+                            and hashlib.sha256(match.group()).hexdigest() == ASSEMBLY_CREDIT):
+                        continue
                 if rule == "team identifier" and (
                     (prefix.endswith(b"@0:") and match.group() == b"8Q16" + b"Q24Q32")
                     or (prefix.endswith(b"HashedAuthenticationCodeV ") and match.group() == b"AA6" + b"SHA256V")
+                    or (native and prefix.rstrip(b"\0").endswith(b"secp521r1")
+                        and match.group() == b"X25519" + b"X448")
+                    or (candidate is data and any(start in r and end - 1 in r for r in executable))
                 ):
                     continue
                 raise ValueError(f"{label}: {rule}")

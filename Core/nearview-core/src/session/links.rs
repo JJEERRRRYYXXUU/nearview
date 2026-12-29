@@ -3,6 +3,7 @@
 use super::Options;
 use crate::{
     nonce,
+    p2p::{Destination, Lane, Node, PathKind, PathSample, Pipes},
     transport::{self, Identity, Route, Stream},
     wire::{capability as cap, Channel, Geometry, Kind, Packet, Reader, Revision},
     Error, Result,
@@ -11,7 +12,7 @@ use std::{sync::Arc, time::Duration};
 use tokio::{sync::mpsc, task::JoinHandle, time::timeout};
 
 pub(super) struct Joined {
-    pub route: Route,
+    pub overlay: bool,
     pub id: u64,
     pub view: Geometry,
     pub sharing: Option<u64>,
@@ -105,15 +106,17 @@ pub(super) async fn connect(
         None
     };
     let links = Links {
-        video,
+        backend: Backend::Private(Box::new(Private {
+            video,
+            feedback,
+            route,
+        })),
         main_in,
-        feedback,
         feedback_in,
         audio,
-        route,
     };
     Ok(Joined {
-        route,
+        overlay: route.overlay,
         id,
         view,
         sharing,
@@ -212,32 +215,63 @@ pub(super) async fn next(inbox: Option<&mut Inbox>) -> Result<Packet> {
     }
 }
 
-pub(super) struct Links {
+enum Backend {
+    Private(Box<Private>),
+    Peer(Peer),
+}
+
+struct Private {
     video: ChannelIo,
     feedback: Option<ChannelIo>,
     route: Route,
+}
+struct Peer {
+    io: Arc<Pipes>,
+    readers: Vec<JoinHandle<()>>,
+}
+impl Drop for Peer {
+    fn drop(&mut self) {
+        self.io.close();
+        for reader in &self.readers {
+            reader.abort()
+        }
+    }
+}
+
+pub(super) struct Links {
+    backend: Backend,
     pub main_in: Inbox,
     pub feedback_in: Option<Inbox>,
     pub audio: Option<Audio>,
 }
 impl Links {
     pub fn check(&self) -> Result<()> {
-        self.route.check(&self.video.conn)?;
-        if let Some(link) = &self.feedback {
-            self.route.endpoints(&link.conn)?;
+        if let Backend::Private(p) = &self.backend {
+            p.route.check(&p.video.conn)?;
+            if let Some(link) = &p.feedback {
+                p.route.endpoints(&link.conn)?;
+            }
         }
         Ok(())
     }
-    fn control(&mut self) -> &mut ChannelIo {
-        self.feedback.as_mut().unwrap_or(&mut self.video)
+    pub fn sample(&self) -> Option<PathSample> {
+        match &self.backend {
+            Backend::Private(_) => None,
+            Backend::Peer(p) => p.io.sample(),
+        }
     }
-    pub async fn send(&mut self, p: &Packet) -> Result<()> {
-        let io = if p.kind.feedback() {
-            self.control()
-        } else {
-            &mut self.video
-        };
-        transport::write(&mut io.tx, p).await
+    pub async fn send(&mut self, packet: &Packet) -> Result<()> {
+        match &mut self.backend {
+            Backend::Peer(p) => p.io.send(packet).await,
+            Backend::Private(p) => {
+                let io = if packet.kind.feedback() {
+                    p.feedback.as_mut().unwrap_or(&mut p.video)
+                } else {
+                    &mut p.video
+                };
+                transport::write(&mut io.tx, packet).await
+            }
+        }
     }
     pub async fn release(&mut self, id: u64, keys: Vec<Packet>) -> Result<()> {
         for p in keys {
@@ -245,9 +279,99 @@ impl Links {
         }
         self.send(&Packet::new(Kind::Release, id, nonce()?, [])?)
             .await?;
-        let tx = &mut self.control().tx;
-        tx.finish().map_err(|_| Error::Transport)?;
-        tx.stopped().await.map_err(|_| Error::Transport)?;
-        Ok(())
+        match &mut self.backend {
+            Backend::Peer(p) => p.io.finish(Lane::Control).await,
+            Backend::Private(p) => {
+                let tx = &mut p.feedback.as_mut().unwrap_or(&mut p.video).tx;
+                tx.finish().map_err(|_| Error::Transport)?;
+                tx.stopped().await.map_err(|_| Error::Transport)?;
+                Ok(())
+            }
+        }
     }
+}
+
+async fn received(io: &Pipes, lane: Lane, id: u64) -> Result<Packet> {
+    let packet = io.receive(lane).await?;
+    if packet.session != id {
+        return Err(Error::State);
+    }
+    Ok(packet)
+}
+fn spawn_peer(io: Arc<Pipes>, lane: Lane, id: u64, limit: usize) -> (JoinHandle<()>, Inbox) {
+    let (sender, inbox) = mpsc::channel(limit);
+    let task = tokio::spawn(async move {
+        loop {
+            let result = received(&io, lane, id).await;
+            let failed = result.is_err();
+            if sender.send(result).await.is_err() || failed {
+                break;
+            }
+        }
+    });
+    (task, inbox)
+}
+
+pub(super) async fn direct(
+    node: Arc<Node>,
+    target: Destination,
+    options: &Options,
+) -> Result<Joined> {
+    let io = node.dial(&target).await?;
+    let id = nonce()?;
+    let overlay = io.sample().is_none_or(|p| p.kind != PathKind::Lan);
+    // The v3 ALPN authenticates the transport. Payloads retain the v2 codec,
+    // statistics and consent grammar. No synthetic overlay-address flag.
+    let offered = options.offered(false);
+    io.send(&Packet::new(Kind::Hello, id, 1, offered.to_be_bytes())?)
+        .await?;
+    let challenge = received(&io, Lane::Primary, id).await?;
+    if challenge.kind != Kind::Sharing {
+        return Err(Error::Stopped);
+    }
+    let generation = Reader(&challenge.body).id()?;
+    if options.returning.is_some_and(|g| g != generation) {
+        return Err(Error::Stopped);
+    }
+    io.send(&challenge).await?;
+    let reply = received(&io, Lane::Primary, id).await?;
+    if reply.kind == Kind::Close {
+        return Err(Error::Stopped);
+    }
+    let (view, flags) = Revision::V3.parse_reply(&reply, offered)?;
+    let required = cap::FEEDBACK | cap::SESSION;
+    if flags & required != required {
+        return Err(Error::Unsupported);
+    }
+    let join = Packet::new(Kind::FeedbackJoin, id, 1, [])?;
+    io.send(&join).await?;
+    if received(&io, Lane::Control, id).await? != join {
+        return Err(Error::Trust);
+    }
+    if flags & cap::AUDIO != 0 {
+        io.send(&Packet::new(Kind::AudioJoin, id, 1, [])?).await?;
+    }
+    let (video, main_in) = spawn_peer(io.clone(), Lane::Primary, id, 3);
+    let (control, feedback_in) = spawn_peer(io.clone(), Lane::Control, id, 16);
+    let audio = (flags & cap::AUDIO != 0).then(|| {
+        let (reader, inbox) = spawn_peer(io.clone(), Lane::Audio, id, 6);
+        Audio { reader, inbox }
+    });
+    let links = Links {
+        backend: Backend::Peer(Peer {
+            io,
+            readers: vec![video, control],
+        }),
+        main_in,
+        feedback_in: Some(feedback_in),
+        audio,
+    };
+    Ok(Joined {
+        overlay,
+        id,
+        view,
+        sharing: Some(generation),
+        flags,
+        links,
+    })
 }

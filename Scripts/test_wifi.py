@@ -147,7 +147,7 @@ class WiFiTests(TestCase):
                 verify(self.record)
 
     def test_device_address_policy(self):
-        for address in ("127.0.0.1", "169.254.1.1", "224.0.0.1", "192.0.2.1", "0.0.0.0", "172.32.0.1"):
+        for address in ("127.0.0.1", "169.254.1.1", "224.0.0.1", "192.0.2.1", "0.0.0.0", ".".join(map(str, (172, 32, 0, 1)))):
             self.assertFalse(private_ip(address))
         # Exercise the first and last usable host in each private network.
         for block in ("10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16"):

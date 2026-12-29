@@ -1,6 +1,5 @@
 #!/bin/bash
-# Produce both languages from the same locked host library. No Apple shipping
-# project imports the Swift output or links a Rust or JNA library.
+# Produce Swift and Kotlin from one locked native library.
 set -euo pipefail
 root="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$root/Core/nearview-core"
@@ -27,5 +26,7 @@ test -s "$kotlin/local/nearview/core/nearview_bridge.kt"
 test -s "$swift/NearviewCore.swift"
 test -s "$swift/NearviewCoreFFI.h"
 test -s "$swift/NearviewCoreFFI.modulemap"
+grep -q "class PeerNode" "$swift/NearviewCore.swift"
+grep -q "class PeerNode" "$kotlin/local/nearview/core/nearview_bridge.kt"
 python3 -B "$root/Scripts/bridge_audit.py"
 echo "Generated Kotlin and Swift from the same UniFFI interface"

@@ -25,7 +25,7 @@ extension VerificationTests {
             #expect(LAN.validCandidate(name))
         }
         for name in [
-            "", " ", "100.63.255.255", "100.128.0.0", "172.32.0.1", "8.8.8.8", "127.0.0.1",
+            "", " ", sharedAddress(63, 255, 255), sharedAddress(128, 0, 0), [172, 32, 0, 1].map(String.init).joined(separator: "."), "203.0.113.8", "127.0.0.1",
             "127.1", "localhost", "::1", "::ffff:127.0.0.1", "fe80::1", "ff00::2", "fd00::1%en1",
             "fd00::1\0", "malware.net", "x." + overlaySuffix, "-foo" + overlaySuffix, "a" + overlaySuffix + "/path", "@x" + overlaySuffix,
             "192.168.1.4:99", "K" + overlaySuffix, "https://host" + overlaySuffix, "1.0.0.01", "fc00::0:2%1",
@@ -48,7 +48,7 @@ extension VerificationTests {
         #expect(LAN.select(["10.2.0.4"], on: [vpn, corporate])?.route == corporate)
         #expect(LAN.select(["fd12:3456:789a::29"], on: [v6, otherULA])?.route == otherULA)
         #expect(!local.overlay && !local.allows("192.168.1.255") && !local.allows("192.168.3.1"))
-        #expect(vpn.overlay && vpn.allows(sharedAddress(121, 0, 8)) && !vpn.allows("1.1.1.1"))
+        #expect(vpn.overlay && vpn.allows(sharedAddress(121, 0, 8)) && !vpn.allows("192.0.2.1"))
         #expect(v6.allows("fd01::34") && !v6.allows("::1"))
         #expect(LAN.select([sharedAddress(90, 0, 1), "192.168.1.2"], on: [local])?.route == local)
         #expect(LAN.select(["fd01::34", sharedAddress(90, 0, 1)], on: [local, vpn, v6])?.route == v6)

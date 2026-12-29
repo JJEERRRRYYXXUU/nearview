@@ -12,6 +12,9 @@ import android.widget.FrameLayout
 import android.widget.LinearLayout
 import android.widget.TextView
 import local.nearview.core.SessionEvent
+import local.nearview.core.PeerPath
+import local.nearview.core.PeerRoute
+import kotlin.math.roundToInt
 
 /** A secure display slot that never extends into the controls or system bars.
  * The only pointer target is the aspect-fitted video rectangle. */
@@ -27,7 +30,17 @@ internal class SessionScreen(
     val root = FrameLayout(context).apply { setBackgroundColor(colors.base) }
     private val column = ui.column()
     private val stage = FrameLayout(context).apply { setBackgroundColor(Color.BLACK) }
-    val screen = SurfaceView(context).apply {
+    val screen = object : SurfaceView(context) {
+        // Observe the location only. The framework owns taps, long presses
+        // and accessibility actions, including cancellation and click timing.
+        override fun dispatchTouchEvent(event: MotionEvent): Boolean {
+            if (event.actionMasked == MotionEvent.ACTION_DOWN && width > 0 && height > 0) {
+                point = Dimensions(width, height).point(event.x, event.y)
+            }
+            if (event.actionMasked == MotionEvent.ACTION_CANCEL) point = null
+            return super.dispatchTouchEvent(event)
+        }
+    }.apply {
         setSecure(true)
         keepScreenOn = true
         contentDescription = "Shared desktop"
@@ -109,13 +122,6 @@ internal class SessionScreen(
     }
 
     private fun configurePointer() {
-        screen.setOnTouchListener { v, event ->
-            if (event.actionMasked == MotionEvent.ACTION_DOWN && v.width > 0 && v.height > 0) {
-                point = Dimensions(v.width, v.height).point(event.x, event.y)
-            }
-            if (event.actionMasked == MotionEvent.ACTION_CANCEL) point = null
-            false
-        }
         screen.setOnClickListener { click(false) }
         screen.setOnLongClickListener { click(true); true }
         screen.accessibilityDelegate = object : View.AccessibilityDelegate() {
@@ -181,11 +187,23 @@ internal class SessionScreen(
         audio.isEnabled = connected
     }
 
-    fun path(wan: Boolean, rttMs: UInt) {
-        val high = rttMs >= 80u
-        val link = if (wan) "WAN" else "LAN"
-        detail.text = (if (high) "⚠ " else "") + "$link · $rttMs ms"
-        detail.contentDescription = if (high) "High round trip time, $rttMs milliseconds. Possible relay." else detail.text
+    fun path(wan: Boolean, rttMs: UInt, active: PeerPath? = null) {
+        val ms = active?.rttMs?.roundToInt() ?: rttMs.toInt()
+        val high = ms >= 80
+        val link = when (active?.route) {
+            PeerRoute.LAN -> "LAN"
+            PeerRoute.DIRECT -> "Direct P2P"
+            PeerRoute.RELAY -> "Encrypted Relay"
+            null -> if (wan) "WAN" else "LAN"
+        }
+        val summary = (if (high) "⚠ " else "") + "$link · $ms ms"
+        detail.text = summary
+        detail.contentDescription = when {
+            active != null -> "$link, round trip $ms milliseconds, minimum " +
+                active.minimumMs.roundToInt() + ", queue delay " + active.queueMs.roundToInt() + " milliseconds"
+            high -> "High round trip time, $ms milliseconds. Possible relay."
+            else -> summary
+        }
         detail.setTextColor(if (high) colors.warning else colors.quiet)
         describeRole()
     }

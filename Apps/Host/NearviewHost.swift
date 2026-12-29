@@ -73,67 +73,93 @@ enum SourceMode: String, CaseIterable {
             }
         }
     }
+    @Published private(set) var peerMode = false
+    private var opening: Task<Void, Never>?
+
     func start(_ pairing: Pairing) {
-        guard !active, !pairing.busy, let identity = pairing.identity, let peer = pairing.saved, let target else {
-            return
-        }
+        guard !active, !pairing.busy, pairing.validPolicy, let peer = pairing.saved,
+            pairing.localPin != nil, let target
+        else { return }
+        let identity = pairing.identity
+        let route = pairing.direct ? nil : lan
+        let announce = advertise && !lan.loopback && !lan.overlay
+        peerMode = pairing.direct
         error = ""
         details = ""
-        do {
-            let spec = try target.video(preset: preset ?? .h264Realtime, mbps: mbps, fullRange: full)
-            let capture: CaptureKind =
-                mode == .display ? (bgra ? .displayBGRA : .display) : (bgra ? .windowBGRA : .window)
-            let arm = try ArmedHost(
-                lan: lan, identity: identity, peer: peer, advertise: advertise && !lan.loopback && !lan.overlay)
-            sharing = arm
-            active = true
-            status = "Starting"
-            showIndicator()
-            guard panel?.isVisible == true else { throw Fault.state }
-            safety = SessionGuard { [weak self, weak arm] cutoff in
-                DispatchQueue.main.async {
-                    guard let self, let arm, self.sharing === arm else { return }
-                    self.stop(cutoff)
-                }
-            }
-            timer = Timer.scheduledTimer(withTimeInterval: 1, repeats: true) { [weak self] _ in
-                Task { @MainActor in self?.stats() }
-            }
-            arm.onWaiting = { [weak self, weak arm] in
-                guard let self, let arm, self.sharing === arm else { return }
-                self.clearViewer()
-                self.status = self.returning ? "Waiting to reconnect" : "Waiting for viewer"
-            }
-            arm.onFailure = { [weak self, weak arm] _ in
-                guard let self, let arm, self.sharing === arm else { return }
-                self.stop()
-                self.error = "Sharing ended. Check the source, permissions and private network."
-            }
-            arm.start { [weak self, weak pairing] listener in
-                guard let self, self.sharing === listener, self.active, pairing?.saved == peer,
-                    self.panel?.isVisible == true, SessionGuard.onConsole, CGPreflightScreenCaptureAccess()
-                else { throw Fault.unauthorized }
-                let trace = try self.reports.openTrace(record: self.record)
-                self.trace = trace
-                trace.metrics?.configure(spec, capture: capture)
-                let source = try ScreenCaptureKitSource(
-                    selection: target, spec: spec, depth: self.depth, bgra: self.bgra, trace: trace)
-                let pub = try Publisher(
-                    source: source, spec: spec, lan: self.lan, identity: identity, peer: peer, trace: trace,
-                    audioEnabled: self.audioEnabled, profile: self.profile, preferHEVC: self.preset == nil,
-                    sharing: listener)
-                self.attach(pub, display: target.displayID, trace: trace)
-                return pub
-            }
-        } catch {
-            trace?.metrics?.issue(.fault(error as? Fault ?? .hardware))
+        active = true
+        status = "Starting"
+        showIndicator()
+        guard panel?.isVisible == true else {
             stop()
-            self.error = "Couldn’t start sharing. Check the selected source and network address."
+            return
+        }
+        timer = Timer.scheduledTimer(withTimeInterval: 1, repeats: true) { [weak self] _ in
+            Task { @MainActor in self?.stats() }
+        }
+        opening = Task { [weak self, weak pairing] in
+            guard let self, let pairing, !Task.isCancelled else { return }
+            do {
+                let spec = try target.video(preset: preset ?? .h264Realtime, mbps: mbps, fullRange: full)
+                let capture: CaptureKind =
+                    mode == .display ? (bgra ? .displayBGRA : .display) : (bgra ? .windowBGRA : .window)
+                let arm: ArmedHost
+                if let route, let identity {
+                    arm = try ArmedHost(lan: route, identity: identity, peer: peer, advertise: announce)
+                } else {
+                    let request = try pairing.preparePeer()
+                    let listener = try await request.listen()
+                    arm = ArmedHost(direct: listener)
+                }
+                guard !Task.isCancelled, active, pairing.saved == peer, panel?.isVisible == true,
+                    SessionGuard.onConsole, CGPreflightScreenCaptureAccess()
+                else {
+                    arm.stop()
+                    throw Fault.unauthorized
+                }
+                sharing = arm
+                safety = SessionGuard { [weak self, weak arm] cutoff in
+                    DispatchQueue.main.async {
+                        guard let self, let arm, self.sharing === arm else { return }
+                        self.stop(cutoff)
+                    }
+                }
+                arm.onWaiting = { [weak self, weak arm] in
+                    guard let self, let arm, self.sharing === arm else { return }
+                    self.clearViewer()
+                    self.status = self.returning ? "Waiting to reconnect" : "Waiting for viewer"
+                }
+                arm.onFailure = { [weak self, weak arm] _ in
+                    guard let self, let arm, self.sharing === arm else { return }
+                    self.stop()
+                    self.error = "Sharing ended. Check the source, permissions and network."
+                }
+                arm.start { [weak self, weak pairing] listener in
+                    guard let self, self.sharing === listener, self.active, pairing?.saved == peer,
+                        self.panel?.isVisible == true, SessionGuard.onConsole, CGPreflightScreenCaptureAccess()
+                    else { throw Fault.unauthorized }
+                    let trace = try self.reports.openTrace(record: self.record)
+                    self.trace = trace
+                    trace.metrics?.configure(spec, capture: capture)
+                    let source = try ScreenCaptureKitSource(
+                        selection: target, spec: spec, depth: self.depth, bgra: self.bgra, trace: trace)
+                    let pub = try Publisher(
+                        source: source, spec: spec, lan: route, identity: identity, peer: peer, trace: trace,
+                        audioEnabled: self.audioEnabled, profile: self.profile, preferHEVC: self.preset == nil,
+                        sharing: listener)
+                    self.attach(pub, display: target.displayID, trace: trace)
+                    return pub
+                }
+            } catch {
+                guard !Task.isCancelled else { return }
+                trace?.metrics?.issue(.fault(error as? Fault ?? .hardware))
+                stop()
+                self.error = "Couldn’t start sharing. Check the selected source, network and permissions."
+            }
         }
     }
     private func attach(_ pub: Publisher, display: CGDirectDisplayID?, trace: Trace) {
         publisher = pub
-        let bridge = HostControl(publisher: pub, display: lan.loopback ? nil : display, trace: trace)
+        let bridge = HostControl(publisher: pub, display: !peerMode && lan.loopback ? nil : display, trace: trace)
         control = bridge
         bridge.onPermission = { [weak self, weak pub] enabled in
             DispatchQueue.main.async {
@@ -155,7 +181,7 @@ enum SourceMode: String, CaseIterable {
                 self.viewing = true
                 self.returning = true
                 self.status = "View only"
-                self.canControl = pub.acceptsInput && self.mode == .display && !self.lan.loopback
+                self.canControl = pub.acceptsInput && self.mode == .display && (self.peerMode || !self.lan.loopback)
             }
         }
         pub.onStop = { [weak self, weak pub, weak bridge] reason in
@@ -198,8 +224,9 @@ enum SourceMode: String, CaseIterable {
             "\(publisher.spec.codecLabel) · \(hw) · \(publisher.spec.width) × \(publisher.spec.height) · \(trace.total(.encoded)) encoded · \(publisher.dropped) skipped"
         if viewing {
             if let path = trace.features.path.snapshot {
-                details += "\n\(path.linkReading) · RTT \(path.rttReading) · Target \(path.targetReading)"
-                if path.highRTT { details += "\n" + PathStatistics.relayHint }
+                let route = trace.features.path.transport?.route.rawValue ?? path.linkReading
+                details += "\n\(route) · RTT \(path.rttReading) · Target \(path.targetReading)"
+                if path.highRTT && !peerMode { details += "\n" + PathStatistics.relayHint }
                 details += "\n\(path.baselineReading)\n\(path.delayReading)\n\(path.dropReading)"
             }
             let f = trace.features.snapshot(for: .host)
@@ -236,6 +263,8 @@ enum SourceMode: String, CaseIterable {
         }
     }
     func stop(_ cutoff: Cutoff = .stop) {
+        opening?.cancel()
+        opening = nil
         let old = sharing
         sharing = nil
         safety = nil
@@ -246,6 +275,7 @@ enum SourceMode: String, CaseIterable {
         timer?.invalidate()
         timer = nil
         active = false
+        peerMode = false
         advertise = false
         viewing = false
         status = "Sharing is off"
@@ -334,7 +364,11 @@ private struct HostSession: View {
         VStack(alignment: .leading, spacing: 8) {
             Label("Session details", systemImage: "network").font(.headline)
             LabeledContent("Source", value: model.mode.rawValue)
-            LabeledContent("Host address", value: model.lan.address).monospacedDigit()
+            if model.peerMode {
+                LabeledContent("Connection", value: "Direct P2P (No VPN)")
+            } else {
+                LabeledContent("Host address", value: model.lan.address).monospacedDigit()
+            }
             if !model.details.isEmpty {
                 Text(model.details).monospacedDigit().foregroundStyle(.secondary).fixedSize(
                     horizontal: false, vertical: true)
@@ -355,7 +389,8 @@ struct HostView: View {
                 ? "Stop ends the session and releases held input."
                 : (model.returning
                     ? "Capture is paused. Your paired viewer can return in View Only."
-                    : "Connect from your paired viewer using the host address."))
+                    : (model.peerMode
+                        ? "Connect from your paired phone." : "Connect from your paired viewer using the host address.")))
             : "One source, one paired viewer. Sessions start view only."
         DesktopShell(heading, subtitle: sub, icon: "display.2", error: model.error) {
             if model.active {
@@ -366,25 +401,35 @@ struct HostView: View {
                         Picker(
                             "Listen on",
                             selection: Binding(
-                                get: { model.lan.address },
+                                get: { pairing.direct ? "p2p" : model.lan.address },
                                 set: { address in
-                                    model.lan = model.routes.first { $0.address == address } ?? .loopbackOnly
+                                    pairing.selectDirect(address == "p2p")
+                                    if pairing.direct {
+                                        model.advertise = false
+                                    } else {
+                                        model.lan = model.routes.first { $0.address == address } ?? .loopbackOnly
+                                    }
                                 })
                         ) {
+                            if pairing.supportsDirect {
+                                Text("Direct P2P (No VPN)").tag("p2p")
+                            }
                             ForEach(model.routes, id: \.address) { route in
                                 Text(route.label + " · " + route.address).tag(
                                     route.address)
                             }
                         }
-                        Button(action: model.refreshInterfaces) {
-                            Image(systemName: "arrow.clockwise")
-                        }.accessibilityLabel("Refresh addresses").help("Refresh addresses")
+                        if !pairing.direct {
+                            Button(action: model.refreshInterfaces) {
+                                Image(systemName: "arrow.clockwise")
+                            }.accessibilityLabel("Refresh addresses").help("Refresh addresses")
+                        }
                     }
-                    if model.lan.loopback {
-                        Text("To pair by QR code, select a LAN or overlay address.")
+                    if !pairing.direct && model.lan.loopback {
+                        Text("To pair by QR code, choose Direct P2P, a LAN address or an overlay address.")
                             .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
                     }
-                    if !model.lan.loopback && !model.lan.overlay {
+                    if !pairing.direct && !model.lan.loopback && !model.lan.overlay {
                         Toggle("Let iPhone viewers find this address", isOn: $model.advertise)
                         if model.advertise {
                             Text(
@@ -481,7 +526,10 @@ struct HostView: View {
                 Button("Stop") { model.stop() }.keyboardShortcut(.cancelAction).buttonStyle(StopStyle())
             } else {
                 Button("Start sharing") { model.start(pairing) }.buttonStyle(.borderedProminent)
-                    .disabled(!model.selectedSource || pairing.saved == nil || pairing.busy || model.loading)
+                    .disabled(
+                        !model.selectedSource || pairing.saved == nil || pairing.busy || !pairing.validPolicy
+                            || model.loading
+                    )
                     .keyboardShortcut(
                         .defaultAction)
             }

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Exercise local v0.1.0, pre-WAN and pre-reconnect libraries in both directions. No fetching or checkout."""
+"""Exercise the frozen releases and early v0.2 libraries in both directions. No fetching or checkout."""
 
 import os
 from pathlib import Path
@@ -86,6 +86,9 @@ def main():
     baseline = commit("v0.1.0")
     if baseline != commit("0dbb6f8d"):
         raise RuntimeError("Unexpected baseline tag")
+    frozen = commit("v0.2.0")
+    if frozen != b"6b61bfa59f018cca903b74703c113c3cd94bddd9":
+        raise RuntimeError("Unexpected v0.2.0 tag")
     (ROOT / ".build").mkdir(exist_ok=True)
     with tempfile.TemporaryDirectory(dir=ROOT / ".build", prefix="versions-") as temp:
         folder = Path(temp)
@@ -99,6 +102,7 @@ def main():
             (baseline, "v0.1.0", "v1"),
             (commit("10cd86c0b9e1"), "v0.2", "v2"),
             (commit("7a17337dfe2a"), "pre-return", "v2wan"),
+            (frozen, "v0.2.0", "v2final"),
         ]:
             source = folder / version
             source.mkdir()
@@ -107,7 +111,7 @@ def main():
             )
             subprocess.run(["tar", "-xf", "-", "-C", source], input=archive, check=True)
             old = folder / label
-            build(source, old, current=False, wan=version == "v2wan")
+            build(source, old, current=False, wan=version in {"v2wan", "v2final"})
             for host, viewer in ((old, current), (current, old)):
                 for codec in ("h264", "hevc"):
                     run_pair(host, viewer, codec, version)

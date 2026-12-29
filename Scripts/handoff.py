@@ -19,7 +19,7 @@ ANDROID_FILES = {
     "Apps/AndroidViewer/gradle/wrapper/gradle-wrapper.properties", "Apps/AndroidViewer/gradle.properties",
 }
 FOLDERS = {"Apps", "Core", "Sources", "Tests", "Scripts", "Nearview.xcodeproj", "Benchmarks"}
-ROOT_FILES = {".gitattributes", ".gitignore", ".swift-format", "altstore-source.json", "LICENSE", "Package.swift"}
+ROOT_FILES = {".gitattributes", ".gitignore", ".swift-format", "altstore-source.json", "LICENSE", "NOTICE", "Package.swift"}
 TYPES = {".swift", ".py", ".sh", ".pbxproj", ".xcscheme", ".plist", ".json", ".csv", ".md"}
 
 
@@ -57,7 +57,7 @@ def source_index():
         else:
             check(
                 path in {".github/workflows/ci.yml", ".github/workflows/release.yml"}
-                or path in ANDROID_FILES
+                or path in ANDROID_FILES or path == "THIRD_PARTY/iroh-BSD3"
                 or (p.parts[:2] == ("Core", "nearview-core") and p.suffix in {".rs", ".toml", ".lock"})
                 or (p.parts[:2] == ("Apps", "AndroidViewer") and p.suffix in {".kt", ".kts", ".xml"})
                 or (p.parts[0] in FOLDERS and (p.suffix in TYPES or path == "Apps/PhoneViewer/Signing.xcconfig")),

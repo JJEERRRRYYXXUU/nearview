@@ -13,6 +13,9 @@ import javax.crypto.SecretKey
 import javax.crypto.spec.GCMParameterSpec
 import local.nearview.core.Device
 import local.nearview.core.Peer
+import local.nearview.core.PeerKey
+import local.nearview.core.peerTarget
+import local.nearview.core.validPeerPolicy
 import local.nearview.core.reviewedPeer
 import org.json.JSONArray
 import org.json.JSONObject
@@ -41,7 +44,7 @@ internal object SealedRecord {
     }
 }
 
-/** The Android Keystore holds a non-exportable wrapping key. P-256 key bytes
+/** The Android Keystore holds a non-exportable wrapping key. P-256 and Ed25519 seeds
  * exist only in the native session and while sealing/opening the identity.
  * Only explicit pairing may create a new peer record. */
 internal class Vault(private val context: Context) {
@@ -116,18 +119,55 @@ internal class Vault(private val context: Context) {
         }
     }
 
+    @Synchronized fun endpointKey(): PeerKey {
+        val record = read(ENDPOINT)
+        if (record != null) {
+            try { return PeerKey.restore(record) } finally { record.fill(0) }
+        }
+        // A partial restore must never rotate a trusted endpoint.
+        check(peer()?.direct != true)
+        val key = PeerKey.generate()
+        try {
+            save(ENDPOINT, key.recordForKeystore())
+            return key
+        } catch (e: Exception) {
+            key.close()
+            throw e
+        }
+    }
+
+    private fun validate(peer: Peer): Peer = if (peer.direct) {
+        peerTarget(peer.address).also { require(it == peer) }
+    } else reviewedPeer(peer.address, peer.port, peer.fingerprint)
+
     @Synchronized fun peer(): Peer? {
         val fields = read(PEER)?.let { JSONObject(it.decodeToString()) } ?: return null
         val port = fields.getInt("port")
         require(port in 1..65535)
-        return reviewedPeer(fields.getString("address"), port.toUShort(), fields.getString("pin"))
+        return validate(Peer(fields.getString("address"), port.toUShort(), fields.getString("pin")))
     }
 
-    @Synchronized fun remember(peer: Peer) {
+    @Synchronized fun policy(): String {
+        val fields = read(PEER)?.let { JSONObject(it.decodeToString()) } ?: return "auto"
+        return fields.optString("policy", "auto").also { require(validPeerPolicy(it)) }
+    }
+
+    @Synchronized fun remember(peer: Peer, policy: String = "auto") {
         check(peer() == null)
-        val validated = reviewedPeer(peer.address, peer.port, peer.fingerprint)
+        writePeer(validate(peer), policy)
+    }
+
+    @Synchronized fun updatePolicy(peer: Peer, policy: String) {
+        check(peer.direct && peer() == peer)
+        writePeer(peer, policy)
+    }
+
+    private fun writePeer(validated: Peer, policy: String) {
+        require(validPeerPolicy(policy))
+        if (validated.direct) check(file(ENDPOINT).baseFile.exists())
         val fields = JSONObject().put("address", validated.address)
             .put("port", validated.port.toInt()).put("pin", validated.fingerprint)
+        if (validated.direct) fields.put("policy", policy)
         save(PEER, fields.toString().toByteArray())
     }
 
@@ -153,7 +193,8 @@ internal class Vault(private val context: Context) {
         const val IDENTITY = "identity.v1"
         const val PEER = "peer.v1"
         const val MACROS = "macros.v1"
-        val names = listOf(PEER, MACROS, IDENTITY)
+        const val ENDPOINT = "endpoint.v3"
+        val names = listOf(PEER, MACROS, IDENTITY, ENDPOINT)
     }
 }
 

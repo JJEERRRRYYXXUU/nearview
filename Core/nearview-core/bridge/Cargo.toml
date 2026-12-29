@@ -13,3 +13,4 @@ crate-type = ["cdylib", "rlib"]
 nearview-core = { path = ".." }
 uniffi = { workspace = true, features = ["macro-scaffolding"] }
 thiserror = "2"
+tokio = { version = "1", features = ["rt-multi-thread", "time", "net"] }

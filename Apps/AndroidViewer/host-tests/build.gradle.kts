@@ -57,6 +57,9 @@ tasks.compileKotlin { dependsOn(":generateBindings") }
 tasks.test {
     // A native-only fix can leave every generated Kotlin byte unchanged.
     inputs.file(nativeTarget.resolve("debug").resolve(System.mapLibraryName("nearview_bridge")))
+    val vectors = checkout.resolve("Tests/Fixtures/CoreParity.json")
+    inputs.file(vectors)
+    systemProperty("nearview.vectors", vectors.absolutePath)
     outputs.dir(layout.buildDirectory.dir("previews"))
     maxHeapSize = "3g"
     maxParallelForks = 1

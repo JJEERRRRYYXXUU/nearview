@@ -41,7 +41,8 @@ internal class Panels(
                 muted = it
                 change(muted, volume)
             })
-            val status = ui.label("Volume · $volume%", 17, true)
+            fun volumeLabel() = "Volume · $volume%"
+            val status = ui.label(volumeLabel(), 17, true)
             val bar = SeekBar(context).apply {
                 id = View.generateViewId()
                 max = 100
@@ -52,7 +53,7 @@ internal class Panels(
                     override fun onProgressChanged(slider: SeekBar, value: Int, fromUser: Boolean) {
                         if (!fromUser) return
                         volume = value
-                        status.text = "Volume · $value%"
+                        status.text = volumeLabel()
                         contentDescription = "Mac audio volume, $value percent"
                         change(muted, volume)
                     }
@@ -182,8 +183,9 @@ internal class Panels(
             if (old != null) {
                 val remove = ui.button("Delete macro", Style.DANGER) {}
                 remove.setOnClickListener {
-                    remove.text = "Confirm deletion"
-                    remove.contentDescription = "Confirm deletion"
+                    val confirmation = "Confirm deletion"
+                    remove.text = confirmation
+                    remove.contentDescription = confirmation
                     remove.setOnClickListener { update(values.filterIndexed { i, _ -> i != index }) }
                 }
                 add(remove, top = 12)

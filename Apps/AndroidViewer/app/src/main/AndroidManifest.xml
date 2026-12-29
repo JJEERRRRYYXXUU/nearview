@@ -10,6 +10,7 @@
         android:label="Nearview"
         android:allowBackup="false"
         android:fullBackupContent="false"
+        android:dataExtractionRules="@xml/no_extraction"
         android:usesCleartextTraffic="false"
         android:icon="@drawable/ic_nearview"
         android:theme="@android:style/Theme.Material.Light.NoActionBar"

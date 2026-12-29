@@ -19,6 +19,7 @@ def main():
     parser.add_argument("--dark", action="store_true")
     parser.add_argument("--reduce-motion", action="store_true")
     parser.add_argument("--audit", action="store_true", help="Audit editor and controls, retain native captures")
+    parser.add_argument("--p2p", action="store_true", help="Check the linked v3 pairing form")
     args = parser.parse_args()
     OUT.mkdir(exist_ok=True, parents=True)
     model = "com.apple.CoreSimulator.SimDeviceType." + args.model.replace(" ", "-")
@@ -27,7 +28,7 @@ def main():
     with tempfile.TemporaryDirectory(dir=OUT, prefix="ui-") as tree:
         project = Path(tree)
         expectations = "mock" + ("-ax5" if args.accessibility_type else "") + ("-reduce" if args.reduce_motion else "")
-        make_project(project, "", "local.nearview.touchchecks", expectations, simulator=True)
+        make_project(project, "", "local.nearview.touchchecks", expectations, simulator=True, direct=args.p2p)
         device = sim("create", "Nearview Controls", model, runtime)
         try:
             sim("boot", device)
@@ -42,10 +43,12 @@ def main():
             print("Control results", folder, flush=True)
             log = folder / "touch-tests.log"
             test = "testEditorAccessibility" if args.audit or args.accessibility_type or args.reduce_motion else "testDevBar"
+            if args.p2p:
+                test = "testDirectSetup"
             command = [
                 "xcodebuild", "-project", "Nearview.xcodeproj", "-scheme", "NearviewPhone",
                 "-configuration", "Release", "-sdk", "iphonesimulator", "-destination",
-                "platform=iOS Simulator,id=" + device, "-derivedDataPath", str(OUT / "touch-build"),
+                "platform=iOS Simulator,id=" + device, "-derivedDataPath", str(OUT / ("touch-build-v3" if args.p2p else "touch-build")),
                 "-disableAutomaticPackageResolution", "-parallel-testing-enabled", "NO",
                 "-only-testing:NearviewGestures/CompanionControls/" + test,
                 "-resultBundlePath", str(folder / "controls.xcresult"),
@@ -69,13 +72,13 @@ def main():
                 finally:
                     if result.poll() is None:
                         result.terminate()
-            if (folder / "controls.xcresult").is_dir() and test == "testEditorAccessibility":
+            if (folder / "controls.xcresult").is_dir() and test != "testDevBar":
                 subprocess.run(["xcrun", "xcresulttool", "export", "attachments", "--path",
                                 str(folder / "controls.xcresult"), "--output-path", str(folder / "captures")],
                                check=True, timeout=60, stdout=subprocess.DEVNULL)
             check(result.returncode == 0 and test in log.read_text() and "Executed 1 test" in log.read_text(),
                   "Check touch-tests.log")
-            print("Dev Bar XCUITest passed on", args.model, "iOS", args.runtime)
+            print(test, "XCUITest passed on", args.model, "iOS", args.runtime)
         finally:
             subprocess.run(["xcrun", "simctl", "shutdown", device], check=False, capture_output=True, timeout=90)
             sim("delete", device, timeout=90)

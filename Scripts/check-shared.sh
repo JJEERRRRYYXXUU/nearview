@@ -9,6 +9,19 @@ case "$#" in
     *) echo "Usage: bash Scripts/check-shared.sh [--apk]" >&2; exit 2 ;;
 esac
 
+# Resolve a locally installed SDK for this process only. Never move a
+# configured build to a different SDK or write an absolute path into Git.
+if "$apk" && [ -z "${ANDROID_HOME:-}" ] && [ -z "${ANDROID_SDK_ROOT:-}" ] &&
+    [ ! -f Apps/AndroidViewer/local.properties ] && [ "$(uname -s)" = Darwin ]; then
+    sdk="$HOME/Library/Android/sdk"
+    if [ ! -d "$sdk" ] && command -v brew >/dev/null; then
+        sdk="$(brew --prefix)/share/android-commandlinetools"
+    fi
+    if [ -f "$sdk/platforms/android-35/android.jar" ] && [ -d "$sdk/ndk/27.2.12479018" ]; then
+        export ANDROID_HOME="$sdk"
+    fi
+fi
+
 tools="$PWD/.build/toolchains"
 if [ -x "$tools/cargo/bin/rustup" ] && [ -d "$tools/rustup" ]; then
     export RUSTUP_HOME="$tools/rustup" CARGO_HOME="$tools/cargo"
@@ -56,4 +69,5 @@ cd Apps/AndroidViewer
 ./gradlew --no-daemon --console=plain -PjvmOnly :host-tests:test --rerun-tasks
 if "$apk"; then
     ./gradlew --no-daemon --console=plain :app:assembleDebug :app:testDebugUnitTest
+    python3 -B ../../Scripts/check-android-apk.py
 fi

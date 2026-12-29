@@ -11,6 +11,8 @@ import kotlin.concurrent.thread
 import local.nearview.core.Device
 import local.nearview.core.EndReason
 import local.nearview.core.Peer
+import local.nearview.core.PeerKey
+import local.nearview.core.PeerNode
 import local.nearview.core.Session
 import local.nearview.core.SessionEvent
 import local.nearview.core.ViewerException
@@ -21,6 +23,8 @@ internal class ViewerWorker(
     context: Context,
     private val device: Device,
     private val peer: Peer,
+    private val key: PeerKey,
+    private val policy: String,
     private val surface: Surface,
     private val returning: ULong?,
     private val allowHevc: Boolean,
@@ -67,6 +71,8 @@ internal class ViewerWorker(
     private fun work() {
         if (end.get() != null) return
         val video = HardwareVideo(surface)
+        var node: PeerNode? = null
+        var watch: PathWatch? = null
         var failure = SessionEvent.Ended(false, "Video unavailable. Try H.264 or a lower resolution on the Mac.")
         try {
             if (!HardwareVideo.supports(false)) {
@@ -75,7 +81,13 @@ internal class ViewerWorker(
             }
             val hevc = allowHevc && HardwareVideo.supports(true)
             if (end.get() != null || !surface.isValid) return
-            val session = device.connect(peer, hevc, wantSound, returning)
+            val session = if (peer.direct) {
+                val endpoint = key.viewer(policy)
+                node = endpoint
+                if (end.get() != null) return
+                watch = PathWatch(app) { endpoint.notifyNetworkChange() }
+                endpoint.connect(peer, hevc, wantSound, returning)
+            } else device.connect(peer, hevc, wantSound, returning)
             active = session
             end.get()?.let { session.stop(it); return }
             while (end.get() == null) {
@@ -122,9 +134,9 @@ internal class ViewerWorker(
         } catch (_: ViewerException.Trust) {
             failure = SessionEvent.Ended(false, "Identity check failed. Compare the paired fingerprints.")
         } catch (_: ViewerException.Address) {
-            failure = SessionEvent.Ended(false, "Use the paired Mac’s private address.")
+            failure = SessionEvent.Ended(false, if (peer.direct) "Check the relay policy." else "Use the paired Mac’s private address.")
         } catch (_: ViewerException.Offline) {
-            failure = SessionEvent.Ended(true, "Mac unreachable. Check the private network.")
+            failure = SessionEvent.Ended(true, "Mac unreachable. Check sharing and the network.")
         } catch (_: ViewerException) {
             failure = SessionEvent.Ended(false, "Session ended. Connect again from View Only.")
         } catch (_: Exception) {
@@ -133,9 +145,13 @@ internal class ViewerWorker(
             val session = active
             active = null
             runCatching { session?.stop(end.get() ?: EndReason.DISCONNECT) }
+            watch?.close()
             silence()
             video.close()
             runCatching { session?.close() }
+            // The Rust viewer retains its endpoint while sending final
+            // reverse key transitions. Closing this wrapper drops one owner.
+            runCatching { node?.close() }
             report(failure)
         }
     }

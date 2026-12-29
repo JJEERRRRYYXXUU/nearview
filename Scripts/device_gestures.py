@@ -18,13 +18,16 @@ from device import BUILD, REPORTS, Device, check, signing, stage
 TARGET = "NearviewGestures"
 
 
-def make_project(folder, team, bundle, request, simulator=False):
+def make_project(folder, team, bundle, request, simulator=False, direct=False):
     """Generate both test targets in a disposable tree. Never edit the real scheme."""
     stage(folder, generate=False)
     if simulator:
-        shutil.copyfile(
-            folder / "Tests/Fixtures/Simulator/Interaction.swift", folder / "Apps/PhoneViewer/Application.swift"
-        )
+        if direct:
+            apple = Path(__file__).resolve().parents[1] / ".build/apple"
+            check((apple / "NearviewCoreFFI.xcframework").is_dir(), "Build the Apple core first")
+            shutil.copytree(apple, folder / ".build/apple")
+        entry = "PeerSetup.swift" if direct else "Interaction.swift"
+        shutil.copyfile(folder / "Tests/Fixtures/Simulator" / entry, folder / "Apps/PhoneViewer/Application.swift")
     previous = Path.cwd()
     try:
         base = runpy.run_path(str(folder / "Scripts/project.py"))

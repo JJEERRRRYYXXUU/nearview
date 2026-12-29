@@ -152,7 +152,11 @@ struct PhoneScene: View {
     private var retryTask: Task<Void, Never>?
     @Published private(set) var reconnecting = false
     private func endpoint(_ pairing: Pairing) -> ViewerReturn.Endpoint? {
-        guard let local = pairing.identity?.pin, let peer = pairing.saved else { return nil }
+        guard let local = pairing.localPin, let peer = pairing.saved else { return nil }
+        if pairing.direct {
+            guard let saved = pairing.destination else { return nil }
+            return .init(address: saved, port: 49515, viewer: local, host: peer)
+        }
         return .init(address: address, port: port, viewer: local, host: peer)
     }
     func connect(_ pairing: Pairing) {
@@ -160,7 +164,7 @@ struct PhoneScene: View {
             endpoint(pairing) != nil
         else { return }
         endSearch()
-        guard LAN.validCandidate(address) else {
+        guard pairing.direct || LAN.validCandidate(address) else {
             message = "Enter a private IP or MagicDNS name. This phone cannot use loopback."
             return
         }
@@ -178,6 +182,34 @@ struct PhoneScene: View {
             return
         }
         message = ""
+        if pairing.direct {
+            resolving = true
+            lookup = Task { [weak self, weak pairing] in
+                guard let self, let pairing, !Task.isCancelled else { return }
+                do {
+                    let request = try pairing.preparePeer()
+                    let channel = try await request.dial()
+                    guard !Task.isCancelled, !self.veiled, self.endpoint(pairing) == destination,
+                        self.receiver == nil, self.rendererReady
+                    else {
+                        channel.disconnect()
+                        if !Task.isCancelled { self.disconnect() }
+                        return
+                    }
+                    self.resolving = false
+                    let stream = try Receiver(
+                        peer: request.target.pin, trace: Trace.session(record: self.record, role: "phone"),
+                        direct: channel, offersInput: true, resuming: self.returning.generation)
+                    try self.prepare(stream)
+                    self.watchPaths(for: stream, tunnel: false)
+                    stream.start()
+                } catch {
+                    guard !Task.isCancelled else { return }
+                    self.failed(error as? Fault ?? .transport)
+                }
+            }
+            return
+        }
         if !LAN.isPrivateName(destination.address) {
             open(pairing, host: destination.address)
             return
@@ -223,6 +255,7 @@ struct PhoneScene: View {
             scheduleReturn(after: delay)
             return
         }
+        let direct = activePairing?.direct == true
         disconnect()
         switch why {
         case .localNetworkDenied:
@@ -231,7 +264,11 @@ struct PhoneScene: View {
             message = "Sharing ended on the Mac."
         case .closed: message = "The host ended the session."
         case .hardware: message = "Video decoding is unavailable. Try H.264 RealTime on the host."
-        default: message = "Check the host, Wi-Fi or VPN, then reconnect."
+        default:
+            message =
+                direct
+                ? "Check sharing on the Mac and the relay policy, then reconnect."
+                : "Check the host, Wi-Fi or VPN, then reconnect."
         }
     }
     private func scheduleReturn(after delay: Int) {
@@ -256,6 +293,10 @@ struct PhoneScene: View {
         pathState = MobilePathState(tunnel: tunnel)
         let watcher = NWPathMonitor()
         watcher.pathUpdateHandler = { [weak self, weak stream] path in
+            if let stream, stream.isDirect {
+                stream.notifyNetworkChange()
+                return
+            }
             let change = MobilePathState.Observation.path(
                 wifi: path.usesInterfaceType(.wifi), cellular: path.usesInterfaceType(.cellular),
                 other: path.usesInterfaceType(.other), expensive: path.isExpensive, available: path.status == .satisfied
@@ -342,8 +383,9 @@ struct PhoneScene: View {
         let hw = receiver.hardware.map { $0 ? "HW" : "SW" } ?? (receiver.trace.total(.decoded) > 0 ? "HW unknown" : "…")
         let path = receiver.trace.features.path.snapshot
         let rtt = path?.rttReading ?? "—"
-        let link = path?.link == .wan ? "WAN" : "LAN"
-        highRTT = path?.highRTT ?? false
+        let active = receiver.trace.features.path.transport
+        let link = active?.route.rawValue ?? (path?.link == .wan ? "WAN" : "LAN")
+        highRTT = active == nil && path?.highRTT == true
         let thermal = ProcessInfo.processInfo.thermalState
         receiver.trace.mark(.thermal, count: thermal.rawValue)
         let charge = UIDevice.current.batteryLevel
@@ -470,6 +512,8 @@ private struct ReconnectingPhone: View {
 }
 
 struct ConnectPhone: View {
+    @Environment(\.verticalSizeClass) private var verticalSize
+    @Environment(\.dynamicTypeSize) private var typeSize
     @ObservedObject var model: PhoneModel
     @ObservedObject var pairing: Pairing
     @FocusState private var editing: Bool
@@ -481,49 +525,71 @@ struct ConnectPhone: View {
     var body: some View {
         NavigationStack {
             Form {
-                Section {
-                    TextField("Private IP or MagicDNS name", text: $model.address, axis: .vertical)
-                        .lineLimit(1...5).submitLabel(.done)
-                        // The vertical editor can inherit the form's much larger font
-                        // and visually hyphenate a hostname during comparison.
-                        .font(.system(size: min(addressSize, 27), design: .monospaced))
-                        .accessibilityLabel("Private IP or MagicDNS name")
-                        .accessibilityShowsLargeContentViewer()
-                        .keyboardType(.asciiCapable).textInputAutocapitalization(.never).textContentType(nil)
-                        .autocorrectionDisabled()
-                        .focused($editing).disabled(model.receiver != nil || model.resolving)
-                    if model.receiver == nil && !model.resolving {
-                        if model.searching {
-                            HStack {
-                                ProgressView()
-                                Text("Looking on Wi-Fi…")
-                                Spacer()
-                                Button("Cancel") { model.endSearch() }
-                            }
-                        } else {
-                            Button("Find nearby hosts") {
-                                editing = false
-                                model.findHosts()
-                            }
-                        }
-                        ForEach(model.suggestions, id: \.self) { address in
-                            Button {
-                                model.address = address
-                                model.endSearch()
-                            } label: {
-                                Label(address, systemImage: "desktopcomputer").fontDesign(.monospaced)
-                            }.accessibilityHint("Fills in the address. Check it against the host before connecting.")
-                        }
-                        if !model.searchNote.isEmpty {
-                            Text(model.searchNote).font(.footnote).foregroundStyle(.secondary)
-                        }
+                if pairing.supportsDirect {
+                    Section {
+                        SetupMenu(
+                            "Connection",
+                            selection: Binding(
+                                get: { pairing.direct },
+                                set: {
+                                    editing = false
+                                    model.endSearch()
+                                    model.message = ""
+                                    pairing.selectDirect($0)
+                                }),
+                            title: pairing.direct ? "Direct P2P (No VPN)" : "LAN or overlay"
+                        ) {
+                            Text("Direct P2P (No VPN)").tag(true)
+                            Text("LAN or overlay").tag(false)
+                        }.disabled(model.receiver != nil || model.resolving || pairing.busy)
                     }
-                } header: {
-                    Text("LAN or overlay")
-                } footer: {
-                    Text(
-                        "Enter a private address, scan a code or find a nearby Mac on Wi-Fi."
-                    )
+                }
+                if !pairing.direct {
+                    Section {
+                        TextField("Private IP or MagicDNS name", text: $model.address, axis: .vertical)
+                            .lineLimit(1...5).submitLabel(.done)
+                            // The vertical editor can inherit the form's much larger font
+                            // and visually hyphenate a hostname during comparison.
+                            .font(.system(size: min(addressSize, 27), design: .monospaced))
+                            .accessibilityLabel("Private IP or MagicDNS name")
+                            .accessibilityShowsLargeContentViewer()
+                            .keyboardType(.asciiCapable).textInputAutocapitalization(.never).textContentType(nil)
+                            .autocorrectionDisabled()
+                            .focused($editing).disabled(model.receiver != nil || model.resolving)
+                        if model.receiver == nil && !model.resolving {
+                            if model.searching {
+                                HStack {
+                                    ProgressView()
+                                    Text("Looking on Wi-Fi…")
+                                    Spacer()
+                                    Button("Cancel") { model.endSearch() }
+                                }
+                            } else {
+                                Button("Find nearby hosts") {
+                                    editing = false
+                                    model.findHosts()
+                                }
+                            }
+                            ForEach(model.suggestions, id: \.self) { address in
+                                Button {
+                                    model.address = address
+                                    model.endSearch()
+                                } label: {
+                                    Label(address, systemImage: "desktopcomputer").fontDesign(.monospaced)
+                                }.accessibilityHint(
+                                    "Fills in the address. Check it against the host before connecting.")
+                            }
+                            if !model.searchNote.isEmpty {
+                                Text(model.searchNote).font(.footnote).foregroundStyle(.secondary)
+                            }
+                        }
+                    } header: {
+                        Text("LAN or overlay")
+                    } footer: {
+                        Text(
+                            "Enter a private address, scan a code or find a nearby Mac on Wi-Fi."
+                        )
+                    }
                 }
                 Section {
                     DevicePairing(
@@ -535,14 +601,21 @@ struct ConnectPhone: View {
                     .padding(.vertical, 8)
                 }
                 Section {
-                    Picker("Renderer", selection: $model.path) {
+                    SetupMenu("Renderer", selection: $model.path, title: model.path.rawValue) {
                         ForEach(RenderPath.allCases) { Text($0.rawValue).tag($0) }
                     }
-                    Toggle("Save timing trace locally", isOn: $model.record)
+                    Toggle(isOn: $model.record) {
+                        Text("Save local trace").fixedSize(horizontal: false, vertical: true)
+                    }
+                    .accessibilityHint("Saves timing measurements only on this iPhone")
                 }.disabled(model.receiver != nil || model.resolving)
 
             }
             .navigationTitle("Nearview")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar(verticalSize == .compact || typeSize.isAccessibilitySize ? .hidden : .visible, for: .navigationBar)
+            .toolbarBackground(Color(uiColor: .systemGroupedBackground), for: .navigationBar)
+            .toolbarBackground(.visible, for: .navigationBar)
             .scrollDismissesKeyboard(.interactively)
             .toolbar {
                 ToolbarItemGroup(placement: .keyboard) {
@@ -555,42 +628,42 @@ struct ConnectPhone: View {
                 }
             }
             .safeAreaInset(edge: .bottom) {
-                VStack(spacing: 8) {
-                    if model.rendererReady, !model.message.isEmpty {
-                        Label(model.message, systemImage: "exclamationmark.triangle").font(.footnote).fixedSize(
-                            horizontal: false, vertical: true)
-                    }
-                    if !model.rendererReady, model.metalState == .failed {
-                        Label("Metal is unavailable.", systemImage: "exclamationmark.triangle").font(.subheadline)
-                        ViewThatFits(in: .horizontal) {
-                            HStack(spacing: 24) { rendererActions }.fixedSize(horizontal: true, vertical: false)
-                            VStack(spacing: 4) { rendererActions }
-                        }.frame(maxWidth: .infinity)
-                    } else if !model.rendererReady && pairing.saved != nil {
-                        ProgressView("Preparing Metal…").frame(maxWidth: .infinity, minHeight: 44)
-                    } else if model.receiver == nil && pairing.saved == nil {
-                        Label("Pair with the Mac to connect", systemImage: "lock")
-                            .font(.subheadline).foregroundStyle(.secondary)
-                            .frame(maxWidth: .infinity, minHeight: 44)
-                    } else if model.receiver == nil && !model.resolving {
-                        Button {
-                            editing = false
-                            model.connect(pairing)
-                        } label: {
-                            Label(model.retry ? "Reconnect" : "Connect to Mac", systemImage: "lock.fill").frame(
-                                maxWidth: .infinity, minHeight: 28)
-                        }.buttonStyle(.borderedProminent).controlSize(.large).disabled(
-                            pairing.saved == nil || model.address.isEmpty || !model.rendererReady)
-                    } else {
-                        HStack {
-                            ProgressView()
-                            Text("Connecting…")
-                            Spacer()
-                            Button("Cancel", action: model.disconnect).controlSize(.large)
+                if pairing.saved != nil || model.metalState == .failed || !model.message.isEmpty || model.resolving {
+                    VStack(spacing: 8) {
+                        if model.rendererReady, !model.message.isEmpty {
+                            Label(model.message, systemImage: "exclamationmark.triangle").font(.footnote).fixedSize(
+                                horizontal: false, vertical: true)
                         }
-                    }
-                }.dynamicTypeSize(...DynamicTypeSize.xxxLarge)
-                    .padding(.horizontal, 20).padding(.vertical, 12).background(.bar)
+                        if !model.rendererReady, model.metalState == .failed {
+                            Label("Metal is unavailable.", systemImage: "exclamationmark.triangle").font(.subheadline)
+                            ViewThatFits(in: .horizontal) {
+                                HStack(spacing: 24) { rendererActions }.fixedSize(horizontal: true, vertical: false)
+                                VStack(spacing: 4) { rendererActions }
+                            }.frame(maxWidth: .infinity)
+                        } else if !model.rendererReady && pairing.saved != nil {
+                            ProgressView("Preparing Metal…").frame(maxWidth: .infinity, minHeight: 44)
+                        } else if model.receiver == nil && !model.resolving && pairing.saved != nil {
+                            Button {
+                                editing = false
+                                model.connect(pairing)
+                            } label: {
+                                Label(model.retry ? "Reconnect" : "Connect to Mac", systemImage: "lock.fill").frame(
+                                    maxWidth: .infinity, minHeight: 28)
+                            }.buttonStyle(.borderedProminent).controlSize(.large).disabled(
+                                pairing.saved == nil || (!pairing.direct && model.address.isEmpty)
+                                    || !pairing.validPolicy
+                                    || !model.rendererReady)
+                        } else if model.receiver != nil || model.resolving {
+                            HStack {
+                                ProgressView()
+                                Text("Connecting…")
+                                Spacer()
+                                Button("Cancel", action: model.disconnect).controlSize(.large)
+                            }
+                        }
+                    }.dynamicTypeSize(...DynamicTypeSize.xxxLarge)
+                        .padding(.horizontal, 20).padding(.vertical, 12).background(.bar)
+                }
             }
         }
     }

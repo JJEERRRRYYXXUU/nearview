@@ -230,7 +230,9 @@ pub struct AudioBlock {
 pub struct AudioClock {
     last: u64,
     stamp: u64,
+    arrival: u64,
     best: Option<i128>,
+    stable_late: u8,
     reset: bool,
 }
 impl AudioClock {
@@ -247,15 +249,32 @@ impl AudioClock {
             return Err(Error::Malformed);
         }
         let transit = i128::from(now) - i128::from(timestamp);
-        let best = *self.best.get_or_insert(transit);
-        self.best = Some(transit.min(best));
-        self.reset |= packet.id - self.last != 1;
+        let gap = now.saturating_sub(self.arrival);
+        let source_gap = timestamp - self.stamp;
+        let paced = self.last != 0
+            && (5_000_000..=18_000_000).contains(&gap)
+            && (5_000_000..=18_000_000).contains(&source_gap);
+        // The clocks have different epochs and drift. Age the floor by up to
+        // 20 us per paced 10 ms packet, never by the length of a network stall.
+        let age = if paced { 20_000 } else { 0 };
+        let baseline = transit.min(self.best.unwrap_or(transit) + age);
+        self.best = Some(baseline);
+        self.reset |= packet.id - self.last != 1 || (self.stamp != 0 && source_gap > 80_000_000);
         self.last = packet.id;
         self.stamp = timestamp;
-        if transit - best > if wan { 40_000_000 } else { 60_000_000 } {
+        self.arrival = now;
+        if transit - baseline > if wan { 40_000_000 } else { 60_000_000 } {
+            // Match the Apple receiver. A path migration can permanently raise
+            // transit time. Only a sustained cadence at both ends distinguishes
+            // a new floor from a stale burst released by reliable transport.
             self.reset = true;
-            return Ok(None);
+            self.stable_late = if paced { self.stable_late + 1 } else { 0 };
+            if self.stable_late < 6 {
+                return Ok(None);
+            }
+            self.best = Some(transit);
         }
+        self.stable_late = 0;
         Ok(Some(AudioBlock {
             sequence: packet.id,
             timestamp,

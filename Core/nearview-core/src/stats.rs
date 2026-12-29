@@ -1,6 +1,7 @@
 //! Viewer-side clock matching and role-checked, content-free v2 feedback.
 use crate::{
     abr::{Link, PathEstimator},
+    p2p::{PathKind, PathSample},
     wire::{capability as cap, Kind, Packet, Reader},
     Error, Result,
 };
@@ -11,6 +12,7 @@ pub(crate) struct Stats {
     flags: u16,
     probes: VecDeque<u64>,
     pub(crate) path: PathEstimator,
+    pub(crate) active: Option<PathSample>,
     pub(crate) audio_off: bool,
     pub(crate) audio_drops: u32,
     pub(crate) decoded_audio: u32,
@@ -26,12 +28,30 @@ impl Stats {
             flags,
             probes: VecDeque::new(),
             path: PathEstimator::new(overlay, false),
+            active: None,
             audio_off: false,
             audio_drops: 0,
             decoded_audio: 0,
             depth: 0,
             video_drops: 0,
             remote_wan: false,
+        }
+    }
+    pub(crate) fn observe_active(&mut self, path: PathSample, now: u64) {
+        if self.active.is_none_or(|old| old.kind != path.kind) {
+            self.path = PathEstimator::new(path.kind != PathKind::Lan, false);
+        }
+        // Keep the selected path's own floor and smoothed queue, including
+        // when one UDP path replaces another without changing its class.
+        if self.path.record(path.rtt_ms, now) {
+            self.path.minimum = path.minimum_ms;
+            self.path.smoothed = path.minimum_ms + path.queue_ms;
+            self.path.link = if path.kind == PathKind::Lan {
+                Link::Lan
+            } else {
+                Link::Wan
+            };
+            self.active = Some(path);
         }
     }
     pub(crate) fn wan(&self) -> bool {
@@ -80,7 +100,9 @@ impl Stats {
                 let remote = t3.checked_sub(t2).ok_or(Error::Malformed)?;
                 let ns = elapsed.checked_sub(remote).ok_or(Error::Malformed)?;
                 self.probes.drain(..=index);
-                self.path.record(ns as f64 / 1_000_000., now);
+                if self.active.is_none() {
+                    self.path.record(ns as f64 / 1_000_000., now);
+                }
                 if self.flags & cap::PATH_STATS != 0 {
                     let path = &self.path;
                     let mut bytes = vec![1, u8::from(path.link == Link::Wan), 0, 0];

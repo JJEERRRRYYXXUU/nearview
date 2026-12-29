@@ -2,6 +2,107 @@
 import XCTest
 
 final class CompanionControls: XCTestCase {
+    @MainActor func testDirectSetup() throws {
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        let request = ProcessInfo.processInfo.environment["NEARVIEW_REQUEST"] ?? "mock"
+        app.launchArguments = [request]
+        if request.hasSuffix("-reduce") {
+            print("Nearview motion check ready")
+            fflush(stdout)
+            RunLoop.current.run(until: Date(timeIntervalSinceNow: 3))
+        }
+        app.launch()
+        defer { XCUIDevice.shared.orientation = .portrait }
+        func capture(_ stage: String, check: Bool = true) throws {
+            RunLoop.current.run(until: Date(timeIntervalSinceNow: 0.6))
+            let picture = XCTAttachment(screenshot: XCUIScreen.main.screenshot())
+            picture.name = stage
+            picture.lifetime = .keepAlways
+            add(picture)
+            if check {
+                continueAfterFailure = true
+                defer { continueAfterFailure = false }
+                try app.performAccessibilityAudit(for: [.contrast, .hitRegion, .sufficientElementDescription, .textClipped]) { issue in
+                    print("Setup audit", stage, issue.element?.label ?? "unlabelled", issue.detailedDescription)
+                    return false
+                }
+            }
+        }
+        func reveal(_ item: XCUIElement) {
+            for _ in 0..<12 {
+                if item.exists && item.isHittable { return }
+                if item.exists && item.frame.midY < app.frame.midY {
+                    app.swipeDown(velocity: .slow)
+                } else {
+                    app.swipeUp(velocity: .slow)
+                }
+            }
+            XCTAssertTrue(item.isHittable)
+        }
+        // Keep the inspected item clear of the translucent navigation bar
+        // and screen edge. Rotation can leave a focused row fully offscreen.
+        func center(_ item: XCUIElement) {
+            for _ in 0..<6 {
+                guard item.exists else { return }
+                let height = app.frame.height
+                let offset = (item.frame.midY - app.frame.midY) / height
+                if abs(offset) < 0.12 { return }
+                let origin: CGFloat = offset > 0 ? 0.77 : 0.34
+                let distance = max(-0.41, min(0.41, offset))
+                let start = app.coordinate(withNormalizedOffset: CGVector(dx: 0.52, dy: origin))
+                let end = app.coordinate(withNormalizedOffset: CGVector(dx: 0.52, dy: origin - distance))
+                let before = item.frame
+                start.press(forDuration: 0.06, thenDragTo: end, withVelocity: .slow, thenHoldForDuration: 0.35)
+                if abs(before.midY - item.frame.midY) < 5 { return }
+            }
+        }
+        let relay = app.buttons.matching(NSPredicate(format: "label CONTAINS[c] 'Relay policy'")).firstMatch
+        XCTAssertTrue(relay.waitForExistence(timeout: 15))
+        try capture("direct")
+        reveal(relay)
+        relay.tap()
+        app.buttons["Custom relay"].tap()
+        let origin = app.descendants(matching: .any).matching(identifier: "HTTPS relay origin").firstMatch
+        reveal(origin)
+        origin.tap()
+        origin.typeText("http://relay.invalid/path")
+        app.buttons["Done"].tap()
+        XCTAssertTrue(app.staticTexts["Enter a valid HTTPS origin."].waitForExistence(timeout: 4))
+        try capture("custom-error")
+        reveal(relay)
+        relay.tap()
+        app.buttons["Direct only"].tap()
+        let field = app.secureTextFields.firstMatch
+        reveal(field)
+        field.tap()
+        field.typeText("nearview://pair/3/incomplete")
+        app.buttons["Done"].tap()
+        let review = app.buttons["Review"]
+        reveal(review)
+        review.tap()
+        let failure = app.staticTexts["Invalid or expired code. Create a new code on the host."]
+        reveal(failure)
+        center(review)
+        XCTAssertFalse(app.buttons["Request pairing"].exists)
+        try capture("invalid-code")
+        let renderer = app.buttons.matching(NSPredicate(format: "label CONTAINS[c] 'Renderer'")).firstMatch
+        reveal(renderer)
+        renderer.tap()
+        app.buttons["AVFoundation"].tap()
+        XCTAssertEqual(renderer.value as? String, "AVFoundation")
+        renderer.tap()
+        app.buttons["Metal"].tap()
+        XCTAssertEqual(renderer.value as? String, "Metal")
+        app.swipeUp()
+        try capture("renderer")
+        XCUIDevice.shared.orientation = .landscapeLeft
+        RunLoop.current.run(until: Date(timeIntervalSinceNow: 0.9))
+        center(review)
+        reveal(review)
+        try capture("direct-landscape")
+    }
+
     @MainActor func testEditorAccessibility() throws {
         continueAfterFailure = false
         let app = XCUIApplication()

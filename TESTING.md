@@ -14,11 +14,19 @@ Run the [standard suite](README.md#verification) before the optional checks belo
 
 Find the report in `.build/reports/nearview-session-<UTC timestamp>.md` with `open .build/reports` after stopping. An app moved outside `.build/apps/` offers a save panel. Permission readings belong to the exporting app. Peer counts can trail by one exchange. Use the stopped host report for final cleanup counts. Review the [report fields](SECURITY.md#data-and-diagnostics) before sharing.
 
+## v0.3 development checks
+
+Build the [native Apple library](Scripts/build-apple-core.sh) with `bash Scripts/build-apple-core.sh` before running Swift tests on Apple Silicon. Run `bash Scripts/check-shared.sh --apk` with the [Android SDK and NDK](Apps/AndroidViewer/README.md#build-a-debug-apk) for the Rust, binding, JVM and packaged app checks. An Apple checkout without the XCFramework can still run the private-address suite. Check that the v3 test names below actually run when qualifying a native build. The Swift peer tests bind the production UDP port 49515. Run them with the Mac listener stopped and finish one suite before starting another.
+
+- [Peer setup](Tests/NearviewTests/PeerPairingTests.swift) and [shared vectors](Tests/Fixtures/CoreParity.json) check the invitation, policy, approval and endpoint keys. [Rust integration](Core/nearview-core/tests/p2p.rs) tests admission, reconnect and stream independence. A [loopback relay](Core/nearview-core/src/p2p/relay_test.rs) uses test-only trust roots and disables direct IP transport.
+- `irohArmedViewerCycles` runs the [armed-host suite](Tests/NearviewTests/ReturnTests.swift) over v3. The [native viewer test](Tests/NearviewTests/NativeViewerTests.swift) exercises the Android-facing bridge from Swift on macOS. Both use synthetic media and an input recorder. A green run leaves real OS input, carrier routing and physical sound open for the [device checks](HUMAN_CHECKPOINTS.md#v03-cellular-with-vpn-off).
+- Use `python3 -B Scripts/simulator_controls.py --p2p` for the pairing form. Repeat with `--dark --accessibility-type --reduce-motion` for AX5. These runs use a disposable in-memory identity and never enroll a phone.
+
 ## v0.2 companion checks
 
 The Swift suite negotiates each wire revision, round-trips QR data, verifies a one-use enrollment proof and exercises approval, refusal, expiry and route switches. It tests native planar and packed PCM assembly, multi-block capture bursts, stereo Opus, a bounded jitter buffer, independent 120 ms media stalls, silence beyond the QUIC idle timeout and AVAudioEngine offline rendering. The quiet-screen test requests one recovery IDR without a new capture. Clipboard cases use two uniquely named, disposable AppKit boards or in-memory channels. No test needs the general pasteboard.
 
-Run `python3 -B Scripts/check-compatibility.py` with the local v0.1.0 tag, the v0.2 baseline at `10cd86c0b9e1` and the WAN baseline at `7a17337dfe2a`. The driver builds unmodified historical libraries and the working sources in separate temporary directories. Twelve hardware loopbacks exercise each codec in each direction against each peer. Each requires 60 decoded frames, View Only and the expected legacy capabilities. The WAN baseline also checks audio and feedback without the newer sharing messages. No branch switch or fetch occurs.
+Run `python3 -B Scripts/check-compatibility.py` with the local v0.1.0 tag, the v0.2 baseline at `10cd86c0b9e1`, the WAN baseline at `7a17337dfe2a` and the frozen v0.2.0 tag. The driver builds unmodified historical libraries and the working sources in separate temporary directories. Sixteen hardware loopbacks exercise each codec in each direction against each peer. Each requires 60 decoded frames, View Only and the expected legacy capabilities. The WAN baseline also checks audio and feedback without the newer sharing messages. No branch switch or fetch occurs.
 
 [Return tests](Tests/NearviewTests/ReturnTests.swift) drive five pause/return cycles, a timeout, a manual reconnection and a terminal Stop on one bound listener. They check the ledger, clipboard consent, video and audio restart, peak capture count, port reuse and refusal of an old generation. [Audio tests](Tests/NearviewTests/AudioTests.swift) feed variable planar CoreMedia buffers through native Opus and pinned QUIC to an offline AVAudioSourceNode at 48 and 44.1 kHz. They measure stereo separation and check both ends of the report. Real speakers, ScreenCaptureKit permissions, physical input cleanup and cellular transitions need [owner checks](HUMAN_CHECKPOINTS.md#return-and-audio-check).
 
@@ -203,15 +211,34 @@ Run `bash Scripts/check-shared.sh` for the [shared workspace](Core/nearview-core
 
 | Check | What it establishes |
 |---|---|
-| [Golden vectors](Tests/Fixtures/CoreParity.json) | Seven groups in each implementation process the same 31 kinds at every split, reject 15 invalid streams, and agree on enrollment, held releases, prediction recovery, path estimates, pacing budgets and a 21-step LAN to WAN and back trace |
+| [Golden vectors](Tests/Fixtures/CoreParity.json) | Eight tests in each language cover nine groups of fixtures. They process the same 31 kinds at every split, reject 15 invalid streams, check four valid and nine invalid v3 codes, and agree on enrollment, held releases, prediction recovery, path estimates, pacing budgets and a 21-step LAN to WAN and back trace |
 | [Swift peer](Tests/Fixtures/CorePeer/CorePeer.swift) and [Rust driver](Core/nearview-core/src/session/swift_peer.rs) | Nine loopback tests cover pinned QUIC, wrong-leaf rejection in each direction, enrollment, a legacy peer, attended H.264 and HEVC sessions, stale shares, revocation, reapproval and input cutoffs. The armed host emits real video and Opus from generated content. The viewer inspects coded samples and acknowledges them. Input is mock only |
 | [Swift binding](Tests/Fixtures/Bindings/Smoke.swift) and [Kotlin binding](Apps/AndroidViewer/host-tests/src/test/kotlin/local/nearview/viewer/BindingTest.kt) | The standalone Swift executable and desktop JNA each load the built bridge and exercise identity and private-endpoint validation |
-| [JVM and native graphics tests](Apps/AndroidViewer/host-tests) | API 35 source compilation and layouts, API 28 and 35 secure startup with missing and simulated key storage, pairing review and cancellation, encrypted restore, corruption and reset, input and session policies, audio queue and route logic, macro validation and QR filtering |
+| [JVM and native graphics tests](Apps/AndroidViewer/host-tests) | API 35 source compilation and layouts, API 28, 29 and 35 secure startup with missing and simulated key storage, pairing review and cancellation, encrypted restore, corruption and reset, input and session policies, audio queue and route logic, macro validation and QR filtering |
 | [Android media](Apps/AndroidViewer/host-tests/src/test/kotlin/local/nearview/viewer/AndroidMediaTest.kt) | API 28 and 35 simulated codecs exercise H.264 and HEVC buffer coalescing, dependency recovery, software exclusion, PCM priming, partial writes, mute and output route loss |
+| [Endpoint tests](Core/nearview-core/tests/p2p.rs) and [local relay](Core/nearview-core/src/p2p/relay_test.rs) | Reject unknown keys and spent credentials, cycle one armed host, hold video while delivering Opus and control, close and rebind, then use two isolated endpoints with direct transports disabled to test an encrypted relay |
+| [Apple return](Tests/NearviewTests/ReturnTests.swift) and [native viewer](Tests/NearviewTests/NativeViewerTests.swift) | A synthetic Mac publisher sends real video and stereo Opus to Swift and Rust viewers. Verify hardware decode on the test Mac, mock input and releases, View Only rejoin and rejection of stale sharing state |
+| [APK verifier](Scripts/check-android-apk.py) | Validate actual manifest and permissions, DEX, generic signature, ABI, 16 KB alignment, matching bridge exports and privacy inside the final archive |
 | [Bridge check](Scripts/bridge_audit.py) | Match generated Kotlin and Swift external declarations. The NDK build checks CPU, load alignment and all expected dynamic definitions in each stripped shared library |
 | [Dependency audit](Scripts/audit-core-licenses.py) | Permissive core closure and a named UniFFI 0.33.0 MPL-2.0 exception in the bridge and generator. Use `--strict` to see the unresolved permissive-only constraint |
 
-A separate local Android check compiled all app and binding sources against the public API 35 stubs with warnings treated as errors. AAPT2 linked the resources and D8 generated API 28 bytecode. A separate compiler pass produced ARM64 and x86_64 Android Rust release objects using Clang’s freestanding headers. Both static archives defined the same 101 entry points as Kotlin and Swift. The JNA dependency passed the ELF and 16 KB load checks for both targets. A full SDK and NDK build, linking and loading the Android bridge, life-cycle behavior on a physical phone, hardware codec selection, actual audio output, radio handoff and physical latency remain unverified. The overlay loopback fixture supplies overlay policy without traversing a VPN.
+For full Apple checks on Apple Silicon with Xcode, install Rust 1.91 or newer, add the three targets and generate the framework **before opening Xcode or resolving SwiftPM**. Without this local dependency, legacy builds remain available and the native suite is conditional. Confirm the native return and viewer tests appear in the output.
+
+```sh
+rustup component add llvm-tools-preview
+rustup target add aarch64-apple-darwin aarch64-apple-ios aarch64-apple-ios-sim
+bash Scripts/build-apple-core.sh
+bash Scripts/swift-local.sh test -c debug
+bash Scripts/swift-local.sh test -c release
+python3 -B Scripts/check-compatibility.py
+xcrun python3 -B Scripts/simulator_controls.py --p2p
+xcrun python3 -B Scripts/simulator_controls.py --p2p --dark --accessibility-type --reduce-motion
+python3 -B Scripts/simulator_peer.py
+```
+
+The [v3 Simulator check](Scripts/simulator_peer.py) needs a reachable private interface, the matching simulator runtime and a free UDP port 49515. Select another installed device with `--model` and `--runtime`. The check creates a disposable iPhone, compares the temporary keys, verifies decoded Opus and Metal completions in six View Only sessions, and requires a terminal Stop. It uses generated content and in-memory identities. No screen recording, phone signing or public relay is needed.
+
+The [development APK](Apps/AndroidViewer/README.md#build-a-debug-apk) was linked with SDK 35 and NDK 27.2.12479018 for arm64-v8a and x86_64. The package audit checks both stripped bridges, including all 167 generated entry points. The JVM suite loads the desktop bridge. Lint and native graphics checks complement that suite. A separate [ARM64 emulator pass](Apps/AndroidViewer/README.md#android-35-emulator-check) ran both APK variants against the synthetic Mac host. Phone radios, physical hardware codecs, speaker output, live input and real network handoff remain [owner checks](HUMAN_CHECKPOINTS.md#v03-cellular-with-vpn-off). The private overlay fixture sets a policy on loopback. The v3 relay test uses a local test server, a temporary CA in the test endpoints and no public lookup.
 
 ## Local source handoff
 
