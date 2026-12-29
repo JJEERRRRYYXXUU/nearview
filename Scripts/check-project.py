@@ -76,7 +76,7 @@ for tid in project["targets"]:
         check(
             s["SDKROOT"] == ("iphoneos" if ios else "macosx") and s["GENERATE_INFOPLIST_FILE"] == "YES", name
         )
-        check(s.get("MARKETING_VERSION") == "0.2", "Unexpected version " + name)
+        check(s.get("MARKETING_VERSION") == "0.2.0", "Unexpected version " + name)
         if host or ios:
             plist = root / "Info.plist"
             check(
@@ -132,6 +132,13 @@ for tid in project["targets"]:
             )
         else:
             check(s["ENABLE_APP_SANDBOX"] == "NO" and s["MACOSX_DEPLOYMENT_TARGET"] == "14.0", name)
+decoder = " ".join(P("Sources/MediaCore/Codec.swift").read_text().split())
+check(
+    "#if os(iOS) && !targetEnvironment(simulator) guard hardwareRequired else { throw Fault.hardware } #endif" in decoder
+    and "if hardwareRequired { options[kVTVideoDecoderSpecification_RequireHardwareAcceleratedVideoDecoder] = true }" in decoder
+    and "decoderSpecification: options as CFDictionary" in decoder,
+    "Device decoding must require hardware",
+)
 print(
     "Three schemes, six configurations, package links, source membership, iPhone signing and privacy verified"
 )

@@ -200,3 +200,29 @@ Each run prints a directory name under `.build/reports/`. Analyze one with `pyth
 ## Local source handoff
 
 Run `python3 Scripts/handoff.py` in the reviewed Git checkout when the index matches the working tree and there are no untracked project files. It checks the source inventory, extracts a fresh copy, verifies the benchmark report, reruns Python tests, rebuilds the lab and both Mac apps and checks their signatures before replacing `.build/handoff/Nearview-v0.2-source.zip`. Verify with `(cd .build/handoff && shasum -a 256 -c Nearview-v0.2-source.zip.sha256)`. The ZIP omits toolchains, private traces, reports, signing records, build products and Git history.
+
+## Private release rehearsal
+
+Use the [release workflow](.github/workflows/release.yml) for an annotated version tag on main. Both tag pushes and manual runs require a private repository, a tag that points into main history and an exact marketing version. A checkout with full history is required for the compatibility checks. Only the publication step and visibility checks receive GitHub's default token. Release builds require no signing certificate, provisioning profile, team setting or repository secret.
+
+For a new version, update the generated project and its version checks. From the repository root, use empty output directories and a UTC release date. The [source generator](Scripts/update-altstore-source.py) takes the bundle version, build, minimum OS, permissions and size from the actual unsigned IPA. Its [AltStore v2 metadata](https://faq.altstore.io/developers/make-a-source) lists every usage description and requires an empty entitlement set. A signature, entitlement section, extra app, profile, unexpected library or missing hardware decoder symbol fails verification.
+
+```sh
+tag=v0.2.0
+python3 -B Scripts/release.py "$tag" --phone-only --out .build/phone
+ipa=".build/phone/NearviewPhone-$tag-unsigned.ipa"
+python3 -B Scripts/update-altstore-source.py --ipa "$ipa" --tag "$tag" \
+  --date 2026-12-29T00:00:00Z --description "Release notes for this version"
+NEARVIEW_IPA="$ipa" python3 -B -m unittest discover -s Scripts -p 'test_altstore.py'
+python3 -B Scripts/release.py "$tag" --out .build/rehearsal
+```
+
+To reproduce an existing entry, omit the date and description. Different Xcode versions can produce different sizes. Main CI runs `--preflight` to check all three packages and report the hosted byte count without modifying the feed or uploading files. Review any reported difference and update the tracked entry before tagging. The tag workflow requires byte-for-byte feed equality. It verifies the tagged notes, apps, ad-hoc Mac signatures, private feed icon, source and checksums, publishes a private prerelease, then downloads and checks the assets again. From the matching tag, repeat the check with
+
+```sh
+gh release download "$tag" --dir .build/download
+python3 -B Scripts/release.py "$tag" --verify --out .build/download
+(cd .build/download && shasum -a 256 -c SHA256SUMS.txt)
+```
+
+See [installation](README.md#install-v02) for private source access and the file import alternative. The package checks establish the hardware requirement in the device build. Actual hardware-use readback needs a connected iPhone.

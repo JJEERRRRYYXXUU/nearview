@@ -13,7 +13,7 @@ ROOT = Path(__file__).resolve().parents[1]
 OUT = ROOT / ".build/handoff"
 NAME = "Nearview-v0.2-source.zip"
 FOLDERS = {"Apps", "Sources", "Tests", "Scripts", "Nearview.xcodeproj", "Benchmarks"}
-ROOT_FILES = {".gitattributes", ".gitignore", ".swift-format", "LICENSE", "Package.swift"}
+ROOT_FILES = {".gitattributes", ".gitignore", ".swift-format", "altstore-source.json", "LICENSE", "Package.swift"}
 TYPES = {".swift", ".py", ".sh", ".pbxproj", ".xcscheme", ".plist", ".json", ".csv", ".md"}
 
 
@@ -49,7 +49,7 @@ def source_index():
             check(path in ROOT_FILES or p.suffix == ".md", "Unexpected root file")
         else:
             check(
-                path == ".github/workflows/ci.yml"
+                path in {".github/workflows/ci.yml", ".github/workflows/release.yml"}
                 or (p.parts[0] in FOLDERS and (p.suffix in TYPES or path == "Apps/PhoneViewer/Signing.xcconfig")),
                 "Unexpected project file",
             )

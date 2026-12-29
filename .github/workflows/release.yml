@@ -1,0 +1,79 @@
+name: Private release
+run-name: Release ${{ inputs.tag || github.ref_name }}
+
+on:
+  push:
+    tags: ['v*']
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Existing annotated release tag on main (vMAJOR.MINOR.PATCH)
+        type: string
+        required: true
+
+permissions:
+  contents: write
+
+concurrency:
+  group: nearview-release-${{ inputs.tag || github.ref_name }}
+  cancel-in-progress: false
+
+jobs:
+  package:
+    if: github.event.repository.private && github.repository == 'JJEERRRRYYXXUU/nearview'
+    runs-on: macos-latest
+    timeout-minutes: 50
+    env:
+      TAG: ${{ inputs.tag || github.ref_name }}
+    steps:
+      - name: Validate tag name and private destination
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          [[ "$TAG" =~ ^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]]
+          test "$(gh repo view "$GITHUB_REPOSITORY" --json visibility --jq .visibility)" = PRIVATE
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: refs/tags/${{ inputs.tag || github.ref_name }}
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Verify tagged revision and release notes
+        run: |
+          set -euo pipefail
+          test "$(git cat-file -t "refs/tags/$TAG")" = tag
+          test "$(git rev-parse HEAD)" = "$(git rev-parse "refs/tags/$TAG^{commit}")"
+          git merge-base --is-ancestor HEAD origin/main
+          git for-each-ref --format='%(contents)' "refs/tags/$TAG" > "$RUNNER_TEMP/notes.md"
+          test -s "$RUNNER_TEMP/notes.md"
+          python3 -B Scripts/privacy_audit.py "$RUNNER_TEMP/notes.md"
+      - name: Verify Apple products, analyzers and interop
+        run: |
+          set -euo pipefail
+          swift test -c debug
+          swift test -c release
+          python3 -B -m unittest discover -s Scripts -p 'test_*.py'
+          python3 -B Scripts/check-project.py
+          python3 -B Scripts/verify-report.py
+          python3 -B Scripts/check-compatibility.py
+          python3 -B Scripts/privacy_audit.py
+      - name: Package, inspect and hash the tagged Release apps
+        run: |
+          set -euo pipefail
+          python3 -B Scripts/release.py "$TAG"
+          NEARVIEW_IPA=".build/distribution/NearviewPhone-$TAG-unsigned.ipa" \
+            python3 -B -m unittest discover -s Scripts -p 'test_altstore.py'
+      - name: Publish only to the verified private tag
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          test "$(gh repo view --json visibility --jq .visibility)" = PRIVATE
+          test "$(gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/$TAG" --jq .object.sha)" = "$(git rev-parse "refs/tags/$TAG")"
+          if ! gh release view "$TAG" >/dev/null 2>&1; then
+            gh release create "$TAG" --verify-tag --draft --prerelease --title "Nearview $TAG" --notes-file "$RUNNER_TEMP/notes.md"
+          fi
+          gh release upload "$TAG" .build/distribution/* --clobber
+          gh release edit "$TAG" --verify-tag --title "Nearview $TAG" --notes-file "$RUNNER_TEMP/notes.md" --prerelease --draft=false
+          gh release download "$TAG" --dir .build/recheck
+          python3 -B Scripts/release.py "$TAG" --verify --out .build/recheck

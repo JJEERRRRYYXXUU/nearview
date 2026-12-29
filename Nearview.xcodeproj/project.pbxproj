@@ -130,7 +130,7 @@
 				PRODUCT_BUNDLE_IDENTIFIER = "local.nearview.host";
 				GENERATE_INFOPLIST_FILE = YES;
 				INFOPLIST_KEY_CFBundleDisplayName = "Nearview Host";
-				MARKETING_VERSION = "0.2";
+				MARKETING_VERSION = "0.2.0";
 				CURRENT_PROJECT_VERSION = 1;
 				CODE_SIGN_STYLE = Automatic;
 				ENABLE_PREVIEWS = YES;
@@ -152,7 +152,7 @@
 				PRODUCT_BUNDLE_IDENTIFIER = "local.nearview.host";
 				GENERATE_INFOPLIST_FILE = YES;
 				INFOPLIST_KEY_CFBundleDisplayName = "Nearview Host";
-				MARKETING_VERSION = "0.2";
+				MARKETING_VERSION = "0.2.0";
 				CURRENT_PROJECT_VERSION = 1;
 				CODE_SIGN_STYLE = Automatic;
 				ENABLE_PREVIEWS = YES;
@@ -300,7 +300,7 @@
 				GENERATE_INFOPLIST_FILE = YES;
 				INFOPLIST_KEY_CFBundleDisplayName = "Nearview Viewer";
 				INFOPLIST_KEY_NSLocalNetworkUsageDescription = "Connect to one paired device on your LAN or private VPN.";
-				MARKETING_VERSION = "0.2";
+				MARKETING_VERSION = "0.2.0";
 				CURRENT_PROJECT_VERSION = 1;
 				CODE_SIGN_STYLE = Automatic;
 				ENABLE_PREVIEWS = YES;
@@ -322,7 +322,7 @@
 				GENERATE_INFOPLIST_FILE = YES;
 				INFOPLIST_KEY_CFBundleDisplayName = "Nearview Viewer";
 				INFOPLIST_KEY_NSLocalNetworkUsageDescription = "Connect to one paired device on your LAN or private VPN.";
-				MARKETING_VERSION = "0.2";
+				MARKETING_VERSION = "0.2.0";
 				CURRENT_PROJECT_VERSION = 1;
 				CODE_SIGN_STYLE = Automatic;
 				ENABLE_PREVIEWS = YES;
@@ -489,7 +489,7 @@
 				PRODUCT_MODULE_NAME = NearviewPhoneApplication;
 				GENERATE_INFOPLIST_FILE = YES;
 				INFOPLIST_KEY_CFBundleDisplayName = Nearview;
-				MARKETING_VERSION = "0.2";
+				MARKETING_VERSION = "0.2.0";
 				CURRENT_PROJECT_VERSION = 1;
 				CODE_SIGN_STYLE = Automatic;
 				ENABLE_PREVIEWS = YES;
@@ -511,7 +511,7 @@
 				PRODUCT_MODULE_NAME = NearviewPhoneApplication;
 				GENERATE_INFOPLIST_FILE = YES;
 				INFOPLIST_KEY_CFBundleDisplayName = Nearview;
-				MARKETING_VERSION = "0.2";
+				MARKETING_VERSION = "0.2.0";
 				CURRENT_PROJECT_VERSION = 1;
 				CODE_SIGN_STYLE = Automatic;
 				ENABLE_PREVIEWS = YES;

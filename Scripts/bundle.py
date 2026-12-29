@@ -23,7 +23,7 @@ for product, role in (("NearviewHost", "Host"), ("NearviewMac", "Viewer")):
         CFBundleIdentifier="local.nearview." + role.lower(),
         CFBundlePackageType="APPL",
         CFBundleVersion="1",
-        CFBundleShortVersionString="0.2",
+        CFBundleShortVersionString="0.2.0",
         LSMinimumSystemVersion="14.0",
         NSHighResolutionCapable=True,
         NSLocalNetworkUsageDescription="Connect to one paired device on your LAN or private VPN.",

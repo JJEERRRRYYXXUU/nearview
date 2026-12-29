@@ -26,7 +26,7 @@ def product(name, platform):
         info = plistlib.loads((app / "Info.plist").read_bytes())
         check(
             info["CFBundleSupportedPlatforms"] == ["iPhoneOS"] and info["UIDeviceFamily"] == [1]
-            and info["MinimumOSVersion"] == "17.4" and info["CFBundleShortVersionString"] == "0.2"
+            and info["MinimumOSVersion"] == "17.4" and info["CFBundleShortVersionString"] == "0.2.0"
             and info["NSLocalNetworkUsageDescription"].strip() and info["NSCameraUsageDescription"].strip()
             and not info.get("UIBackgroundModes") and "NSMicrophoneUsageDescription" not in info
             and not (app / "embedded.mobileprovision").exists() and not (app / "_CodeSignature").exists(),
@@ -41,7 +41,7 @@ def product(name, platform):
         info = plistlib.loads((app / "Contents/Info.plist").read_bytes())
         check(
             info["CFBundleExecutable"] == name and info["NSLocalNetworkUsageDescription"]
-            and info["CFBundleShortVersionString"] == "0.2",
+            and info["CFBundleShortVersionString"] == "0.2.0",
             name + " bundle metadata",
         )
         if name == "NearviewHost":

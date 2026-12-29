@@ -1,6 +1,6 @@
 # Nearview roadmap
 
-Nearview prioritizes readable text, responsive input and predictable control of an attended desktop. v0.2 is in local development. Later milestones are plans. Each new client needs to preserve the [pairing and input safeguards](SECURITY.md) and report comparable [measurements](BENCHMARKS.md).
+Nearview prioritizes readable text, responsive input and predictable control of an attended desktop. v0.2.0 is the private Apple release. Later milestones are plans. Each new client needs to preserve the [pairing and input safeguards](SECURITY.md) and report comparable [measurements](BENCHMARKS.md).
 
 ## v0.1 · Released baseline
 
@@ -8,7 +8,7 @@ An Apple Silicon Mac hosts a window or display for a native Mac or iPhone viewer
 
 ## v0.2 · Daily use and mobile development
 
-The development branch implements [five negotiated extensions](PROTOCOL.md#negotiation-and-geometry). Both v0.1 interoperability directions have streamed H.264 and HEVC in loopback with the original framed messages.
+The release implements [negotiated extensions](PROTOCOL.md#negotiation-and-geometry). Both v0.1 interoperability directions have streamed H.264 and HEVC in loopback with the original framed messages.
 
 | Implemented | Still needs physical evidence |
 | --- | --- |

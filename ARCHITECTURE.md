@@ -2,7 +2,7 @@
 
 ## Product boundary
 
-Nearview v0.2 connects one attended Apple Silicon Mac to one viewer over a private LAN or overlay. The Mac can also run both ends on loopback. Sessions begin with explicit host action and default to view only. The iPhone offers the input capability. A Mac viewer can opt in to primary clicks on a remote private connection. The host owner separately grants control for a display. Windows and loopback remain view only. The link closes on loss of the session and the apps return to setup. There is no login item, daemon, WAN service, automatic reconnection, account, broker or public deployment mechanism.
+Nearview v0.2 connects one attended Apple Silicon Mac to one viewer over a private LAN or overlay. The Mac can also run both ends on loopback. Sessions begin with explicit host action and default to view only. The iPhone offers the input capability. A Mac viewer can opt in to primary clicks on a remote private connection. The host owner separately grants control for a display. Windows and loopback remain view only. An interrupted iPhone viewer can return to the same attended listener through a new authenticated View Only session. Explicit Disconnect cancels this return. Stop ends the share. There is no login item, daemon, WAN service, account, broker or public deployment mechanism.
 
 The [engineering specification](PROJECT_SPEC.md) defines the v0.1 targets. [Security](SECURITY.md) describes trust and known limits. [The protocol](PROTOCOL.md) defines the v2 handshake, the v1 compatibility path and their shared byte framing.
 
