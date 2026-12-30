@@ -108,6 +108,134 @@ final class CompanionControls: XCTestCase {
         try capture("direct-landscape")
     }
 
+    @MainActor func testMetalParity() throws {
+        let app = XCUIApplication()
+        let request = ProcessInfo.processInfo.environment["NEARVIEW_REQUEST"] ?? "mock"
+        app.launchArguments = ["--precision", "--retina", request]
+        if request.hasSuffix("-reduce") {
+            print("Nearview motion check ready")
+            fflush(stdout)
+            RunLoop.current.run(until: Date(timeIntervalSinceNow: 3))
+        }
+        app.launch()
+        defer { XCUIDevice.shared.orientation = .portrait }
+        let audit = app.staticTexts["Drawable audit"]
+        func measure(_ step: String) -> String {
+            XCTAssertTrue(audit.waitForExistence(timeout: 10))
+            let value = audit.value as? String ?? "missing"
+            print("Drawable", step, value)
+            if step == "portrait trackpad" || step == "landscape trackpad" || step == "portrait locked" {
+                let picture = XCTAttachment(screenshot: XCUIScreen.main.screenshot())
+                picture.name = step
+                picture.lifetime = .keepAlways
+                add(picture)
+            }
+            XCTAssertTrue(value.hasPrefix("Retina "), step + " " + value)
+            return value
+        }
+        func tap(_ name: String) {
+            let button = app.buttons[name]
+            // A presented control can enter the accessibility tree before
+            // it accepts touches. Wait for the target, then tap once.
+            guard button.wait(for: \.isHittable, toEqual: true, timeout: 5) else {
+                XCTFail("Unreachable \(name)")
+                return
+            }
+            button.tap()
+        }
+        XCTAssertTrue(app.buttons["Grant mock input"].waitForExistence(timeout: 20))
+        let portrait = measure("portrait locked")
+        tap("Grant mock input")
+        XCTAssertEqual(measure("portrait trackpad"), portrait)
+        tap("Dev bar")
+        XCTAssertEqual(measure("portrait developer keys"), portrait)
+        tap("Dev bar")
+        tap("Show Telemetry HUD")
+        XCTAssertEqual(measure("portrait HUD"), portrait)
+        tap("Hide Telemetry HUD")
+        tap("Pointer mode")
+        XCTAssertEqual(measure("portrait touch"), portrait)
+        tap("Zoom in")
+        tap("Zoom in")
+        let enlarged = measure("portrait 3x")
+        XCTAssertNotEqual(enlarged, portrait)
+        tap("Dev bar")
+        XCTAssertEqual(measure("portrait 3x developer keys"), enlarged)
+        XCTAssertTrue(app.buttons["Manage macros"].isHittable)
+        tap("Dev bar")
+        tap("Interactive")
+        XCTAssertEqual(measure("portrait 3x paused"), enlarged)
+        tap("View Only")
+        XCTAssertEqual(measure("portrait 3x resumed"), enlarged)
+        tap("1×")
+        XCTAssertEqual(measure("portrait reset"), portrait)
+        tap("Drag")
+        XCTAssertTrue(app.buttons["Drop"].isHittable)
+        tap("Keyboard input")
+        XCTAssertTrue(app.buttons["Client text"].wait(for: \.isHittable, toEqual: true, timeout: 5))
+        if app.buttons["Cancel"].exists {
+            tap("Cancel")
+        } else {
+            // A native popover exposes an outside-tap region instead of
+            // an explicit Cancel action. Tap well above the choices.
+            let outside = app.otherElements["PopoverDismissRegion"]
+            XCTAssertTrue(outside.isHittable)
+            outside.coordinate(withNormalizedOffset: CGVector(dx: 0.2, dy: 0.2)).tap()
+        }
+        XCTAssertTrue(app.buttons["Drag"].wait(for: \.isHittable, toEqual: true, timeout: 5))
+        XCTAssertFalse(app.buttons["Drop"].exists)
+        tap("Keyboard input")
+        tap("Client text")
+        let local = app.textFields["Text for the host"]
+        XCTAssertTrue(local.waitForExistence(timeout: 5) && local.isHittable)
+        XCTAssertEqual(measure("portrait local text"), portrait)
+        // Software keyboard changes the available letterbox. Keep focus
+        // through that transition without a second tap or sending the draft.
+        local.tap()
+        local.typeText("near")
+        XCTAssertEqual(local.value as? String, "near")
+        tap("Keyboard input")
+        tap("Host IME")
+        XCTAssertEqual(measure("portrait keyboard closed"), portrait)
+        tap("Interactive")
+        XCTAssertEqual(measure("portrait paused"), portrait)
+        XCUIDevice.shared.orientation = .landscapeLeft
+        let landscape = measure("landscape paused")
+        XCTAssertNotEqual(landscape, portrait)
+        tap("View Only")
+        XCTAssertEqual(measure("landscape touch"), landscape)
+        tap("Pointer mode")
+        XCTAssertEqual(measure("landscape trackpad"), landscape)
+        let pointer = app.descendants(matching: .any).matching(identifier: "Remote pointer").firstMatch
+        let center = pointer.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
+        center.press(forDuration: 0.08, thenDragTo: center.withOffset(CGVector(dx: 45, dy: -12)))
+        XCTAssertEqual(measure("landscape moved"), landscape)
+        tap("Dev bar")
+        XCTAssertEqual(measure("landscape developer keys"), landscape)
+        tap("Dev bar")
+        tap("Keyboard input")
+        tap("Client text")
+        let field = app.textFields["Text for the host"]
+        XCTAssertTrue(field.waitForExistence(timeout: 5) && field.isHittable)
+        XCTAssertEqual(measure("landscape local text"), landscape)
+        tap("Keyboard input")
+        tap("Host IME")
+        tap("Zoom in")
+        let zoomed = measure("landscape zoomed")
+        XCTAssertNotEqual(zoomed, landscape)
+        tap("Interactive")
+        XCTAssertEqual(measure("landscape zoomed paused"), zoomed)
+        tap("View Only")
+        XCTAssertEqual(measure("landscape zoomed resumed"), zoomed)
+        tap("1×")
+        XCTAssertEqual(measure("landscape reset"), landscape)
+        tap("Interactive")
+        XCTAssertEqual(measure("landscape paused again"), landscape)
+        XCUIDevice.shared.orientation = .portrait
+        XCTAssertEqual(measure("portrait restored"), portrait)
+        tap("Disconnect")
+    }
+
     @MainActor func testPrecisionControls() throws {
         continueAfterFailure = false
         let app = XCUIApplication()

@@ -18,7 +18,8 @@ private final class Transit: @unchecked Sendable {
     private let condition = NSCondition()
     private var fifo = [(at: UInt64, data: Data)]()
     private var started = false, closed = false
-    func next(delay: UInt64, reliableLoss: Bool, read: @escaping @Sendable () throws -> Data) throws -> Data {
+    func next(delay: UInt64, reliableLoss: Bool, slowACK: Locked<Bool>? = nil,
+              read: @escaping @Sendable () throws -> Data) throws -> Data {
         condition.lock()
         if !started {
             started = true
@@ -27,6 +28,11 @@ private final class Transit: @unchecked Sendable {
                 var moves = 0
                 while let data = try? read() {
                     var at = Mono.ns + delay
+                    if slowACK?.snapshot == true, let h = try? Packet.parseHeader(data.prefix(Packet.header)), h.0 == .ack {
+                        // Delay application feedback only. Keep the actual
+                        // QUIC path, video delivery and pointer lane unchanged.
+                        at += 30_000_000
+                    }
                     if reliableLoss, let header = try? Packet.parseHeader(data.prefix(Packet.header)), header.0 == .motion {
                         moves += 1
                         if moves.isMultiple(of: 5) { at += 50_000_000 }
@@ -57,23 +63,50 @@ private final class Transit: @unchecked Sendable {
     }
 }
 
-private final class Cellular: DirectTransport, @unchecked Sendable {
+final class Cellular: DirectTransport, @unchecked Sendable {
     let channel: any DirectTransport
     let supportsPointer: Bool
     let offered = Locked(0)
+    let blackhole = Locked(false)
+    let syncs = Locked([UInt64]())
+    let pictureBytes = Locked([UInt64: Int]())
+    let configs = Locked(0)
+    let cursorPackets = Locked(0)
+    let route: TransportRoute
     var peer: Fingerprint { channel.peer }
     private let lanes = (0..<5).map { _ in Transit() }
     private let hostOnly: Bool
+    private let slowACK: Locked<Bool>?
     private var transitNS: UInt64 { hostOnly ? 50_000_000 : 25_000_000 }
-    init(_ channel: any DirectTransport, datagrams: Bool, hostOnly: Bool = false) {
+    init(_ channel: any DirectTransport, datagrams: Bool, hostOnly: Bool = false,
+         route: TransportRoute = .direct, slowACK: Locked<Bool>? = nil) {
+        self.slowACK = slowACK
+        self.route = route
         self.channel = channel
         self.hostOnly = hostOnly
         supportsPointer = datagrams && channel.supportsPointer
     }
     func read(lane: UInt8) throws -> Data {
-        try lanes[Int(lane)].next(delay: transitNS, reliableLoss: !supportsPointer && lane == 1) { [channel] in
+        let data = try lanes[Int(lane)].next(
+            delay: transitNS, reliableLoss: !supportsPointer && lane == 1, slowACK: slowACK
+        ) { [channel] in
             try channel.read(lane: lane)
         }
+        let (kind, _, id, _) = try Packet.parseHeader(data.prefix(Packet.header))
+        switch kind {
+        case .config: configs.withLock { $0 += 1 }
+        case .cursor: cursorPackets.withLock { $0 += 1 }
+        case .picture, .timedPicture:
+            // Same sync bit validated by AccessUnit.unpackVideo in the real receiver.
+            let payload = data.dropFirst(Packet.header + (kind == .picture ? 8 : 16))
+            guard payload.count > 1 else { throw Fault.malformed }
+            pictureBytes.withLock { $0[id] = payload.count - 1 }
+            if payload.first == 1 {
+                syncs.withLock { $0.append(id) }
+            }
+        default: break
+        }
+        return data
     }
     func readPointer() throws -> Data {
         try lanes[4].next(delay: transitNS, reliableLoss: false) { [channel, hostOnly, offered] in
@@ -85,7 +118,7 @@ private final class Cellular: DirectTransport, @unchecked Sendable {
     }
     func sendPointer(_ bytes: Data) -> Bool {
         let id = offered.withLock { n in n += 1; return n }
-        return id.isMultiple(of: 5) || channel.sendPointer(bytes)
+        return blackhole.snapshot || id.isMultiple(of: 5) || channel.sendPointer(bytes)
     }
     func write(lane: UInt8, data: Data, kbps: UInt32) throws {
         try channel.write(lane: lane, data: data, kbps: kbps)
@@ -97,28 +130,33 @@ private final class Cellular: DirectTransport, @unchecked Sendable {
         channel.disconnect()
     }
     func sample() -> TransportSample? {
-        TransportSample(route: .direct, rttMS: 50, minimumMS: 50, queueMS: 0, loss: 0.005)
+        TransportSample(route: route, rttMS: 50, minimumMS: 50, queueMS: 0, loss: 0.005)
     }
 }
 
 final class CellularListener: DirectListener {
     let base: any DirectListener
+    let route: TransportRoute
     let datagrams: Bool
     let hostOnly: Bool
+    let slowACK = Locked(false)
     // The native Rust viewer owns its transport, so inject that test’s
     // entire 50 ms round trip at the host's receive boundary.
-    init(_ base: any DirectListener, datagrams: Bool, hostOnly: Bool = false) {
+    init(_ base: any DirectListener, datagrams: Bool, hostOnly: Bool = false, route: TransportRoute = .direct) {
+        self.route = route
         self.base = base
         self.datagrams = datagrams
         self.hostOnly = hostOnly
     }
     var peer: Fingerprint { base.peer }
-    func accept() throws -> any DirectTransport { try Cellular(base.accept(), datagrams: datagrams, hostOnly: hostOnly) }
+    func accept() throws -> any DirectTransport {
+        try Cellular(base.accept(), datagrams: datagrams, hostOnly: hostOnly, route: route, slowACK: slowACK)
+    }
     func stopAdmission() { base.stopAdmission() }
     func shutdown() { base.shutdown() }
 }
 
-private final class MovingDesktop: ResizableSource {
+final class MovingDesktop: ResizableSource {
     let source: SyntheticFrameSource
     let backingSize: PixelSize
     var cursor: FrameCursor { source.cursor }
@@ -258,7 +296,7 @@ extension VerificationTests {
         if datagrams {
             #expect(channel.offered.snapshot == ticks)
             #expect(p95 < 50)
-            #expect(widths.snapshot.contains { $0.pixels == 1672 })
+            #expect(widths.snapshot.allSatisfy { $0.pixels == spec.width })
             #expect(tx.total(.refined) > 0 || publisher.targetKbps < 3000)
         }
         let lane = datagrams ? "Datagram" : "Stream"

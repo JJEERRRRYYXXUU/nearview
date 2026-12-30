@@ -3,6 +3,17 @@ import MediaCore
 import SharedProtocol
 import TransportCore
 
+/// A successful send need not mean the path delivers datagrams. Use the
+/// existing pipeline reports, with two or more poor samples during movement.
+struct PointerDelivery {
+    private var poorSince: UInt64?
+    mutating func degraded(offered: Int, applied: Int, active: Bool, at now: UInt64) -> Bool {
+        guard active, offered >= 12, applied * 4 < offered else { poorSince = nil; return false }
+        guard let start = poorSince else { poorSince = now; return false }
+        return now - min(now, start) >= 400_000_000
+    }
+}
+
 public final class Receiver: @unchecked Sendable {
     private struct State {
         var closed = false, started = false, view: Geometry?, last = Mono.ns
@@ -29,6 +40,7 @@ public final class Receiver: @unchecked Sendable {
     private let state = Locked(State())
     private struct PointerLane {
         var enabled = false, failed = false
+        var delivery = PointerDelivery()
         var barrier: UInt64 = 0
         var latest: Packet?
         var settle: DispatchWorkItem?
@@ -391,7 +403,14 @@ public final class Receiver: @unchecked Sendable {
             let sample = try PipelineSample(wire: p.body)
             let meter = trace.features.pipeline
             meter.receive(sample)
+            let local = meter.local(at: now)
             pointer.withLock { lane in
+                if lane.enabled && lane.delivery.degraded(offered: local.pointerHz, applied: sample.pointerHz,
+                                                          active: lane.latest != nil, at: now) {
+                    // Keep the pending tail. The normal fence or idle copy
+                    // delivers it before the ordered stream takes over.
+                    lane.failed = true
+                }
                 lane.enabled = sample.datagrams && link.supportsPointer && !lane.failed
                 meter.lane(lane.enabled)
             }
@@ -427,6 +446,7 @@ public final class Receiver: @unchecked Sendable {
     private func writeInput(_ packet: Packet) -> Bool {
         pointer.withLock { lane in
             if packet.kind == .viewerInput || packet.kind == .release {
+                lane.delivery = PointerDelivery()
                 lane.reset()
             }
             if let move = PointerMove(packet: packet, barrier: lane.barrier) {

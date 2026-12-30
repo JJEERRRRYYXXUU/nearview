@@ -152,9 +152,8 @@ struct DevBar: View {
     @ObservedObject var library: MacroLibrary
     @AccessibilityFocusState private var manageFocused: Bool
     let disconnect: () -> Void
-    @Environment(\.verticalSizeClass) private var vertical
+    let compact: Bool
     @Environment(\.dynamicTypeSize) private var typeSize
-    private var compact: Bool { vertical == .compact }
     @Environment(\.colorScheme) private var scheme
     private var fill: Color { Color(white: scheme == .dark ? 0.17 : 0.90) }
     private let arrows: [(String, String, UInt16)] = [
@@ -215,7 +214,7 @@ struct DevBar: View {
     }
     @ViewBuilder private var favorites: some View {
         ForEach(library.items) { item in
-            let short = typeSize.isAccessibilitySize || (!compact && typeSize >= .xxLarge)
+            let short = compact || typeSize >= .xxLarge
             key(library.displayTitle(item, abbreviated: short)) { input.run(item) }
                 .accessibilityLabel(item.name).accessibilityHint("Runs this macro on the Mac.")
         }
@@ -232,13 +231,11 @@ struct DevBar: View {
         VStack(spacing: 6) {
             if compact {
                 strip {
-                    basics
-                    directions
-                    stickyKeys
-                }
-                strip {
                     manage
                     favorites
+                    directions
+                    stickyKeys
+                    basics
                 }
             } else {
                 strip {
@@ -255,7 +252,7 @@ struct DevBar: View {
         // Match the compact command bars, while the editing sheets below
         // retain the full Dynamic Type range.
         .buttonStyle(.plain).font(.subheadline.weight(.medium)).dynamicTypeSize(...DynamicTypeSize.xxxLarge)
-        .padding(.vertical, 6).frame(maxWidth: .infinity).background(Color(uiColor: .systemBackground))
+        .padding(.vertical, compact ? 0 : 6).frame(maxWidth: .infinity).background(Color(uiColor: .systemBackground))
         .accessibilityElement(children: .contain).accessibilityLabel("Dev keys and macros")
         .sheet(isPresented: $input.managing, onDismiss: { manageFocused = true }) {
             MacroManager(library: library, disconnect: disconnect)

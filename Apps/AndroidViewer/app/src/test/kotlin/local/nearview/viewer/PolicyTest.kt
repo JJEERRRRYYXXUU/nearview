@@ -178,6 +178,28 @@ class PolicyTest {
         assertFalse(controls.canToggle || controls.toggleInput()) // legacy host
     }
 
+    @Test fun idleControlAndLocalCursorCorrectionNeverEmitPointerTraffic() {
+        val wire = Wire()
+        val controls = Controls(wire)
+        val frames = PointerFrames()
+        val cursor = CursorProjection()
+        controls.reflect(1u, emptyList(), canToggle = true)
+        repeat(180) {
+            if (it % 4 == 0) {
+                cursor.reconcile(SessionEvent.Cursor(300000u + it.toUInt(), 400000u, 1238u, 800u, it.toUInt()), false)
+            }
+            cursor.step(false)
+            frames.move(0.0, 0.0)
+            frames.send(it * 1_000_000_000L / 60, controls)
+        }
+        assertTrue(controls.interactive && wire.calls.isEmpty())
+        frames.move(1.0, -1.0)
+        frames.move(-1.0, 1.0)
+        frames.send(3_000_000_000L, controls, edge = true)
+        assertFalse(frames.pending)
+        assertTrue(wire.calls.isEmpty())
+    }
+
     @Test fun displayClockCapsPointerAndCursorUsesTransformedContent() {
         for (rate in listOf(60, 120)) {
             val wire = Wire()

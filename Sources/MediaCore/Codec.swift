@@ -17,9 +17,6 @@ public struct EncoderTuning: Sendable, Equatable {
     public var zeroDelay: Bool
     public var prioritizeSpeed: Bool
     public var limitNetworkBursts = false
-    /// Motion may use the low-latency encoder without a hardware peak
-    /// window. The publisher still enforces its byte limit before sending.
-    public var motion = false
     public var wanBudget: WANBudget?
     public init(zeroDelay: Bool = false, prioritizeSpeed: Bool = false) {
         self.zeroDelay = zeroDelay
@@ -130,17 +127,16 @@ public final class VideoEncoder {
         }
         // Ask for LLRC on every hardware path. Some encoders decline both
         // MaxFrameDelayCount and DataRateLimits. Never trade a bounded native
-        // still pass for an unbounded IDR. Explicit motion uses synchronous
-        // one-picture submission and the publisher's additional byte gate.
+        // still pass for an unbounded IDR.
         let low = try? create(true)
         let delay = low.map { VTSessionSetProperty($0, key: kVTCompressionPropertyKey_MaxFrameDelayCount,
                                                    value: NSNumber(value: 0)) }
         var bounded = delay == noErr
-        if let low, let budget = tuning.wanBudget, !tuning.motion {
+        if let low, let budget = tuning.wanBudget {
             let limits = [NSNumber(value: budget.windowBytes), NSNumber(value: 0.1)] as CFArray
             bounded = bounded && VTSessionSetProperty(low, key: kVTCompressionPropertyKey_DataRateLimits, value: limits) == noErr
         }
-        if let low, bounded || tuning.motion || (spec.preset.lowLatency && tuning.wanBudget == nil) {
+        if let low, bounded || (spec.preset.lowLatency && tuning.wanBudget == nil) {
             session = low
             usesLowLatencyRateControl = true
             delayStatus = delay

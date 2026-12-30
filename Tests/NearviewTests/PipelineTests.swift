@@ -1,5 +1,5 @@
 #if canImport(Testing)
-import ClientCore
+@testable import ClientCore
 import Foundation
 @testable import HostCore
 import InputCore
@@ -10,6 +10,146 @@ import Testing
 import TransportCore
 
 extension VerificationTests {
+    /// Same clock, path, 9000-byte pictures and decode cost for all trials.
+    /// Compare every frame and ACK, including skipped capture ticks.
+    @Test func interactiveScheduleMatchesViewOnly() throws {
+        struct Slot: Equatable {
+            let id, ack: UInt64
+            let pending, rate, fps: Int
+            let sync: Bool
+            let coded: PixelSize
+        }
+        func run(_ route: TransportRoute, approved: Bool, moving: Bool) throws -> [Slot] {
+            let packets = Locked([Packet]())
+            let trace = try Trace()
+            let remote = RemoteController(session: 42, trace: trace) { p in
+                packets.withLock { $0.append(p) }
+                return true
+            }
+            remote.setGeometry(2)
+            try remote.receive(Packet(.pipeline, session: 42, id: 1, body: trace.features.pipeline.local().wire))
+            guard let sample = TransportSample(route: route, rttMS: 50, minimumMS: 50, queueMS: 0, loss: 0)
+            else { throw CheckError("Invalid parity path") }
+            var path = PathController(ceilingMbps: 7, overlay: true)
+            var pacer = VideoPacer(), cadence = CaptureCadence(), pointer = PointerFrames()
+            var flight = [UInt64](), schedule = [Slot]()
+            let size = try PixelSize(2476, 1600)
+            for tick in UInt64(1)...180 {
+                let now = tick * 1_000_000_000 / 60
+                if tick == 31 && approved {
+                    try remote.receive(Packet(.grant, session: 42, id: 1, body: words(9, 2)))
+                }
+                if remote.interactive {
+                    pointer.move(moving ? CGPoint(x: 1, y: 0) : .zero)
+                    if case .relative(let delta) = pointer.take(at: now, fps: 60) {
+                        remote.delta(x: delta.x, y: delta.y)
+                    }
+                }
+                flight.removeAll { $0 <= now }
+                if tick % 6 == 1 { path.sample(sample, at: now) }
+                let fps = cadence.update(fps: 60, wan: true, kbps: path.targetKbps, at: now)
+                let budget = try #require(path.budget)
+                let sync = tick == 1
+                guard path.admitVideo(pending: flight.count, bytes: flight.count * 9000, backlog: 0,
+                                      pacer: &pacer, at: now, sync: sync) else { continue }
+                let charged = pacer.charge(9000, budget: budget, at: now, sync: sync)
+                try #require(charged)
+                let ack = now + budget.durationNS(bytes: 9000) + 50_000_000
+                flight.append(ack)
+                schedule.append(Slot(id: tick, ack: ack, pending: flight.count, rate: budget.kbps,
+                                     fps: fps, sync: sync, coded: try size.fitted(.sharpText)))
+            }
+            #expect(packets.snapshot.count == (moving ? 150 : 0))
+            #expect(packets.snapshot.allSatisfy { PointerMove(packet: $0, barrier: 0) != nil })
+            #expect(schedule.count > 60 && schedule.filter(\.sync).count == 1)
+            #expect(schedule.allSatisfy { $0.coded == size && $0.rate == 7000 && $0.fps == 60 && $0.pending <= 2 })
+            return schedule
+        }
+        for route in [TransportRoute.direct, .relay, .customRelay] {
+            let view = try run(route, approved: false, moving: false)
+            #expect(try run(route, approved: true, moving: false) == view)
+            #expect(try run(route, approved: true, moving: true) == view)
+        }
+        var idle = PointerFrames()
+        idle.move(CGPoint(x: 1, y: -1))
+        idle.move(CGPoint(x: -1, y: 1))
+        #expect(!idle.pending)
+    }
+
+    @Test func quietPeerCannotReplayTheLastVideoDelay() throws {
+        let clear = try #require(TransportSample(route: .relay, rttMS: 50, minimumMS: 50, queueMS: 0, loss: 0))
+        let elevated = try #require(TransportSample(route: .relay, rttMS: 90, minimumMS: 50, queueMS: 40, loss: 0))
+        var policy = PathController(ceilingMbps: 15, overlay: true)
+        policy.sample(clear, at: 0)
+        policy.sample(elevated, at: 100_000_000)
+        let startingRate = policy.targetKbps
+        #expect(startingRate == 7000 && policy.allowsRefinement)
+        var congested = policy
+        congested.sample(elevated, at: 200_000_000)
+        let lowered = congested.targetKbps
+        #expect(lowered < startingRate && !congested.allowsRefinement)
+        // A deferred still keeps the host active. Only controls cross
+        // the link, so every subsequent poll returns the same snapshot.
+        for tick in UInt64(3)...20 {
+            let now = tick * 100_000_000
+            policy.sample(elevated, at: now, videoSent: false)
+            congested.sample(elevated, at: now, videoSent: false)
+            if tick == 3 { #expect(!congested.allowsRefinement) }
+        }
+        #expect(policy.targetKbps == startingRate)
+        #expect(policy.allowsRefinement)
+        #expect(congested.targetKbps == lowered)
+        #expect(congested.allowsRefinement)
+        #expect(policy.statistics.queueUS == 40_000)
+        // A real migration must still reset the route during silence.
+        let local = try #require(TransportSample(route: .lan, rttMS: 3, minimumMS: 3, queueMS: 0, loss: 0))
+        policy.sample(local, at: 2_100_000_000, videoSent: false)
+        #expect(policy.budget == nil && policy.targetKbps == 15_000)
+    }
+
+    @Test func peerWriterBackoffUsesDistinctWrites() {
+        var pressure = WritePressure()
+        func excess(_ frame: UInt64?, _ overdue: Double, _ ms: UInt64) -> Double {
+            pressure.excess(frame: frame, overdueMS: overdue, at: ms * 1_000_000)
+        }
+        #expect(excess(nil, 90, 0) == 0) // an outstanding ACK only
+        #expect(excess(1, 17, 50) == 0)
+        #expect(excess(1, 34, 67) == 0) // same writer on another tick
+        #expect(excess(2, 25, 500) == 0) // unrelated outlier
+        #expect(excess(3, 24, 580) == 24)
+        #expect(excess(3, 135, 691) == 0) // charge a given frame once
+        #expect(excess(4, 15, 720) == 0)
+        #expect(excess(5, 20, 1200) == 0)
+        #expect(excess(5, 50, 1230) == 50) // stalled transport
+    }
+
+    @Test func delayedCreditPreservesPredictedPictures() {
+        var pacer = VideoPacer()
+        let budget = WANBudget(kbps: 7000)
+        let first = pacer.charge(23_905, budget: budget, at: 0)
+        #expect(first)
+        let tooSoon = pacer.charge(91_879, budget: budget, at: 50_000_000)
+        #expect(!tooSoon)
+        #expect(pacer.creditTime(bytes: 91_879, budget: budget, at: 50_000_000) == 100_000_000)
+        let fits = pacer.charge(91_879, budget: budget, at: 100_000_000)
+        #expect(fits)
+        #expect(pacer.creditTime(bytes: budget.windowBytes + 1, budget: budget, at: 200_000_000) == nil)
+        #expect(!budget.admits(bytes: 31_450, outstanding: 37_022))
+        #expect(budget.admits(bytes: 31_450, outstanding: 0))
+    }
+
+    @Test func datagramFallbackRequiresPersistentPoorDelivery() {
+        var lane = PointerDelivery()
+        func poor(_ ms: UInt64, offered: Int = 60, applied: Int = 0, active: Bool = true) -> Bool {
+            lane.degraded(offered: offered, applied: applied, active: active, at: ms * 1_000_000)
+        }
+        #expect(!poor(0) && !poor(399))
+        #expect(!poor(400, applied: 15))
+        #expect(!poor(600) && !poor(1100, active: false))
+        #expect(!poor(1200) && !poor(1700, offered: 8))
+        #expect(!poor(2000) && poor(2400, applied: 14))
+    }
+
     @Test func pointerDisplayClockAndProjection() throws {
         for rate in [60, 120] {
             var lane = PointerFrames()
@@ -121,41 +261,34 @@ extension VerificationTests {
         #expect(!authority.receive(resume, now: InputAuthority.ttl + 10, permitted: true))
         #expect(!authority.hostInteractiveAuthorized)
     }
-    @Test func motionPressureAndStillDeadline() throws {
-        var pressure = MotionBudget()
-        let t: UInt64 = 3_000_000_000
-        pressure.input(at: t)
-        pressure.observe(costNS: 80_000_000, fps: 60, at: t + 1)
-        #expect(!pressure.constrained(at: t + 2))
-        pressure.input(at: t + 16_000_000)
-        for i in 1...2 {
-            let stamp = t + UInt64(i) * 17_000_000
-            pressure.observe(costNS: 18_000_000, fps: 60, at: stamp)
-            #expect(pressure.constrained(at: stamp) == (i == 2))
+    @Test @MainActor func reliableInputNeverPostsOnTheMainThread() {
+        let dispatcher = InputDispatch()
+        let flags = Locked([Bool]())
+        dispatcher.edge {
+            flags.withLock { $0.append(Thread.isMainThread) }
+            dispatcher.edge { flags.withLock { $0.append(Thread.isMainThread) } }
         }
-        let active = t + 50_000_000
-        pressure.input(at: active)
-        #expect(pressure.rate(7000, preset: .sharpText, at: active) == 5950)
-        #expect(pressure.rate(7000, preset: .balanced, at: active) == 5250)
-        #expect(pressure.rate(7000, preset: .dataSaver, at: active) == 4550)
-        #expect(pressure.cadence(60, wan: false, kbps: 7000, at: active) == 60)
-        #expect(pressure.cadence(60, wan: true, kbps: 7000, at: active) == 30)
-        var cadence = VideoCadence(features: [.staticTextRefineV1, .idlePowerSaveV1])
-        let woke = cadence.activity(dirty: true, at: active)
-        #expect(woke)
-        let deadline = active + VideoCadence.restoredDwellNS
-        #expect(cadence.restoredDeadline == deadline)
-        #expect(cadence.due(at: deadline - 1, restored: true) == .wait)
-        #expect(cadence.due(at: deadline, restored: true) == .refine)
-        #expect(cadence.due(at: deadline) == .wait)
-        cadence.refined()
-        #expect(cadence.restoredDeadline == nil)
-        let still = active + VideoCadence.dwellNS
-        #expect(pressure.cadence(60, wan: true, kbps: 7000, at: still) == 60)
-        #expect(pressure.cadence(60, wan: true, kbps: 1200, at: still) == 30)
-        #expect(pressure.rate(7000, preset: .sharpText, at: still) == 7000)
-        pressure.endDrag()
-        #expect(!pressure.constrained(at: active + 1))
+        #expect(flags.snapshot == [false, false])
+    }
+
+    @Test func captureCadenceRequiresSustainedPathChanges() throws {
+        var cadence = CaptureCadence()
+        let start: UInt64 = 1_000_000_000
+        func fps(_ time: UInt64, _ kbps: Int, wan: Bool = true) -> Int {
+            cadence.update(fps: 60, wan: wan, kbps: kbps, at: start + time * 1_000_000)
+        }
+        #expect(fps(0, 7000) == 60)
+        #expect(fps(50, 2400) == 60)
+        #expect(fps(150, 3500) == 60)
+        #expect(fps(200, 1200) == 60)
+        #expect(fps(499, 1200) == 60)
+        #expect(fps(500, 1200) == 30)
+        #expect(fps(550, 3900) == 30)
+        #expect(fps(600, 7000) == 30)
+        #expect(fps(1599, 7000) == 30)
+        #expect(fps(1600, 7000) == 60)
+        #expect(fps(1650, 1200, wan: false) == 60)
+        // Maintain decoder compatibility with the earlier v0.4 sender.
         let native = try PixelSize(2476, 1600)
         for preset in ViewingQuality.allCases {
             let q = try QualityStatus(preset: preset, capture: native, coded: native.fitted(preset),

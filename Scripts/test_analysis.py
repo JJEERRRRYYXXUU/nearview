@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+import csv
 import json
 import pathlib
 import tempfile
@@ -6,6 +7,7 @@ import unittest
 
 from analyze import COUNTS, SHAPES, STAGES, analyze, parse_record, summary
 from camera import measure, transitions
+from interactive_report import report as interactive_report
 from results import collect, validate_trials
 
 
@@ -35,6 +37,32 @@ class AnalysisTests(unittest.TestCase):
         self.assertEqual((p["reported_freshness_total"], p["local_freshness_drops"]), (17, 2))
         self.assertEqual((p["deferred_refinements"], p["skipped_refinements"], p["recoveries"]), (1, 1, 1))
         self.assertEqual(p["window_bytes"]["latest"], 72_000)
+
+    def test_interactive_video_evidence(self):
+        path = pathlib.Path(__file__).resolve().parents[1] / "Benchmarks" / "interactive.csv"
+        with path.open(newline="") as file:
+            rows = list(csv.DictReader(file))
+        self.assertEqual(len(rows), 150)
+        self.assertIn("Interactive video parity", interactive_report(path))
+        idle = next(i for i, row in enumerate(rows) if row["scenario"] == "steady" and
+                    row["build"] == "fixed" and row["phase"] == "idle" and row["trial"] == "1")
+        invalid = dict(target=1200, flight=3, depth=1.2, scaled=1, datagrams=60, reads=5, syncs=1,
+                       latency="nan", trial=2, ssim="", frames=20.5, payload=0, omit=None)
+        with tempfile.TemporaryDirectory() as td:
+            altered = pathlib.Path(td) / path.name
+            for key, value in invalid.items():
+                with self.subTest(key=key):
+                    sample = rows.copy()
+                    if key == "omit":
+                        sample.pop(idle)
+                    else:
+                        sample[idle] = rows[idle] | {key: value}
+                    with altered.open("w", newline="") as file:
+                        writer = csv.DictWriter(file, fieldnames=list(rows[0]))
+                        writer.writeheader()
+                        writer.writerows(sample)
+                    with self.assertRaises(ValueError):
+                        interactive_report(altered)
 
     def test_missing_path_sample_is_not_zero(self):
         p = self.read([dict(stage="linkClass", count=0, ns=0)])["path"]

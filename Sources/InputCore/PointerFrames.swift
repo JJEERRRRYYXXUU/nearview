@@ -11,13 +11,13 @@ public struct PointerFrames {
     public var pending: Bool { next != nil }
     public mutating func position(_ point: ContentPoint) { next = .absolute(point) }
     public mutating func move(_ delta: CGPoint) {
-        guard delta.x.isFinite, delta.y.isFinite else { return }
+        guard delta.x.isFinite, delta.y.isFinite, delta != .zero else { return }
         var sum = delta
         if case .relative(let prior) = next {
             sum.x += prior.x
             sum.y += prior.y
         }
-        next = .relative(sum)
+        next = sum == .zero ? nil : .relative(sum)
     }
     public mutating func take(at now: UInt64, fps: Int, edge: Bool = false) -> Motion? {
         guard let next else { return nil }

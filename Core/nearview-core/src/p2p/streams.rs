@@ -74,6 +74,17 @@ pub struct PathSample {
     pub queue_ms: f64,
     pub loss: f64,
 }
+/// ABR runs on the video sender. Never let a single small cursor/heartbeat
+/// packet become a 100% loss sample on an otherwise quiet interval. Counters
+/// are QUIC payload bytes (ACK-only traffic excluded), not packet counts.
+fn media_loss(sent: u64, lost: u64, video: bool) -> f64 {
+    if !video {
+        return 0.;
+    }
+    let floor = 32 * u64::from(crate::abr::PAYLOAD);
+    (lost as f64 / sent.max(floor) as f64).min(1.)
+}
+
 struct Tracker {
     kind: PathKind,
     active: iroh::endpoint::PathId,
@@ -126,6 +137,7 @@ pub struct Pipes {
     server: bool,
     lanes: [Duplex; 4],
     tracker: Mutex<Option<Tracker>>,
+    video_sent: AtomicBool,
     newest: Mutex<crate::pipeline::Newest>,
 }
 impl Pipes {
@@ -174,6 +186,7 @@ impl Pipes {
             server,
             lanes: lanes.try_into().map_err(|_| Error::State)?,
             tracker: Mutex::new(None),
+            video_sent: AtomicBool::new(false),
             newest: Mutex::default(),
             video: VideoQueue::new(),
         }))
@@ -231,6 +244,9 @@ impl Pipes {
             return Err(Error::Malformed);
         }
         let mut tx = self.lanes[lane as usize].tx.lock().await;
+        if matches!(h.kind, Kind::Picture | Kind::TimedPicture) {
+            self.video_sent.store(true, SeqCst);
+        }
         if kbps == 0 || !matches!(h.kind, Kind::Picture | Kind::TimedPicture) {
             return tx.write_all(bytes).await.map_err(|_| Error::Transport);
         }
@@ -293,20 +309,26 @@ impl Pipes {
                 path: PathEstimator::new(kind != PathKind::Lan, false),
                 start: now,
                 previous: now,
-                sent: stats.sent_packets,
-                lost: stats.lost_packets,
+                sent: stats.sent_bytes,
+                lost: stats.lost_bytes,
                 loss: 0.,
             });
         }
         let t = tracker.as_mut()?;
         let elapsed = now.duration_since(t.start).as_nanos() as u64;
         if t.path.latest == 0. || now.duration_since(t.previous) >= Duration::from_millis(100) {
-            t.path.record(stats.rtt.as_secs_f64() * 1000., elapsed);
-            let sent = stats.sent_packets.saturating_sub(t.sent);
-            let lost = stats.lost_packets.saturating_sub(t.lost);
-            t.loss = (lost as f64 / sent.max(1) as f64).min(1.);
-            t.sent = stats.sent_packets;
-            t.lost = stats.lost_packets;
+            // Retain the initial path snapshot and viewer telemetry. Subsequent
+            // host samples require video activity: control-only RTT cannot
+            // move the video floor or feed the delay estimator.
+            let video = self.video_sent.swap(false, SeqCst);
+            if !self.server || video || t.path.latest == 0. {
+                t.path.record(stats.rtt.as_secs_f64() * 1000., elapsed);
+            }
+            let sent = stats.sent_bytes.saturating_sub(t.sent);
+            let lost = stats.lost_bytes.saturating_sub(t.lost);
+            t.loss = media_loss(sent, lost, video || !self.server);
+            t.sent = stats.sent_bytes;
+            t.lost = stats.lost_bytes;
             t.previous = now;
         }
         if t.path.latest <= 0. || t.path.minimum <= 0. {
@@ -325,4 +347,32 @@ impl Drop for Pipes {
     fn drop(&mut self) {
         self.close()
     }
+}
+
+#[test]
+fn video_feedback_weights_media_bytes_and_rejects_control_only_loss() {
+    let mut abr = crate::abr::PathController::new(7, true, 60, false);
+    for tick in 0..60 {
+        let now = tick * 100_000_000;
+        abr.sample(50., now, true);
+        assert_eq!(media_loss(120, 120, false), 0.);
+        abr.pressure(
+            crate::abr::Feedback {
+                rtt_ms: 50.,
+                loss: media_loss(90_000, 100, true),
+                ..Default::default()
+            },
+            now,
+        );
+        assert_eq!(abr.kbps(), 7000);
+    }
+    abr.pressure(
+        crate::abr::Feedback {
+            rtt_ms: 50.,
+            loss: media_loss(90_000, 9_000, true),
+            ..Default::default()
+        },
+        6_000_000_000,
+    );
+    assert!(abr.kbps() < 7000);
 }

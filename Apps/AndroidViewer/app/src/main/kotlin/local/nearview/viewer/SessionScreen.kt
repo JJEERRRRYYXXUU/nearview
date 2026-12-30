@@ -76,6 +76,7 @@ internal class SessionScreen(
         }
         visibility = View.INVISIBLE
     }
+    private val lockedRole = "View Only (Approve on Mac)"
     private val role = ui.button("View Only", Style.KEY) { toggleInput() }.apply {
         isEnabled = false
         accessibilityLiveRegion = View.ACCESSIBILITY_LIVE_REGION_POLITE
@@ -88,12 +89,14 @@ internal class SessionScreen(
         if (!input?.held.isNullOrEmpty()) release() else edit()
     }
     private val bar = ui.column()
+    private val approvalHint = ui.label("", 14, color = colors.quiet).apply { maxWidth = ui.dp(220) }
     private val keys = ui.row()
     private val shortcuts = ui.row()
     private var panel: View? = null
     private var expanded = false
     private var preferDev = false
-    private var compact = false
+    private var smallWindow = false
+    private val compact get() = smallWindow || size.height >= size.width
     private var size = Dimensions(16, 9)
     private var connected = false
     private val mode = ui.button("Touch", Style.KEY) { toggleMode() }
@@ -138,6 +141,17 @@ internal class SessionScreen(
 
     init {
         root.addView(column, FrameLayout.LayoutParams(MATCH, MATCH))
+        // The disabled label may wrap. Size its row once per available
+        // width so a shorter grant or pause label cannot resize the video.
+        val measureRole = ui.button(lockedRole, Style.KEY) {}
+        role.addOnLayoutChangeListener { _, l, _, r, _, oldL, _, oldR, _ ->
+            val width = r - l
+            if (width > 0 && width != oldR - oldL) {
+                measureRole.measure(View.MeasureSpec.makeMeasureSpec(width, View.MeasureSpec.EXACTLY),
+                    View.MeasureSpec.makeMeasureSpec(0, View.MeasureSpec.UNSPECIFIED))
+                role.minHeight = measureRole.measuredHeight
+            }
+        }
         val header = ui.row().apply {
             setPadding(ui.dp(12), ui.dp(6), ui.dp(8), ui.dp(6))
             setBackgroundColor(colors.panel)
@@ -189,8 +203,8 @@ internal class SessionScreen(
             audio.text = if (narrow) "♪" else "Sound"
             detail.visibility = if (narrow && scale > 1.45f) View.GONE else View.VISIBLE
             describeRole()
-            if (compact != small) {
-                compact = small
+            if (smallWindow != small) {
+                smallWindow = small
                 rebuildBar()
             }
         }
@@ -395,7 +409,9 @@ internal class SessionScreen(
     }
 
     fun resize(width: UShort, height: UShort) {
+        val wasCompact = compact
         size = Dimensions(width.toInt(), height.toInt())
+        if (wasCompact != compact) rebuildBar()
         fit(reset = true)
     }
 
@@ -490,9 +506,10 @@ internal class SessionScreen(
         role.text = when {
             approved -> "Interactive"
             input?.hostInteractiveAuthorized == true -> "View Only"
-            else -> "View Only (Approve on Mac)"
+            else -> lockedRole
         }
         role.isEnabled = input?.canToggle == true
+        approvalHint.text = if (input?.hostInteractiveAuthorized == true) "Control paused" else "Mac approval required"
         if (!approved) pointer.clear()
         role.setTextColor(if (approved) colors.warning else colors.ink)
         screen.isClickable = approved
@@ -549,26 +566,27 @@ internal class SessionScreen(
 
     private fun rebuildBar() {
         bar.removeAllViews()
-        listOf(displayButton, qualityButton, zoom, mode, dev, keys, shortcuts, editButton).forEach {
+        listOf(displayButton, qualityButton, zoom, mode, dev, keys, shortcuts, editButton, approvalHint).forEach {
             (it.parent as? android.view.ViewGroup)?.removeView(it)
         }
         val approved = input?.interactive == true
         val navigation = ui.row().apply {
-            setPadding(ui.dp(6), ui.dp(4), ui.dp(6), ui.dp(4))
+            // In compact height the navigation row sits inside tools. Share
+            // its insets so approving input cannot shrink the SurfaceView.
+            val inset = if (compact && approved) 0 else ui.dp(4)
+            setPadding(ui.dp(6), inset, ui.dp(6), inset)
             add(displayButton, WRAP)
             add(qualityButton, WRAP, start = 4)
             if (approved) add(mode, WRAP, start = 4)
             add(zoom, WRAP, start = 4)
-            if (!approved) add(ui.label("Mac approval required", 14, color = colors.quiet).apply {
-                maxWidth = ui.dp(220)
-            }, WRAP, start = 6)
+            if (!approved) add(approvalHint, WRAP, start = 6)
         }
         if (!compact || !approved) bar.add(ui.horizontal(navigation))
         if (!approved) return
         dev.text = if (expanded) "Hide" else "Dev"
         dev.contentDescription = if (expanded) "Hide developer keys and release held input" else "Show developer keys"
         val tools = ui.row().apply {
-            setPadding(ui.dp(4), ui.dp(5), ui.dp(4), ui.dp(5))
+            setPadding(ui.dp(4), ui.dp(4), ui.dp(4), ui.dp(4))
             add(dev, WRAP)
             if (compact) {
                 // Keep the canvas tall and End pinned even with large text.

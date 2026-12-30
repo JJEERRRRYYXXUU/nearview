@@ -247,7 +247,21 @@ final class InputDispatch: @unchecked Sendable {
             }
         }
     }
-    func edge(_ body: () -> Void) { queue.sync(execute: body) }
+    private let context = DispatchSpecificKey<Bool>()
+    init() { queue.setSpecific(key: context, value: true) }
+
+    // sync may execute on its caller, including the main thread during a
+    // local revoke. Dispatch explicitly and drain before returning to preserve
+    // the reliable ordering and synchronous ledger cutoff.
+    func edge(_ body: @escaping @Sendable () -> Void) {
+        if DispatchQueue.getSpecific(key: context) == true { body(); return }
+        let done = DispatchSemaphore(value: 0)
+        queue.async { body(); done.signal() }
+        done.wait()
+    }
+    func after(_ deadline: DispatchTime, _ body: @escaping @Sendable () -> Void) {
+        queue.asyncAfter(deadline: deadline, execute: body)
+    }
     func cancel() { state.withLock { $0.pending = nil } }
 }
 
@@ -258,6 +272,8 @@ public final class HostControl: @unchecked Sendable {
         var consent = false, token: UInt64 = 0, stopped = false
         var moving = false, draining = 0, paused = false
         var lastCursor: CursorSample?
+        var cursorRequest: UInt64?
+        var nextRead: UInt64 = 0
         var applied: UInt64 = 0
         var requireProbeAfter: UInt64?
     }
@@ -388,6 +404,8 @@ public final class HostControl: @unchecked Sendable {
             s.consent = true
             s.paused = paused
             s.lastCursor = nil
+            s.cursorRequest = nil
+            s.nextRead = 0
         }
         onPermission?(interactive)
     }
@@ -411,15 +429,45 @@ public final class HostControl: @unchecked Sendable {
             do { try publisher.send(p.kind, id: p.id, body: p.body) } catch { shutdown(.disconnect) }
         }
         if !authority.hostInteractiveAuthorized { revoke(authority.lastCutoff ?? .expired, matching: authority); return }
-        if publisher.supportsPause, !s.paused, let sample = authority.cursor(now: time), sample != s.lastCursor {
-            let current = state.withLock { current in
-                guard current.authority === authority, !current.paused else { return false }
-                current.lastCursor = sample
+    }
+
+    // Only accepted relative (Trackpad) travel creates work. Sample after
+    // posting, on the injection queue, so the final position is included
+    // even if the finger lifts between rate-limited reads. No periodic poll.
+    private func reconcile(_ move: PointerMove, authority: InputAuthority) {
+        guard publisher?.supportsPause == true else { return }
+        let id = UInt64(move.sequence)
+        let deadline = state.withLock { s -> UInt64? in
+            guard s.authority === authority, s.consent, !s.paused else { return nil }
+            if move.absolute {
+                s.cursorRequest = nil
+                s.lastCursor = nil
+                return nil
+            }
+            guard s.cursorRequest == nil else { return nil }
+            s.cursorRequest = id
+            return max(s.nextRead, Mono.ns + 8_000_000)
+        }
+        guard let deadline else { return }
+        injection.after(DispatchTime(uptimeNanoseconds: deadline)) { [weak self, weak authority] in
+            guard let self, let authority else { return }
+            let active = state.withLock { s -> Bool in
+                guard s.authority === authority, s.cursorRequest == id, s.consent, !s.paused else { return false }
+                s.cursorRequest = nil
+                s.nextRead = Mono.ns + 52_000_000
                 return true
             }
-            if current { try? publisher.send(.cursor, id: s.token, body: sample.wire) }
+            guard active, let sample = authority.cursor(now: Mono.ns) else { return }
+            let changed = state.withLock { s -> Bool in
+                guard s.authority === authority, s.consent, !s.paused else { return false }
+                if let last = s.lastCursor, sample.x == last.x && sample.y == last.y { return false }
+                s.lastCursor = sample
+                return true
+            }
+            if changed { try? publisher?.send(.cursor, id: move.grant, body: sample.wire) }
         }
     }
+
     private func receive(_ packet: Packet, after barrier: UInt32 = 0) {
         let s = state.snapshot
         guard !s.stopped, s.consent, let authority = s.authority else { return }
@@ -438,19 +486,17 @@ public final class HostControl: @unchecked Sendable {
                     guard current.authority === authority else { return }
                     current.paused = paused
                     current.lastCursor = nil
+                    current.cursorRequest = nil
                     if let publisher, publisher.keepsInteractive, let scope = publisher.approvalScope {
                         publisher.approval?.setPaused(paused, generation: scope.generation, peer: scope.peer)
                     }
                 }
                 onPermission?(interactive)
-            } else if packet.kind == .input || packet.kind == .motion {
-                if PointerMove(packet: packet, barrier: 0) != nil { trace.features.pipeline.pointer() }
-                if packet.kind == .input,
-                   case .button(_, false) = try? RemoteAction.unpack(packet, grant: s.token, geometry: authority.geometry) {
-                    publisher?.noteInput(motion: false, endDrag: true)
-                } else {
-                    publisher?.noteInput(motion: packet.kind == .motion)
-                }
+            } else if let move = PointerMove(packet: packet, barrier: 0) {
+                trace.features.pipeline.pointer()
+                reconcile(move, authority: authority)
+            } else if packet.kind == .input {
+                publisher?.noteInput()
             }
         }
         if !authority.hostInteractiveAuthorized { revoke(authority.lastCutoff ?? .expired, matching: authority) }
@@ -473,6 +519,7 @@ public final class HostControl: @unchecked Sendable {
             s.consent = false
             s.paused = false
             s.lastCursor = nil
+            s.cursorRequest = nil
             s.token = 0
             s.authority = nil
             return old
@@ -480,7 +527,7 @@ public final class HostControl: @unchecked Sendable {
         guard let old else { return }
         defer { state.withLock { $0.draining -= 1 } }
         injection.cancel()
-        old.authority?.revoke(reason, terminal: true)
+        if let authority = old.authority { injection.edge { authority.revoke(reason, terminal: true) } }
         if old.authority?.releaseFailures ?? 0 > 0 { publisher?.approval?.forget() }
         if old.token != 0 {
             try? publisher?.send(.revoke, id: nonce(), body: words(old.token))

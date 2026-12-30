@@ -144,6 +144,49 @@ private final class TouchSink: InputInjector {
     }
 }
 
+/// Test target only. Read the actual drawable and remember object identity
+/// across toggles. Never infer pixel dimensions from an accessibility frame.
+private struct MetalProbe: UIViewRepresentable {
+    final class Probe: UIView {
+        weak var original: VideoCanvas?
+        private weak var originalLayer: CAMetalLayer?
+        private var started = false
+        private func canvas(in node: UIView) -> VideoCanvas? {
+            if let result = node as? VideoCanvas { return result }
+            for child in node.subviews {
+                if let result = canvas(in: child) { return result }
+            }
+            return nil
+        }
+        override var accessibilityValue: String? {
+            get {
+                guard let window, let screen = window.windowScene?.screen,
+                      let view = canvas(in: window),
+                      let layer = view.layer.sublayers?.first(where: { $0 is CAMetalLayer }) as? CAMetalLayer,
+                      layer.drawableSize.width > 0 && layer.drawableSize.height > 0 else { return "pending" }
+                if !started { original = view; originalLayer = layer; started = true }
+                guard original === view, originalLayer === layer else { return "rebuilt" }
+                let scale = screen.scale
+                guard scale > 1, view.contentScaleFactor == scale, layer.contentsScale == scale,
+                      layer.maximumDrawableCount == 2 else { return "invalid scale or queue" }
+                let size = layer.drawableSize
+                guard abs(layer.frame.width * scale - size.width) <= 1,
+                      abs(layer.frame.height * scale - size.height) <= 1 else { return "mismatched drawable" }
+                return "Retina \(Int(scale))x \(Int(size.width))x\(Int(size.height))"
+            }
+            set {}
+        }
+    }
+    func makeUIView(context: Context) -> Probe {
+        let probe = Probe()
+        probe.isAccessibilityElement = true
+        probe.accessibilityTraits = .staticText
+        probe.accessibilityLabel = "Drawable audit"
+        return probe
+    }
+    func updateUIView(_ view: Probe, context: Context) {}
+}
+
 @main struct TouchFixture: App {
     @StateObject private var session = TouchSession()
     @StateObject private var model = PhoneModel()
@@ -162,6 +205,11 @@ private final class TouchSink: InputInjector {
                     .overlay {
                         if !model.interactive && !model.canToggleInput {
                             Button("Grant mock input") { session.grant(model) }.buttonStyle(.borderedProminent)
+                        }
+                    }
+                    .background {
+                        if ProcessInfo.processInfo.arguments.contains("--retina") {
+                            MetalProbe().frame(width: 4, height: 4)
                         }
                     }
                     .onChange(of: model.interactive) { before, after in

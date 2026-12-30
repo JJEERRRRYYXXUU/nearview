@@ -63,6 +63,7 @@ extension VerificationTests {
         let active = Locked<InputAuthority?>(nil)
         let samples = Locked<Trace?>(nil)
         let sink = PanelSink()
+        let withheld = Locked<Int?>(nil)
         host.start { arm in
             let trace = try Trace(retain: 12_000)
             samples.withLock { $0 = trace }
@@ -76,11 +77,25 @@ extension VerificationTests {
                     session: session, geometry: pub.geometry.generation, injector: sink, trace: trace)
                 active.withLock { $0 = ledger }
             }
-            pub.onControl = { _ = active.snapshot?.receive($0, now: Mono.ns, permitted: true) }
+            // This harness uses the authority directly. Publish the same
+            // accepted movement counts as HostControl, on both lanes.
+            pub.onControl = { packet in
+                if active.snapshot?.receive(packet, now: Mono.ns, permitted: true) == true,
+                   PointerMove(packet: packet, barrier: 0) != nil {
+                    trace.features.pipeline.pointer()
+                }
+            }
             pub.onPointer = { move in
+                if withheld.withLock({ count in
+                    guard let n = count else { return false }
+                    count = n + 1
+                    return true
+                }) { return }
                 guard let ledger = active.snapshot,
                       let packet = try? move.motion(session: ledger.session, geometry: ledger.geometry) else { return }
-                ledger.receive(packet, now: Mono.ns, permitted: true, after: move.barrier)
+                if ledger.receive(packet, now: Mono.ns, permitted: true, after: move.barrier) {
+                    trace.features.pipeline.pointer()
+                }
             }
             pub.onTick = { [weak pub] now in
                 if let p = active.snapshot?.tick(now: now, localConsent: true, permitted: true) {
@@ -91,7 +106,12 @@ extension VerificationTests {
             return pub
         }
         let generation = host.generation
-        for cycle in 0...2 {
+        for cycle in 0...3 {
+            // Preserve all three lossy datagram trials, then withhold
+            // every datagram before application for a full reconnect.
+            let blackhole = cycle == 3
+            let steps = blackhole ? 150 : 60
+            withheld.withLock { $0 = blackhole ? 0 : nil }
             active.withLock { $0 = nil }
             let node = try await Task.detached { try phone.viewer(policy: "direct_only") }.value
             defer { node.shutdown() }
@@ -110,11 +130,11 @@ extension VerificationTests {
             var approved = false
             var pressed = false
             var authorized: UInt64?
-            var sent = 0, datagrams = false
+            var sent = 0, datagrams = false, negotiated = false, peakApplied = 0
             var start: UInt64 = 0
             while !pressed || active.snapshot?.held != 1 {
                 if let epoch = authorized, !pressed, Mono.ns >= start + UInt64(sent) * 1_000_000_000 / 60 {
-                    if sent < 60 {
+                    if sent < steps {
                         try session.pointerDelta(epoch: epoch, dx: 1, dy: -1, scroll: false)
                         sent += 1
                     } else {
@@ -185,8 +205,10 @@ extension VerificationTests {
                     try #require(approved)
                     start = Mono.ns
                     authorized = epoch
-                case .pipeline(let lane, let count, _, _, _, _, _):
+                case .pipeline(let lane, let count, _, _, _, _, let hz):
+                    negotiated = negotiated || lane
                     datagrams = lane
+                    peakApplied = max(peakApplied, Int(hz))
                     #expect(count <= 1)
                 case .access, .cursor: break
                 case .ended: throw CheckError("Native viewer disconnected before input")
@@ -203,7 +225,7 @@ extension VerificationTests {
             }
             let ledger = try #require(active.snapshot)
             let trace = try #require(samples.snapshot)
-            let events = trace.samples.filter { $0.stage == .i4 && ($0.event ?? 0) <= 60 }.map(\.ns)
+            let events = trace.samples.filter { $0.stage == .i4 && ($0.event ?? 0) <= UInt64(steps) }.map(\.ns)
             let gaps = zip(events.dropFirst(), events).map { Double($0 - $1) / 1e6 }
             let maximum = try #require(gaps.max())
             let distance = sink.events.snapshot.reduce(0.0) { sum, action in
@@ -226,9 +248,16 @@ extension VerificationTests {
             }
             if let write { busy += end - write }
             let average = Double(busy) / Double(end - start)
-            print("Rust viewer, Datagram, mean send frames", average, "applied", events.count, "max gap ms", maximum)
-            #expect(datagrams && (32...54).contains(events.count) && maximum < 150)
-            #expect(average < 1 && frames >= 12 && distance == Double(cycle + 1) * 60)
+            print("Rust viewer,", datagrams ? "Datagram," : "Stream,", "mean send frames", average,
+                  "applied", events.count, "max gap ms", maximum)
+            #expect(negotiated && peakApplied > 0)
+            if blackhole {
+                let discarded = try #require(withheld.snapshot)
+                #expect(!datagrams && (1..<steps).contains(discarded) && events.count >= 20)
+            } else {
+                #expect(datagrams && (32...54).contains(events.count) && maximum < 150)
+            }
+            #expect(average < 1 && frames >= 12 && distance == Double(cycle * 60 + steps))
             #expect(trace.samples.filter { $0.stage == .queue }.allSatisfy { ($0.count ?? 3) <= 2 })
             session.stop(reason: cycle == 0 ? .background : cycle == 1 ? .screenLock : .disconnect)
             while host.phase != .waiting {

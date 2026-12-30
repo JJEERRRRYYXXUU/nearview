@@ -132,6 +132,40 @@ class PreviewTest {
         }
     }
 
+    @Test fun surfaceFitSurvivesControlAndPointerChanges() {
+        Robolectric.buildActivity(Activity::class.java).setup().use { controller ->
+            val session = Proxy.newProxyInstance(javaClass.classLoader, arrayOf(SessionInterface::class.java)) { _, _, _ ->
+                null
+            } as SessionInterface
+            for ((width, height, tall) in listOf(Triple(390, 820, false), Triple(820, 390, false),
+                                                 Triple(390, 820, true), Triple(820, 390, true))) {
+                val page = SessionScreen(Ui(controller.get()), {}, {}, {}, {})
+                val source = if (tall) SessionEvent.Connected(1080u, 1920u, 1u, false, true)
+                             else SessionEvent.Connected(1920u, 1080u, 1u, false, true)
+                page.attached(Controls(session), source)
+                val original = page.screen
+                fun dimensions(mode: String): Pair<Int, Int> {
+                    capture(page.root, width, height, "surface-$width-$tall-$mode")
+                    assertTrue(original === page.screen && page.screen.width > 0 && page.screen.height > 0)
+                    return page.screen.width to page.screen.height
+                }
+                val before = dimensions("locked")
+                page.reflect(SessionEvent.Access(1uL, emptyList(), false, true))
+                assertEquals(before, dimensions("touch"))
+                page.root.button("Touch").performClick()
+                page.reconcile(SessionEvent.Cursor(400000u, 500000u, source.width, source.height, 5u))
+                assertEquals(before, dimensions("trackpad"))
+                page.expand(true)
+                assertEquals(before, dimensions("dev"))
+                page.reflect(SessionEvent.Access(2uL, emptyList(), true, true))
+                assertEquals(before, dimensions("paused"))
+                assertTrue(page.root.nodes().filterIsInstance<TextView>().any { it.text == "Control paused" })
+                page.reflect(SessionEvent.Access(0uL, emptyList(), false, false))
+                assertTrue(page.root.nodes().filterIsInstance<TextView>().any { it.text == "Mac approval required" })
+            }
+        }
+    }
+
     @Test fun externalKeysStayInsideAnApprovedSession() {
         Robolectric.buildActivity(Activity::class.java).setup().use { controller ->
             val calls = mutableListOf<Pair<String, List<Any?>>>()

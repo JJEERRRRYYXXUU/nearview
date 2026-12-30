@@ -14,6 +14,17 @@ Run the [standard suite](README.md#verification) before the optional checks belo
 
 Find the report in `.build/reports/nearview-session-<UTC timestamp>.md` with `open .build/reports` after stopping. An app moved outside `.build/apps/` offers a save panel. Permission readings belong to the exporting app. Peer counts can trail by one exchange. Use the stopped host report for final cleanup counts. Review the [report fields](SECURITY.md#data-and-diagnostics) before sharing.
 
+## Interactive video parity
+
+After building the Apple bridge, run these commands separately so timing tests have the machine to themselves.
+
+    bash Scripts/swift-local.sh test -c release --filter 'interactiveScheduleMatchesViewOnly|quietPeerCannotReplayTheLastVideoDelay|peerWriterBackoffUsesDistinctWrites|interactiveVideoParity|viewOnlyVideoControl|delayedApplicationACKsDoNotCutVideoRate|irohSwiftHostAndNativeRustViewer'
+    cargo test --locked --manifest-path Core/nearview-core/Cargo.toml -p nearview-core input_independent_video_schedule
+    python3 -B Scripts/simulator_controls.py --metal-parity
+    python3 -B Scripts/simulator_controls.py --metal-parity --dark --accessibility-type --reduce-motion
+
+Compare the [measured stages and scope](BENCHMARKS.md#interactive-video-parity) with the [attended hardware checks](HUMAN_CHECKPOINTS.md#pointer-and-video-timing). The Metal test reads the actual canvas and layer on an isolated Simulator, including content scale, pixel bounds and object identity. It checks that dismissing the keyboard selector during a drag leaves no held button. It then opens the software keyboard in portrait, types a local draft without sending it, returns to Host IME and checks both modes in landscape. The fixed-clock relay test distinguishes fresh video delay from a retained telemetry reading. The video comparison uses a generated desktop and a mock injector. A classified local path does not exercise a public relay.
+
 ## v0.3 development checks
 
 Build the [native Apple library](Scripts/build-apple-core.sh) with `bash Scripts/build-apple-core.sh` before running Swift tests on Apple Silicon. Run `bash Scripts/check-shared.sh --apk` with the [Android SDK and NDK](Apps/AndroidViewer/README.md#build-a-debug-apk) for the Rust, binding, JVM and packaged app checks. An Apple checkout without the XCFramework can still run the private-address suite. Check that the v3 test names below actually run when qualifying a native build. The Swift peer tests bind the production UDP port 49515. Run them with the Mac listener stopped and finish one suite before starting another.

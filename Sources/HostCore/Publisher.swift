@@ -1,5 +1,4 @@
 #if os(macOS)
-import CoreVideo
 import Foundation
 import InputCore
 import MediaCore
@@ -25,12 +24,12 @@ public final class Publisher: @unchecked Sendable {
         var policy: PathController
         var pacer = VideoPacer()
         var sending: UInt64?
+        var peerPressure = WritePressure()
         var needsSync = false, pipeline = false
-        var motion = MotionBudget()
-        var scaled = false, restored = false
+        var cadenceLimit = CaptureCadence()
         var captureFPS = 0
         var publishedSpec: VideoSpec?
-        var lastRTT: UInt64 = 0
+        var lastRTT: UInt64 = 0, videoStarted: UInt64 = 0
         var deferredAt: UInt64?
         var retries = 0
         var cadence = VideoCadence()
@@ -40,15 +39,7 @@ public final class Publisher: @unchecked Sendable {
         var closed = false, session: UInt64 = 0
         var link: QUICLink?
         var pending = [UInt64: Flight]()
-        // Overlap only a small, fully written motion frame with the native
-        // return. Check actual bytes again before admission. Never let two
-        // syncs or a repair share a window.
-        var roomForReturn: Bool {
-            guard scaled, !reportedLoss, sending == nil, policy.sendLimit == 2,
-                let budget = policy.budget, pending.count == 1, let last = pending.values.first,
-                last.written != nil, !last.sync else { return false }
-            return last.bytes <= budget.flightBytes / 3
-        }
+        var credit: DispatchSemaphore?
         var refresh = RefreshGate()
         var active = false, acceptsInput = false, reportedLoss = false, metrics = false
         var negotiated: Capabilities = []
@@ -100,29 +91,6 @@ public final class Publisher: @unchecked Sendable {
     private let preferHEVC: Bool, loopback: Bool
     private let ownerSpec: VideoSpec
     private var requested: VideoSpec
-    // Accessed only by the serial encoder worker or after it has drained.
-    private var motionEncoder: MotionEncoder?
-    private var warmedRate: Int?
-    /// Use the first paced motion write to prepare the still chain. No
-    /// picture is submitted to it until the viewer and pacer are ready.
-    private func prepareStill(_ budget: WANBudget) {
-        let initial = WANBudget(kbps: budget.kbps * 35 / 100)
-        guard warmedRate != initial.kbps else { return }
-        var options = tuning
-        options.wanBudget = initial
-        if let fresh = try? VideoEncoder(encoder.spec, tuning: options) {
-            encoders.withLock { $0 = fresh }
-            appliedKbps = initial.kbps
-            warmedRate = initial.kbps
-        }
-    }
-    private enum MotionPath { case preferred, bounded, disabled }
-    private var motionPath = MotionPath.preferred
-    private func resetMotionEncoder() {
-        warmedRate = nil
-        motionEncoder = nil
-        motionPath = .preferred
-    }
     private let tuning: EncoderTuning
     private var appliedKbps: Int, appliedWAN: Bool
     private var sent: VideoConfig?, sequence: UInt64 = 0
@@ -144,7 +112,7 @@ public final class Publisher: @unchecked Sendable {
         return s.latestDisplay
     }
     private var worker: LatestWorker<Job>!
-    private let monitor, restore: DispatchSourceTimer
+    private let monitor: DispatchSourceTimer
     public var onListening: ((UInt16) -> Void)?
     public var onViewing: ((UInt64) -> Void)?
     public var onStop: ((Fault) -> Void)?
@@ -213,7 +181,6 @@ public final class Publisher: @unchecked Sendable {
         // An inactive dispatch source cannot be released if initialization throws.
         let watchdog = DispatchQueue(label: "nearview.watchdog", qos: .userInteractive)
         monitor = DispatchSource.makeTimerSource(queue: watchdog)
-        restore = DispatchSource.makeTimerSource(queue: watchdog)
         state.withLock {
             $0.refresh.request()
         }
@@ -223,8 +190,6 @@ public final class Publisher: @unchecked Sendable {
         monitor.schedule(deadline: .now() + 0.05, repeating: .milliseconds(50))
         monitor.setEventHandler { [weak self] in self?.tick() }
         monitor.resume()
-        restore.setEventHandler { [weak self] in self?.settle(at: Mono.ns) }
-        restore.resume()
     }
     public func start() {
         guard sharingGeneration == nil, begin() else { return }
@@ -276,7 +241,8 @@ public final class Publisher: @unchecked Sendable {
             if now - min(now, s.lastRTT) >= 100_000_000, let sample = link.activePath {
                 state.withLock { current in
                     guard !current.closed else { return }
-                    current.policy.sample(sample, at: now, active: !current.cadence.idle)
+                    current.policy.sample(sample, at: now, active: !current.cadence.idle,
+                                          videoSent: current.videoStarted > current.lastRTT)
                     current.lastRTT = now
                     trace.features.path.observe(sample)
                     trace.features.path.update(current.policy.statistics)
@@ -293,12 +259,12 @@ public final class Publisher: @unchecked Sendable {
             }
         }
         onTick?(now)
-        if s.cadence.caches || s.retry != nil || s.scaled { settle(at: now) }
+        if s.cadence.caches || s.retry != nil { settle(at: now) }
         if source is ScreenCaptureKitSource {
             state.withLock { current in
                 guard !current.closed, let requests = current.displayRequests else { return }
-                let next = current.motion.cadence(ownerSpec.fps, wan: current.policy.budget != nil,
-                                                  kbps: current.policy.targetKbps, at: now)
+                let next = current.cadenceLimit.update(fps: ownerSpec.fps, wan: current.policy.budget != nil,
+                                                       kbps: current.policy.targetKbps, at: now)
                 guard current.captureFPS != next else { return }
                 current.captureFPS = next
                 requests.yield(())
@@ -337,7 +303,6 @@ public final class Publisher: @unchecked Sendable {
         }
         let chosen: VideoEncoder
         if let preferred = try? create(desired) { chosen = preferred } else { chosen = try create(.h264Realtime) }
-        resetMotionEncoder()
         encoders.withLock { $0 = chosen }
         appliedKbps = budget?.kbps ?? requested.mbps * 1000
         appliedWAN = budget != nil
@@ -485,7 +450,8 @@ public final class Publisher: @unchecked Sendable {
                     trace.features.path.update(s.policy.statistics)
                 }
                 wakeLatest(&s)
-                return (s.pending.isEmpty || s.roomForReturn) && (s.scaled || s.restored) && !s.motion.constrained(at: now)
+                s.credit?.signal()
+                return s.pending.isEmpty && s.cadence.caches
             }
             // Do not add an entire watchdog period after a delayed last ACK.
             if quiet { settle(at: now) }
@@ -501,7 +467,11 @@ public final class Publisher: @unchecked Sendable {
                 try send(.metricsEcho, id: p.id, body: words(t1, now, Mono.ns) + counters)
             } else {
                 try send(.echo, id: p.id, body: words(t1, now, Mono.ns))
-                if let rtt = state.snapshot.link?.qualitySample.rtt { trace.metrics?.transportRTT(milliseconds: rtt) }
+                let current = state.snapshot
+                if let link = current.link {
+                    let rtt = link.isDirect ? current.policy.rtt.latest : link.qualitySample.rtt
+                    trace.metrics?.transportRTT(milliseconds: rtt)
+                }
             }
             if negotiated.exchangesStatistics {
                 try send(.featureStats, id: p.id, body: trace.features.local().wire)
@@ -591,6 +561,7 @@ public final class Publisher: @unchecked Sendable {
     private func fence() {
         state.withLock { s in
             s.switching = true
+            s.credit?.signal()
             s.latest = nil
             s.retry = nil
             s.retries = 0
@@ -669,7 +640,6 @@ public final class Publisher: @unchecked Sendable {
                     if let displays, let d { try await displays.activate(d, spec: next) }
                     else if let single = source as? ResizableSource { try await single.resize(next) }
                     try Task.checkCancellation()
-                    resetMotionEncoder()
                     requested = next
                     let budget = state.withLock { s in
                         s.policy.setCeiling(next.mbps)
@@ -703,9 +673,6 @@ public final class Publisher: @unchecked Sendable {
                         }
                     }
                     state.withLock { s in
-                        s.motion = MotionBudget()
-                        s.scaled = false
-                        s.restored = false
                         s.latestDisplay = d?.id
                         s.awaitingPicture = 0
                         s.needsSync = true
@@ -767,17 +734,10 @@ public final class Publisher: @unchecked Sendable {
         }
     }
     /// Called only after the authority has accepted a real input packet.
-    public func noteInput(motion: Bool = true, endDrag: Bool = false) {
+    public func noteInput() {
         state.withLock { s in
             guard !s.closed, s.acceptsInput else { return }
             let now = Mono.ns
-            if endDrag {
-                s.motion.endDrag()
-                if s.scaled { restore.schedule(deadline: .now()) }
-            } else if motion {
-                s.motion.input(at: now)
-                if s.scaled { restore.schedule(deadline: .now() + .nanoseconds(Int(MotionBudget.hold))) }
-            }
             if s.cadence.activity(dirty: false, at: now) { trace.mark(.videoActive) }
         }
     }
@@ -794,7 +754,7 @@ public final class Publisher: @unchecked Sendable {
         var deferred: UInt64?
         state.withLock { s in
             guard !s.closed, !s.switching, let still = s.latest,
-                s.pending.isEmpty || (s.roomForReturn && !s.motion.constrained(at: now)) else { return }
+                s.pending.isEmpty else { return }
             if let reason = s.retry {
                 s.retry = nil
                 worker.put(Job(frame: still, reason: reason))
@@ -802,20 +762,12 @@ public final class Publisher: @unchecked Sendable {
             }
             guard s.encodedID == still.id else { return }
             let reason: Job.Reason
-            if s.scaled && !s.motion.constrained(at: now) {
-                // Even a perfectly static screen needs a native sync after a
-                // scaled drag. Keep the still pass armed for the residual.
-                reason = .recovery
-            } else if s.reportedLoss {
+            if s.reportedLoss {
                 guard s.refresh.consume(at: now) else { return }
                 reason = .recovery
             } else {
-                switch s.cadence.due(at: now, restored: s.restored) {
-                case .wait:
-                    if s.restored, let deadline = s.cadence.restoredDeadline, deadline > now {
-                        restore.schedule(deadline: DispatchTime(uptimeNanoseconds: deadline))
-                    }
-                    return
+                switch s.cadence.due(at: now) {
+                case .wait: return
                 case .idle:
                     s.cadence.enterIdle()
                     trace.mark(.videoIdle)
@@ -856,12 +808,16 @@ public final class Publisher: @unchecked Sendable {
         if let deferred { detail(.deferred, for: deferred) }
     }
     private struct Permit {
-        let force: Bool, rate: Int, budget: WANBudget?, timed: Bool, motionSize: PixelSize?, restoring: Bool
+        let force: Bool, rate: Int, budget: WANBudget?, timed: Bool
     }
 
     private func permit(_ job: Job, at now: UInt64) -> Permit? {
         let snapshot = state.snapshot
-        let transport = snapshot.link?.qualitySample ?? (rtt: 0, loss: 0)
+        // Sample iroh WAN statistics on the path clock only. Do not cross
+        // the native bridge or consume a loss interval on each capture.
+        let transport = snapshot.link?.isDirect == true && snapshot.policy.budget != nil
+            ? (rtt: snapshot.policy.rtt.latest, loss: 0.0)
+            : (snapshot.link?.qualitySample ?? (rtt: 0, loss: 0))
         let thermal = max(snapshot.thermal, ProcessInfo.processInfo.thermalState.rawValue)
         return state.withLock { s in
             guard !s.closed, !s.switching, s.session != 0 else { return nil }
@@ -870,55 +826,39 @@ public final class Publisher: @unchecked Sendable {
             let rawAge = Double(now - min(now, job.frame.displayNS)) / 1e6
             let pathRTT = transport.rtt > 0 ? transport.rtt : s.ackMS
             let outgoing = s.sending.flatMap { s.pending[$0] }?.expected ?? now
+            let overdue = Double(now - min(now, outgoing)) / 1e6
             let queue = s.policy.backlog(
-                waitingMS: waiting, overdueMS: Double(now - min(now, outgoing)) / 1e6,
+                waitingMS: waiting, overdueMS: overdue,
                 fallbackRTT: pathRTT)
             if job.reason == .capture {
                 let captureAge = s.retries > 0 || s.policy.budget != nil ? 0 : rawAge
+                // For iroh, transport RTT and loss have their own sample clock.
+                // A slow application ACK (decode, control ordering, scheduling)
+                // limits admission but is not a fresh path congestion sample.
+                let peerPath = s.link?.isDirect == true && s.policy.budget != nil
+                let pressure = peerPath
+                    ? s.peerPressure.excess(frame: s.sending, overdueMS: overdue, at: now) : queue
                 let feedback = Feedback(
-                    rttMS: pathRTT, ageMS: max(captureAge, queue),
-                    loss: max(transport.loss, s.reportedLoss ? 0.02 : 0), thermal: thermal)
+                    rttMS: pathRTT, ageMS: max(captureAge, pressure),
+                    loss: max(peerPath ? 0 : transport.loss, s.reportedLoss ? 0.02 : 0),
+                    thermal: thermal)
                 s.policy.pressure(feedback, at: now)
-                if s.sending != nil || s.pending.count >= s.policy.sendLimit || queue >= 1000 / Double(ownerSpec.fps) {
-                    s.motion.observe(costNS: 1_000_000_000, fps: ownerSpec.fps, at: now)
-                }
             }
             let budget = s.policy.budget
             let newest = s.latest?.id ?? job.frame.id
             guard s.sending == nil, newest == job.frame.id else { return nil }
-            let moving = job.reason == .capture && s.motion.constrained(at: now)
-            let size = moving && s.pipeline && s.awaitingPicture == nil && motionPath != .disabled
-                ? s.quality?.motionSize : nil
-            let switchingSize = s.scaled != (size != nil)
-            let sync = s.needsSync || switchingSize
-            let restoring = switchingSize && size == nil
-            if let budget {
-                let outstanding = s.pending.values.reduce(0) { $0 + $1.bytes }
-                guard s.pending.count < s.policy.sendLimit, queue < 35,
-                    s.policy.canSend(inFlightBytes: outstanding),
-                    s.pacer.available(budget, at: now, recovery: sync && !restoring)
-                else { return nil }
-                if sync && !s.pending.isEmpty && !(restoring && s.roomForReturn) { return nil }
-            } else if s.pending.count >= s.policy.sendLimit {
-                return nil
-            }
+            let sync = s.needsSync
+            let outstanding = s.pending.values.reduce(0) { $0 + $1.bytes }
+            guard s.policy.admitVideo(pending: s.pending.count, bytes: outstanding, backlog: queue,
+                                      pacer: &s.pacer, at: now, sync: sync) else { return nil }
             if job.reason == .refine {
                 if (budget != nil) != appliedWAN { s.needsSync = true }
                 if !s.policy.allowsRefinement || sync { return nil }
             }
             let refresh = job.reason == .capture && s.refresh.consume(at: now)
             if refresh { s.reportedLoss = false }
-            var rate = s.policy.targetKbps
-            if moving {
-                rate = s.motion.rate(rate, preset: s.quality?.preset ?? .balanced, at: now)
-            } else if s.restored && job.reason == .refine, let budget {
-                // Bound the reservoir increase from the smaller native IDR.
-                // A jump straight to the full rate can overshoot the 60 ms
-                // residual budget and invalidate its prediction chain.
-                rate = WANBudget(kbps: budget.kbps * 55 / 100).kbps
-            }
-            return Permit(force: refresh || sync || job.reason == .recovery, rate: rate,
-                          budget: budget, timed: s.metrics, motionSize: size, restoring: restoring)
+            return Permit(force: refresh || sync || job.reason == .recovery, rate: s.policy.targetKbps,
+                          budget: budget, timed: s.metrics)
         }
     }
 
@@ -960,8 +900,33 @@ public final class Publisher: @unchecked Sendable {
         }
     }
 
+    // A prediction larger than the preflight estimate cannot be discarded
+    // without breaking the chain. Hold it on the sole encoder worker for at
+    // most one short credit interval. No other encoding, queued successors or
+    // locks while waiting. A stalled path still requires normal IDR recovery.
+    private func awaitCredit(bytes: Int, budget: WANBudget) {
+        let deadline = Mono.ns + 75_000_000
+        for _ in 0..<2 {
+            let wait = state.withLock { s -> (DispatchSemaphore, UInt64)? in
+                let now = Mono.ns
+                guard now < deadline, !s.switching, !s.closed, s.sending == nil,
+                      s.pending.count <= 1,
+                      let due = s.pacer.creditTime(bytes: bytes, budget: budget, at: now) else { return nil }
+                let prior = s.pending.values.first?.bytes ?? 0
+                let fits = budget.admits(bytes: bytes, outstanding: prior)
+                guard !fits || due > now else { return nil }
+                let signal = DispatchSemaphore(value: 0)
+                s.credit = signal
+                return (signal, fits ? min(due, deadline) : deadline)
+            }
+            guard let (signal, until) = wait else { return }
+            _ = signal.wait(timeout: DispatchTime(uptimeNanoseconds: until))
+            state.withLock { $0.credit = nil }
+        }
+    }
+
     private func encode(_ job: Job) {
-        var frame = job.frame
+        let frame = job.frame
         let now = Mono.ns
         guard !state.snapshot.closed else { return }
         trace.mark(.queue, frame.id, count: pending)
@@ -973,27 +938,8 @@ public final class Publisher: @unchecked Sendable {
             if (permit.budget != nil) != appliedWAN {
                 try selectEncoder(for: negotiated, budget: permit.budget)
             }
-            var encoder = self.encoder
-            if let size = permit.motionSize {
-                if motionEncoder == nil {
-                    motionEncoder = try MotionEncoder(
-                        size: size, base: encoder.spec, format: CVPixelBufferGetPixelFormatType(frame.pixel),
-                        kbps: permit.rate, wan: permit.budget != nil, lowLatency: motionPath == .preferred)
-                }
-                guard let motionEncoder,
-                      let converted = try motionEncoder.convert(frame, kbps: permit.rate, wan: permit.budget != nil)
-                else { discard(job); return }
-                encoder = motionEncoder.encoder
-                frame = converted
-            } else if permit.restoring, let budget = permit.budget {
-                // An idle encoder can spend several pictures' credit on its
-                // next sync. Start a bounded native chain with ~50 ms of
-                // credit, leaving room for the normal still-text residual.
-                motionEncoder = nil
-                prepareStill(budget)
-                encoder = self.encoder
-                warmedRate = nil
-            } else if permit.rate != appliedKbps || (permit.budget != nil) != appliedWAN {
+            let encoder = self.encoder
+            if permit.rate != appliedKbps || (permit.budget != nil) != appliedWAN {
                 try encoder.setTarget(kbps: permit.rate, wan: permit.budget != nil)
                 appliedKbps = permit.rate
                 appliedWAN = permit.budget != nil
@@ -1015,7 +961,6 @@ public final class Publisher: @unchecked Sendable {
                         unit, frame: frame, encoder: encoder, budget: budget,
                         refinement: job.reason == .refine, trace: trace)
                 else {
-                    if permit.motionSize != nil { downgradeMotion() }
                     discard(job, brokenChain: true)
                     return
                 }
@@ -1025,19 +970,19 @@ public final class Publisher: @unchecked Sendable {
             trace.mark(.f4, frame.id, count: unit.bytes.count)
             if let metrics = trace.metrics, metrics.localHost.hardware == nil { metrics.setEncoder(encoder.hardware) }
             guard let config = encoder.config, !permit.force || unit.sync else { throw Fault.format }
+            if let budget = permit.budget { awaitCredit(bytes: unit.bytes.count, budget: budget) }
             let reserved = try state.withLock { s -> Bool in
                 guard !s.closed else { throw Fault.closed }
+                guard !s.switching, s.pending.count < s.policy.sendLimit else { return false }
                 let started = Mono.ns
                 var pacing: UInt64 = 0
                 if let budget = permit.budget {
                     let outstanding = s.pending.values.reduce(0) { $0 + $1.bytes }
                     guard budget.admits(bytes: unit.bytes.count, outstanding: outstanding) else { return false }
-                    if job.reason == .refine && s.latest?.id != frame.id { return false }
-                    if !unit.sync, let latest = s.latest, latest.id > frame.id,
-                        started - min(started, now) > 33_000_000
-                    {
-                        return false
-                    }
+                    // Supersede raw frames in permit(), before they enter
+                    // VideoToolbox. A newer capture (including one during
+                    // refinement) cannot invalidate a coded reference. Dropping
+                    // it here would turn encoder jitter into a recovery IDR.
                     guard s.pacer.charge(unit.bytes.count, budget: budget, at: started, sync: unit.sync) else {
                         return false
                     }
@@ -1045,16 +990,9 @@ public final class Publisher: @unchecked Sendable {
                     let paced = (bytes - 1) / budget.quantum * budget.quantum
                     pacing = budget.durationNS(bytes: paced)
                 }
-                if job.reason == .capture && !unit.sync {
-                    s.motion.observe(costNS: encodeEnd - encodeStart + pacing, fps: ownerSpec.fps, at: started)
-                }
-                if !s.scaled && permit.motionSize != nil {
-                    restore.schedule(deadline: .now() + .nanoseconds(Int(MotionBudget.hold)))
-                }
-                s.scaled = permit.motionSize != nil
-                s.restored = permit.restoring
                 s.publishedSpec = config.spec
                 s.sending = unit.id
+                s.videoStarted = started
                 trace.features.pipeline.queue(1)
                 s.pending[unit.id] = Flight(
                     started: started, pacingNS: pacing, sync: unit.sync, bytes: unit.bytes.count)
@@ -1100,35 +1038,17 @@ public final class Publisher: @unchecked Sendable {
                         trace.features.pipeline.queue(0)
                     }
                     self.wakeLatest(&s)
-                    if s.roomForReturn && !s.motion.constrained(at: Mono.ns) {
-                        self.restore.schedule(deadline: .now())
-                    }
                 }
             }
             trace.mark(.videoBytes, count: unit.bytes.count)
-            if permit.motionSize != nil, unit.sync, let budget = permit.budget, !state.snapshot.closed {
-                prepareStill(budget)
-            }
             if job.reason == .refine {
                 trace.mark(.refined, unit.id)
                 detail(.refined, for: unit.id)
             }
         } catch EncodeDisposition.skipped {
             trace.mark(.encoderSkipped)
-            if permit.motionSize != nil && permit.force { downgradeMotion() }
             discard(job, brokenChain: permit.force, skippedByEncoder: true)
-        } catch {
-            if permit.motionSize != nil, state.snapshot.sending != frame.id {
-                // An optional scale or hardware profile failed before admission.
-                // Preserve the established stream and retry with a fresh sync.
-                downgradeMotion()
-                discard(job, brokenChain: true)
-            } else { stop(error as? Fault ?? .hardware) }
-        }
-    }
-    private func downgradeMotion() {
-        motionEncoder = nil
-        motionPath = motionPath == .preferred ? .bounded : .disabled
+        } catch { stop(error as? Fault ?? .hardware) }
     }
     public func send(
         _ kind: Kind, id: UInt64, body: Data = Data(), budget: WANBudget? = nil, completion: (() -> Void)? = nil
@@ -1145,6 +1065,7 @@ public final class Publisher: @unchecked Sendable {
         let first = state.withLock { s in
             if s.closed { return false }
             s.closed = true
+            s.credit?.signal()
             s.active = false
             s.pending.removeAll()
             s.sending = nil
@@ -1157,7 +1078,6 @@ public final class Publisher: @unchecked Sendable {
         let stopped = state.snapshot
         trace.metrics?.issue(.fault(why))
         monitor.cancel()
-        restore.cancel()
         worker.close()
         clipboard.close()
         audio?.close()

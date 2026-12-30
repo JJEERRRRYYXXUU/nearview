@@ -574,3 +574,70 @@ fn move_wire_is_bounded_sequenced_and_falls_back_to_stream() {
     bad[2] = 3;
     assert!(Sample::decode(&bad).is_err());
 }
+
+/// The same 60 Hz captures, 50 ms round trip and application ACK times must
+/// produce an identical admission schedule under all three input patterns.
+#[test]
+fn input_independent_video_schedule() {
+    use nearview_core::{
+        pipeline::{Movement, Newest},
+        quality::Preset,
+    };
+    let run = |approved: bool, moving: bool| {
+        let mut sender = Sender::new(42, 2).unwrap();
+        let mut host = Newest::default();
+        let mut path = PathController::new(7, true, 60, false);
+        let mut pacer = Pacer::default();
+        let mut flight = Vec::new();
+        let mut schedule = Vec::new();
+        let mut datagrams = 0;
+        for tick in 1..=180 {
+            let now = tick * 1_000_000_000_u64 / 60;
+            if tick == 31 && approved {
+                sender.receive(&grant(20)).unwrap();
+            }
+            if sender.interactive() {
+                for packet in sender
+                    .delta(if moving { 1. } else { 0. }, 0., false)
+                    .unwrap()
+                {
+                    let point = Movement::from_motion(&packet, 0).unwrap();
+                    datagrams += 1;
+                    if datagrams % 5 != 0 {
+                        assert!(host.accept(&point.wire()));
+                    }
+                }
+            }
+            flight.retain(|&until| until > now);
+            if tick % 6 == 1 {
+                path.sample(50., now, true);
+            }
+            let capture = Capture {
+                frame: tick,
+                newest: tick,
+                applied_wan: true,
+                pending: flight.len() as u32,
+                in_flight: flight.len() as u32 * 9000,
+                needs_sync: tick == 1,
+                ..Default::default()
+            };
+            if path.permits(capture, &mut pacer, now) {
+                let budget = path.budget().unwrap();
+                assert!(pacer.charge(9000, budget, now, capture.needs_sync));
+                let until = now + budget.duration_ns(9000) + 50_000_000;
+                flight.push(until);
+                assert!(flight.len() <= 2);
+                assert_eq!(budget.kbps(), 7000);
+                schedule.push((tick, until, flight.len(), capture.needs_sync, budget.kbps()));
+            }
+        }
+        assert_eq!(datagrams, if moving { 150 } else { 0 });
+        assert_eq!(schedule.iter().filter(|s| s.3).count(), 1);
+        assert!(schedule.len() > 60);
+        assert_eq!(Preset::SharpText.fitted(2476, 1600).unwrap(), (2476, 1600));
+        schedule
+    };
+    let view = run(false, false);
+    assert_eq!(run(true, false), view);
+    assert_eq!(run(true, true), view);
+}

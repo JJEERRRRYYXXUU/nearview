@@ -213,6 +213,7 @@ def main():
             "companion.json",
             "wan.json",
             "ios-simulator-v02.json",
+            "interactive.csv",
         ]:
             if (folder / name).exists():
                 (target / name).write_bytes((folder / name).read_bytes())

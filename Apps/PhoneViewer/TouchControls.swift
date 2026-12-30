@@ -22,7 +22,8 @@ enum TextMode: String, CaseIterable {
     @Published private(set) var showDev = false
     @Published var managing = false
     @Published private var optionsVisible = false
-    var editingLocally: Bool { managing || optionsVisible }
+    @Published var choosingKeyboard = false
+    var editingLocally: Bool { managing || optionsVisible || choosingKeyboard }
     func setOptionsVisible(_ visible: Bool) {
         if visible { releaseLocal() }
         optionsVisible = visible
@@ -50,6 +51,7 @@ enum TextMode: String, CaseIterable {
         remote = control
         showDev = control == nil ? false : layout?.dev ?? false
         managing = false
+        choosingKeyboard = false
         mode = control == nil ? .trackpad : layout?.mode ?? .trackpad
         textMode = .host
     }
@@ -407,37 +409,41 @@ struct ControlPad: UIViewRepresentable {
 
 struct InputTools: View {
     @Environment(\.dynamicTypeSize) private var typeSize
-    @Environment(\.verticalSizeClass) private var heightClass
     @ObservedObject var input: PhoneInput
+    let singleRow: Bool
     @State private var draft = ""
+    @FocusState private var typing: Bool
     private let keys: [(String, UInt16)] = [("Ctrl", 224), ("Shift", 225), ("Opt", 226), ("Cmd", 227)]
 
-    private func menuLabel(_ name: String) -> some View {
-        HStack(spacing: 4) {
-            Text(name)
-            Image(systemName: "chevron.down").font(.caption2.weight(.semibold))
-        }.frame(minHeight: 44).contentShape(Rectangle())
+    private var pointerMode: some View {
+        Button {
+            input.releaseLocal()
+            input.mode = input.mode == .trackpad ? .direct : .trackpad
+        } label: {
+            Text(input.mode.rawValue).fixedSize().frame(minWidth: 44, minHeight: 44).contentShape(.rect)
+        }.accessibilityLabel("Pointer mode").accessibilityValue(input.mode.rawValue)
+            .accessibilityHint(input.mode == .trackpad ? "Switch to direct touch" : "Switch to trackpad")
+    }
+    private var keyboard: some View {
+        Button {
+            input.releaseLocal()
+            typing = false
+            input.choosingKeyboard = true
+        } label: {
+            HStack(spacing: 4) {
+                if input.textMode == .client { Image(systemName: "keyboard") }
+                else { Text(input.textMode.rawValue) }
+                Image(systemName: "chevron.down").font(.caption2.weight(.semibold))
+            }.frame(minWidth: 44, minHeight: 44).contentShape(.rect)
+        }
+        .accessibilityLabel("Keyboard input")
+        .accessibilityValue(input.textMode.rawValue)
+        .accessibilityHint("Choose Host IME or Client text. Releases held input.")
     }
     private var modes: some View {
         HStack(spacing: 16) {
-            Button {
-                input.releaseLocal()
-                input.mode = input.mode == .trackpad ? .direct : .trackpad
-            } label: {
-                Text(input.mode.rawValue).fixedSize().frame(minWidth: 44, minHeight: 44).contentShape(.rect)
-            }.accessibilityLabel("Pointer mode").accessibilityValue(input.mode.rawValue)
-                .accessibilityHint(input.mode == .trackpad ? "Switch to direct touch" : "Switch to trackpad")
-            Menu {
-                ForEach(TextMode.allCases, id: \.self) { mode in
-                    Button(mode.rawValue) {
-                        input.releaseLocal()
-                        draft = ""
-                        input.textMode = mode
-                    }
-                }
-            } label: {
-                menuLabel(input.textMode.rawValue)
-            }
+            pointerMode
+            keyboard
         }
     }
     @ViewBuilder private var pointer: some View {
@@ -471,10 +477,50 @@ struct InputTools: View {
             }
         }
     }
+    private var composer: some View {
+        HStack {
+            TextField("Type locally, then send", text: $draft).textFieldStyle(.roundedBorder)
+                .autocorrectionDisabled().textInputAutocapitalization(.never)
+                .accessibilityLabel("Text for the host").focused($typing)
+            Button {
+                if input.text(draft) { draft = "" }
+            } label: {
+                Text("Send").frame(minWidth: 44, minHeight: 44).contentShape(.rect)
+            }.disabled(input.dragging || !RemoteAction.validText(draft))
+        }
+    }
+    // AnyLayout keeps the actual text field and first responder alive as
+    // the software keyboard removes the margin for a second row.
+    private var localText: some View {
+        let layout = singleRow ? AnyLayout(HStackLayout(spacing: 16)) : AnyLayout(VStackLayout(spacing: 4))
+        return ScrollView(.horizontal, showsIndicators: true) {
+            layout {
+                HStack(spacing: 8) {
+                    keyboard
+                    composer.frame(width: 280).fixedSize(horizontal: false, vertical: true)
+                }
+                HStack(spacing: 16) {
+                    pointerMode
+                    pointer
+                }
+            }.fixedSize()
+        }.fixedSize(horizontal: false, vertical: true)
+    }
     var body: some View {
         VStack(spacing: 4) {
             Group {
-                if typeSize >= .xxLarge && heightClass != .compact {
+                if input.textMode == .client {
+                    localText
+                } else if singleRow {
+                    ScrollView(.horizontal, showsIndicators: true) {
+                        HStack(spacing: 18) {
+                            modes
+                            pointer
+                            modifiers
+                        }.fixedSize()
+                    }
+                    .fixedSize(horizontal: false, vertical: true)
+                } else if typeSize >= .xxLarge {
                     VStack(spacing: 0) {
                         modes
                         pointer
@@ -502,18 +548,19 @@ struct InputTools: View {
                     }
                 }
             }.font(.subheadline.weight(.medium))
-            if input.textMode == .client {
-                HStack {
-                    TextField("Type locally, then send", text: $draft).textFieldStyle(.roundedBorder)
-                        .autocorrectionDisabled().textInputAutocapitalization(.never)
-                        .accessibilityLabel("Text for the host")
-                    Button {
-                        if input.text(draft) { draft = "" }
-                    } label: {
-                        Text("Send").frame(minWidth: 44, minHeight: 44).contentShape(.rect)
-                    }.disabled(input.dragging || !RemoteAction.validText(draft))
+        }.padding(.horizontal, singleRow ? 0 : 12)
+            .padding(.vertical, singleRow ? 0 : 4)
+            .frame(maxWidth: .infinity).background(Color(uiColor: .systemBackground))
+            // The system keyboard can obscure a menu anchored to this row.
+            // Let the system present the choices separately from the bar.
+            .confirmationDialog("Keyboard input", isPresented: $input.choosingKeyboard, titleVisibility: .visible) {
+                ForEach(TextMode.allCases, id: \.self) { mode in
+                    Button(mode.rawValue) {
+                        draft = ""
+                        input.textMode = mode
+                    }
                 }
+                Button("Cancel", role: .cancel) {}
             }
-        }.padding(.horizontal, 12).padding(.vertical, 4).frame(maxWidth: .infinity).background(Color(uiColor: .systemBackground))
     }
 }

@@ -501,9 +501,9 @@ impl Pacer {
     }
 }
 
-/// Only one smaller aspect-fit rung is legal. Motion never changes the
-/// authorized display mapping or raises the negotiated bandwidth ceiling.
-pub fn motion_size(
+/// Receive-only compatibility with the earlier v0.4 publisher. The local
+/// send path always uses the authorized quality's coded size.
+pub(crate) fn legacy_motion_size(
     preset: crate::quality::Preset,
     view: crate::wire::Geometry,
 ) -> Option<crate::wire::Geometry> {
@@ -516,41 +516,4 @@ pub fn motion_size(
     let (width, height) = limit.fitted(view.width, view.height).ok()?;
     let scaled = crate::wire::Geometry::new(view.generation, width, height).ok()?;
     (scaled != view).then_some(scaled)
-}
-
-impl Budget {
-    pub fn motion(self, preset: crate::quality::Preset, constrained: bool) -> Self {
-        if !constrained {
-            return self;
-        }
-        use crate::quality::Preset;
-        let percent = match preset {
-            Preset::SharpText => 85,
-            Preset::Balanced => 75,
-            Preset::DataSaver => 65,
-        };
-        Self::new(self.kbps() * percent / 100)
-    }
-}
-
-#[test]
-fn motion_budget_restores_full_still_ceiling_and_mapping() {
-    use crate::{quality::Preset, wire::Geometry};
-    let g = Geometry::new(31, 2476, 1600).unwrap();
-    let scaled = motion_size(Preset::SharpText, g).unwrap();
-    assert_eq!(
-        (scaled.generation, scaled.width, scaled.height),
-        (31, 1672, 1080)
-    );
-    assert!(motion_size(Preset::DataSaver, g).is_none());
-    let b = Budget::new(7000);
-    for (preset, rate) in [
-        (Preset::SharpText, 5950),
-        (Preset::Balanced, 5250),
-        (Preset::DataSaver, 4550),
-    ] {
-        assert_eq!(b.motion(preset, true).kbps(), rate);
-        assert!(b.motion(preset, true).picture_bytes() < b.picture_bytes());
-        assert_eq!(b.motion(preset, false).kbps(), 7000);
-    }
 }

@@ -21,8 +21,9 @@ def main():
     parser.add_argument("--audit", action="store_true", help="Audit editor and controls, retain native captures")
     parser.add_argument("--p2p", action="store_true", help="Check the linked v3 pairing form")
     parser.add_argument("--precision", action="store_true", help="Exercise displays, pinch, tap and keyboard release")
+    parser.add_argument("--metal-parity", action="store_true", help="Measure actual Retina drawables across control modes")
     args = parser.parse_args()
-    if args.precision and args.p2p:
+    if sum([args.precision, args.p2p, args.metal_parity]) > 1:
         parser.error("Choose one fixture at a time")
     OUT.mkdir(exist_ok=True, parents=True)
     model = "com.apple.CoreSimulator.SimDeviceType." + args.model.replace(" ", "-")
@@ -48,6 +49,8 @@ def main():
             test = "testEditorAccessibility" if args.audit or args.accessibility_type or args.reduce_motion else "testDevBar"
             if args.p2p:
                 test = "testDirectSetup"
+            elif args.metal_parity:
+                test = "testMetalParity"
             elif args.precision:
                 test = "testPrecisionControls"
             command = [

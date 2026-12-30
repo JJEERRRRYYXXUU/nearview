@@ -126,8 +126,8 @@ public struct QualityStatus: Sendable, Equatable {
         try r.end()
         try self.init(preset: quality, capture: capture, coded: coded, ceilingMbps: limit, detail: detail)
     }
-    /// A negotiated adaptive stream may use exactly one smaller aspect-fit
-    /// rung. The approved display geometry and pointer mapping never change.
+    /// Receive-only compatibility with older v0.4 senders. Accept only this
+    /// exact alternate fit, keeping the original geometry and pointer mapping.
     public var motionSize: PixelSize? {
         guard preset != .dataSaver, let size = try? coded.fitted(preset == .sharpText ? .balanced : .dataSaver),
               size != coded else { return nil }

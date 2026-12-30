@@ -96,6 +96,7 @@ public struct PathController {
     public private(set) var targetKbps: Int
     private var backoff: UInt64?, clear: UInt64?, lastSignal: UInt64?
     private var selectedRoute: TransportRoute?
+    private var lastVideoSample: UInt64 = 0
     private var elevatedSince: UInt64?, congested = false
     private var lastQueue = 0.0, gradient = 0.0, noise = 0.0
     public init(ceilingMbps: Int, overlay: Bool, fps: Int = 60, loopback: Bool = false) {
@@ -125,11 +126,24 @@ public struct PathController {
         if rtt.link != .wan { targetKbps = min(ceiling, WANBudget.initialKbps) }
         rtt.requireOverlay()
     }
-    public mutating func sample(_ path: TransportSample, at now: UInt64, active: Bool = true) {
+    public mutating func sample(_ path: TransportSample, at now: UInt64, active: Bool = true,
+                                videoSent: Bool = true) {
         if selectedRoute != path.route {
             self = PathController(ceilingMbps: home.ceiling, overlay: path.route != .lan, fps: fps)
             selectedRoute = path.route
+        } else if !videoSent {
+            // The bridge retains the last RTT during control-only intervals.
+            // Never count a cached reading as new congestion or spare capacity.
+            // After a quiet probe interval, allow the one bounded still pass
+            // once the flight has drained. Keep the actual rate and telemetry.
+            clear = nil
+            if now - min(now, lastVideoSample) >= 400_000_000 {
+                elevatedSince = nil
+                congested = false
+            }
+            return
         }
+        lastVideoSample = now
         rtt.apply(path, at: now)
         guard rtt.link == .wan else { return }
         adapt(at: now, active: active, changed: false, loss: path.loss)
@@ -235,6 +249,16 @@ public struct PathController {
         if probeDelay > 3 { clear = nil }
         return false
     }
+    /// Admission is a function of the video path alone. Never use input
+    /// permission, pointer rate or cursor feedback to choose a video mode.
+    public mutating func admitVideo(pending: Int, bytes: Int, backlog: Double,
+                                    pacer: inout VideoPacer, at now: UInt64, sync: Bool) -> Bool {
+        guard pending < sendLimit else { return false }
+        guard let budget else { return true }
+        return backlog < 35 && canSend(inFlightBytes: bytes)
+            && pacer.available(budget, at: now, recovery: sync) && (!sync || pending == 0)
+    }
+
     /// Keep the bandwidth estimator separate from live frame admission.
     /// Even if QUIC accepted a write before packetization, at most two
     /// unacknowledged pictures can occupy the transport for this viewer.
@@ -264,6 +288,19 @@ public struct VideoPacer {
         guard now >= drainUntil, now &+ budget.durationNS(bytes: WANBudget.payload) >= next else { return false }
         let free = remaining(budget, at: now)
         return recovery ? free == budget.windowBytes : free >= max(WANBudget.payload, budget.kbps * 2)
+    }
+    /// Earliest time a variable-size predicted picture fits the rolling
+    /// window. The history is ordered and bounded to the last 100 ms.
+    public mutating func creditTime(bytes: Int, budget: WANBudget, at now: UInt64) -> UInt64? {
+        guard bytes > 0, bytes <= min(budget.pictureBytes, budget.windowBytes) else { return nil }
+        _ = remaining(budget, at: now)
+        var total = history.reduce(bytes) { $0 + $1.bytes }
+        if total <= budget.windowBytes { return now }
+        for entry in history {
+            total -= entry.bytes
+            if total <= budget.windowBytes { return entry.at + 100_000_000 }
+        }
+        return nil
     }
     public mutating func charge(_ bytes: Int, budget: WANBudget, at now: UInt64, sync: Bool = false) -> Bool {
         let free = remaining(budget, at: now)

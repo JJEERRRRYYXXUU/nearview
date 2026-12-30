@@ -486,6 +486,10 @@ def report(data, folder):
         from wan import report as wan_report
 
         lines.insert(1, wan_report(json.loads((folder / "wan.json").read_text())))
+    if (folder / "interactive.csv").is_file():
+        from interactive_report import report as interactive_report
+
+        lines.insert(1, interactive_report(folder / "interactive.csv"))
     (folder.parent / "BENCHMARKS.md").write_text("\n\n".join(lines) + "\n")
 
 

@@ -720,7 +720,29 @@ struct ConnectPhone: View {
         }
     }
 }
+/// Input, HUD and keyboard publications must not reconfigure the Metal
+/// surface. Only a new session, rendering path or actual viewport change
+/// reaches the representable. Cursor drawing lives in the sibling UIKit pad.
+private struct DesktopVideo: View, Equatable {
+    let model: PhoneModel
+    let mailbox: FrameMailbox, trace: Trace, geometry: Geometry
+    let path: RenderPath, frame: CGRect
+    static func == (lhs: Self, rhs: Self) -> Bool {
+        lhs.model === rhs.model && lhs.mailbox === rhs.mailbox && lhs.trace === rhs.trace
+            && lhs.geometry == rhs.geometry && lhs.path == rhs.path && lhs.frame == rhs.frame
+    }
+    var body: some View {
+        VideoSurface(mailbox: mailbox, path: path, trace: trace, coded: geometry, contentFrame: frame) {
+            guard model.receiver?.mailbox === mailbox, model.geometry == geometry else { return }
+            model.disconnect()
+            model.message = "Choose AVFoundation and reconnect."
+        }
+    }
+}
+
 struct RemoteScreen: View {
+    @Environment(\.verticalSizeClass) private var vertical
+    private var compact: Bool { vertical == .compact }
     @Environment(\.dynamicTypeSize) private var textSize
     @ObservedObject var model: PhoneModel
     @ObservedObject var input: PhoneInput
@@ -728,11 +750,130 @@ struct RemoteScreen: View {
     var selectDisplay: (UInt32) -> Void = { _ in }
     var selectQuality: (ViewingQuality) -> Void = { _ in }
     @State private var showVideoHUD = false
+    @ViewBuilder private var developerToggle: some View {
+        if model.interactive {
+            Button(action: input.toggleDev) {
+                Label("Dev", systemImage: input.showDev ? "chevron.down" : "chevron.up")
+                    .font(.subheadline.weight(.semibold)).frame(minWidth: 58, minHeight: 44).contentShape(.rect)
+            }.accessibilityLabel("Dev bar").accessibilityShowsLargeContentViewer()
+                .accessibilityValue(input.showDev ? "Expanded" : "Collapsed")
+                .accessibilityHint("Switches between pointer tools and developer keys. Releases held input.")
+        }
+    }
+    private var readings: some View {
+        Button { showVideoHUD.toggle() } label: {
+            HStack(spacing: 4) {
+                if model.highRTT {
+                    Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(Color.nearviewControl)
+                        .accessibilityLabel(PathStatistics.relayHint)
+                }
+                if compact && model.interactive {
+                    if !model.highRTT { Image(systemName: "waveform.path.ecg").accessibilityHidden(true) }
+                } else if input.hint.isEmpty {
+                    ViewThatFits(in: .horizontal) {
+                        Text(model.info).fixedSize()
+                        Text(model.shortInfo.isEmpty ? model.info : model.shortInfo)
+                            .lineLimit(1).minimumScaleFactor(0.8)
+                    }
+                } else {
+                    Text(input.hint).lineLimit(1).minimumScaleFactor(0.8)
+                }
+            }.font(.footnote).monospacedDigit()
+                .frame(minWidth: 44, minHeight: 44).contentShape(.rect)
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(showVideoHUD ? "Hide Telemetry HUD" : "Show Telemetry HUD")
+        .accessibilityValue(input.hint.isEmpty ? model.info : input.hint)
+        .accessibilityHint(model.highRTT ? PathStatistics.relayHint : "")
+    }
+    @ViewBuilder private var viewActions: some View {
+        if let quality = model.quality {
+            QualitySwitcher(quality) { choice in
+                input.releaseLocal()
+                selectQuality(choice)
+            }
+        }
+        Button {
+            model.viewport = ViewportState()
+        } label: {
+            Text(model.viewport.zoom > 1 ? "1×" : "Fit").frame(minWidth: 44, minHeight: 44).contentShape(Rectangle())
+        }.accessibilityShowsLargeContentViewer()
+            .accessibilityHint("Centers the desktop and resets zoom.")
+        Button {
+            model.viewport.zoomIn()
+        } label: {
+            Image(systemName: "plus.magnifyingglass").frame(width: 46, height: 44).contentShape(.rect)
+        }
+        .accessibilityLabel("Zoom in")
+        .accessibilityHint("Enlarges the center of the desktop.")
+        .accessibilityValue(Text(model.viewport.zoom, format: .percent.precision(.fractionLength(0))))
+        .disabled(model.viewport.zoom >= 4)
+        .accessibilityShowsLargeContentViewer()
+    }
+    private var statusBar: some View {
+        HStack(spacing: 4) {
+            developerToggle
+            readings
+            Spacer(minLength: 0)
+            viewActions
+        }
+        .dynamicTypeSize(...DynamicTypeSize.xxxLarge).padding(.horizontal, 16)
+        .background(Color(uiColor: .systemBackground))
+    }
+
+    @ViewBuilder private func inputBar(singleRow: Bool) -> some View {
+        if input.showDev {
+            DevBar(input: input, library: input.library, disconnect: model.disconnect, compact: singleRow)
+        } else {
+            InputTools(input: input, singleRow: singleRow).dynamicTypeSize(...DynamicTypeSize.xxxLarge)
+        }
+    }
+    private func desktop(_ viewport: Viewport) -> some View {
+        let size = viewport.size
+        return ZStack {
+            DesktopVideo(model: model, mailbox: mailbox, trace: trace, geometry: geometry,
+                         path: model.path, frame: viewport.frame)
+            .equatable()
+            .id(geometry.generation)
+            .frame(width: size.width, height: size.height)
+            if compact && model.interactive && !input.hint.isEmpty {
+                Text(input.hint).font(.footnote.weight(.medium)).foregroundStyle(.white)
+                    .padding(8).background(.black.opacity(0.85), in: RoundedRectangle(cornerRadius: 10))
+                    .padding(8).frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottom)
+                    .allowsHitTesting(false)
+            }
+            if showVideoHUD {
+                TimelineView(.periodic(from: .now, by: 1)) { _ in
+                    VStack(alignment: .leading, spacing: 3) {
+                        ForEach(model.tools.videoReadings, id: \.self) { Text($0) }
+                        if let path = model.tools.path { Text("Target \(path.targetReading)") }
+                    }
+                    .font(.caption.weight(.medium)).monospacedDigit()
+                    .foregroundStyle(.white).padding(10)
+                    .background(.black.opacity(0.84), in: RoundedRectangle(cornerRadius: 10))
+                    .padding(8).frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+                    .allowsHitTesting(false)
+                }
+            }
+        }.frame(width: size.width, height: size.height)
+            .contentShape(Rectangle()).clipped()
+            .overlay {
+                ControlPad(input: input, viewport: viewport, interactive: model.interactive,
+                           logicalWidth: model.displays?.active.logicalWidth ?? geometry.width) { next in
+                    model.viewport.commit(next)
+                }
+                .id(geometry.generation)
+            }
+            .onChange(of: size) { _, _ in model.viewport.recenter() }
+    }
+
     var body: some View {
         VStack(spacing: 0) {
             HStack(spacing: 6) {
                 Button(action: model.toggleInput) {
-                    VStack(alignment: .leading, spacing: 1) {
+                    let badge = compact ? AnyLayout(HStackLayout(spacing: 6))
+                        : AnyLayout(VStackLayout(alignment: .leading, spacing: 1))
+                    badge {
                         HStack(spacing: 5) {
                             if !textSize.isAccessibilitySize || model.displays == nil {
                                 Image(systemName: model.interactive ? "cursorarrow.rays" : "eye")
@@ -745,7 +886,7 @@ struct RemoteScreen: View {
                             Text("Approve on Mac").font(.caption.weight(.medium)).fixedSize(horizontal: false, vertical: true)
                         }
                     }
-                    .padding(.horizontal, 10).padding(.vertical, 5)
+                    .padding(.horizontal, 10).padding(.vertical, compact ? 2 : 5)
                     .foregroundStyle(Color.primary)
                     .background(Color(uiColor: .secondarySystemBackground), in: RoundedRectangle(cornerRadius: 13))
                     .frame(minWidth: 44, minHeight: 44).contentShape(.rect)
@@ -757,6 +898,14 @@ struct RemoteScreen: View {
                     ? (model.interactive ? "Pause control and release held keys and buttons" : "Resume control")
                     : "Control requires permission on the Mac")
                 Spacer(minLength: 0)
+                if compact && model.interactive {
+                    Group {
+                        developerToggle
+                        readings
+                        viewActions
+                    }.dynamicTypeSize(...DynamicTypeSize.xxxLarge)
+                    Spacer(minLength: 0)
+                }
                 if let list = model.displays {
                     DisplaySwitcher(list) { id in
                         input.releaseLocal()
@@ -767,106 +916,32 @@ struct RemoteScreen: View {
                 EndSessionButton(action: model.disconnect)
                     .dynamicTypeSize(...DynamicTypeSize.xxxLarge)
                     .layoutPriority(1).keyboardShortcut(model.interactive ? nil : .cancelAction)
-            }.padding(.horizontal, 16).background(Color(uiColor: .systemBackground))
+            }.padding(.horizontal, 16)
+                .frame(height: compact ? 44 : (textSize.isAccessibilitySize ? 76 : 54))
+                .background(Color(uiColor: .systemBackground))
             GeometryReader { proxy in
-                if let viewport = try? model.viewport.resolve(size: proxy.size, geometry: geometry) {
-                    ZStack {
-                        Color.black
-                        VideoSurface(mailbox: mailbox, path: model.path, trace: trace, coded: geometry,
-                                     contentFrame: viewport.frame) {
-                            guard model.receiver?.mailbox === mailbox, model.geometry == geometry else { return }
-                            model.disconnect()
-                            model.message = "Choose AVFoundation and reconnect."
-                        }
-                        .id(geometry.generation)
-                        .frame(width: proxy.size.width, height: proxy.size.height)
-                        if showVideoHUD {
-                            TimelineView(.periodic(from: .now, by: 1)) { _ in
-                                VStack(alignment: .leading, spacing: 3) {
-                                    ForEach(model.tools.videoReadings, id: \.self) { Text($0) }
-                                    if let path = model.tools.path { Text("Target \(path.targetReading)") }
-                                }
-                                .font(.caption.weight(.medium)).monospacedDigit()
-                                .foregroundStyle(.white).padding(10)
-                                .background(.black.opacity(0.84), in: RoundedRectangle(cornerRadius: 10))
-                                .padding(8).frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-                                .allowsHitTesting(false)
-                            }
-                        }
-                    }.contentShape(Rectangle()).clipped()
-                        .overlay {
-                            ControlPad(input: input, viewport: viewport, interactive: model.interactive,
-                                       logicalWidth: model.displays?.active.logicalWidth ?? geometry.width) { next in
-                                model.viewport.commit(next)
-                            }
-                            .id(geometry.generation)
-                        }
-                        .onChange(of: proxy.size) { _, _ in model.viewport.recenter() }
-                }
-            }.background(Color.black)
-            if model.interactive {
-                if input.showDev {
-                    DevBar(input: input, library: input.library, disconnect: model.disconnect)
-                } else {
-                    InputTools(input: input).dynamicTypeSize(...DynamicTypeSize.xxxLarge)
+                // Reserve just one key row in every mode. The taller toolbar
+                // may borrow unused letterbox space, never projected pixels.
+                let size = CGSize(width: proxy.size.width, height: max(0, proxy.size.height - 44))
+                let viewport = try? model.viewport.resolve(size: size, geometry: geometry)
+                Color.black.overlay(alignment: .top) {
+                    if let viewport { desktop(viewport) }
+                }.overlay(alignment: .bottom) {
+                    // The video area can briefly be empty as the keyboard
+                    // rotates. Never unmount the toolbar and its editor sheet.
+                    if model.interactive {
+                        let margin = proxy.size.height - (viewport?.frame.maxY ?? proxy.size.height)
+                        let singleRow = compact || margin < 157
+                        inputBar(singleRow: singleRow).padding(.horizontal, singleRow ? 16 : 0)
+                            .background(Color(uiColor: .systemBackground))
+                    } else if compact { statusBar }
                 }
             }
-            HStack(spacing: 4) {
-                if model.interactive {
-                    Button(action: input.toggleDev) {
-                        Label("Dev", systemImage: input.showDev ? "chevron.down" : "chevron.up")
-                            .font(.subheadline.weight(.semibold)).frame(minWidth: 58, minHeight: 44).contentShape(.rect)
-                    }.accessibilityLabel("Dev bar").accessibilityShowsLargeContentViewer()
-                        .accessibilityValue(input.showDev ? "Expanded" : "Collapsed")
-                        .accessibilityHint("Switches between pointer tools and developer keys. Releases held input.")
-                }
-                Button { showVideoHUD.toggle() } label: {
-                    HStack(spacing: 4) {
-                        if model.highRTT {
-                            Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(Color.nearviewControl)
-                                .accessibilityLabel(PathStatistics.relayHint)
-                        }
-                        if input.hint.isEmpty {
-                            ViewThatFits(in: .horizontal) {
-                                Text(model.info).fixedSize()
-                                Text(model.shortInfo.isEmpty ? model.info : model.shortInfo)
-                                    .lineLimit(1).minimumScaleFactor(0.8)
-                            }
-                        } else {
-                            Text(input.hint).lineLimit(1).minimumScaleFactor(0.8)
-                        }
-                    }.font(.footnote).monospacedDigit()
-                        .frame(minWidth: 44, minHeight: 44).contentShape(.rect)
-                }
-                .buttonStyle(.plain)
-                .accessibilityLabel(showVideoHUD ? "Hide Telemetry HUD" : "Show Telemetry HUD")
-                .accessibilityValue(input.hint.isEmpty ? model.info : input.hint)
-                Spacer(minLength: 0)
-                if let quality = model.quality {
-                    QualitySwitcher(quality) { choice in
-                        input.releaseLocal()
-                        selectQuality(choice)
-                    }
-                }
-                Button {
-                    model.viewport = ViewportState()
-                } label: {
-                    Text(model.viewport.zoom > 1 ? "1×" : "Fit").frame(minWidth: 44, minHeight: 44).contentShape(Rectangle())
-                }.accessibilityShowsLargeContentViewer()
-                    .accessibilityHint("Centers the desktop and resets zoom.")
-                Button {
-                    model.viewport.zoomIn()
-                } label: {
-                    Image(systemName: "plus.magnifyingglass").frame(width: 44, height: 44).contentShape(.rect)
-                }
-                .accessibilityLabel("Zoom in")
-                .accessibilityHint("Enlarges the center of the desktop.")
-                .accessibilityValue(Text(model.viewport.zoom, format: .percent.precision(.fractionLength(0))))
-                .disabled(model.viewport.zoom >= 4)
-                .accessibilityShowsLargeContentViewer()
-            }.dynamicTypeSize(...DynamicTypeSize.xxxLarge).padding(.horizontal, 16)
-                .background(Color(uiColor: .systemBackground))
+            if !compact { statusBar }
         }
+        // Only Client text needs keyboard avoidance here. Keep the
+        // desktop stable behind local sheets, which own their insets.
+        .ignoresSafeArea(.keyboard, edges: input.textMode == .host ? .bottom : [])
         .tint(.nearviewAction)
     }
 }

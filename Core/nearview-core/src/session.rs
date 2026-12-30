@@ -7,7 +7,7 @@ use crate::{
     nonce,
     p2p::{Destination, Node, PathSample},
     pairing::{canonical, Pin},
-    pipeline::{Cursor, Movement, Sample, OFFER},
+    pipeline::{Cursor, Movement, PointerDelivery, Sample, OFFER},
     quality::{Preset, Status},
     stats::Stats,
     transport::{Identity, Route},
@@ -383,6 +383,7 @@ struct Running {
     offered_pipeline: bool,
     pipeline: bool,
     datagrams: bool,
+    delivery: PointerDelivery,
     decoding: Sample,
     barrier: u64,
     last_move: u64,
@@ -434,6 +435,7 @@ impl Driver {
                 == (cap::SESSION | cap::REFINE | cap::FEEDBACK),
             pipeline: false,
             datagrams: links.pointer_supported(),
+            delivery: PointerDelivery::default(),
             decoding: Sample::default(),
             barrier: 0,
             last_move: 0,
@@ -553,6 +555,7 @@ impl Running {
         self.barrier = 0;
         self.last_move = 0;
         self.unsynced = None;
+        self.delivery = PointerDelivery::default();
     }
     fn access(&self) -> Result<()> {
         self.admission.epoch.store(
@@ -794,10 +797,6 @@ impl Running {
                         self.access()?;
                     }
                 }
-                self.emit(Event::Pipeline(Sample {
-                    datagram: self.datagrams,
-                    ..sample
-                }))?;
                 while self
                     .pointer_times
                     .front()
@@ -810,8 +809,24 @@ impl Running {
                     .recent_kbps(now)
                     .unwrap_or_default()
                     .min(1_000_000);
-                self.decoding.datagram = self.datagrams;
                 self.decoding.pointer_hz = self.pointer_times.len() as u16;
+                if self.datagrams
+                    && self.delivery.degraded(
+                        self.decoding.pointer_hz,
+                        sample.pointer_hz,
+                        self.unsynced.is_some(),
+                        now,
+                    )
+                {
+                    // The next ordered edge or the existing 65 ms tail sends
+                    // the final cumulative point once. Never retry in a loop.
+                    self.datagrams = false;
+                }
+                self.decoding.datagram = self.datagrams;
+                self.emit(Event::Pipeline(Sample {
+                    datagram: self.datagrams,
+                    ..sample
+                }))?;
                 self.links
                     .send(&Packet::new(
                         Kind::Pipeline,
@@ -914,7 +929,7 @@ impl Running {
                     }
                     let Some(size) = self
                         .quality
-                        .and_then(|q| crate::abr::motion_size(q.preset, self.view))
+                        .and_then(|q| crate::abr::legacy_motion_size(q.preset, self.view))
                     else {
                         return Err(why);
                     };

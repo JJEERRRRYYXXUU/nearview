@@ -99,6 +99,47 @@ async fn local_tls_relay_when_udp_is_unavailable() {
                 .await
                 .unwrap();
             assert_eq!(client.receive(Lane::Audio).await.unwrap().kind, Kind::Opus);
+            // Cross two sampling intervals over real TLS with UDP disabled.
+            // Relative input and changed-position replies alone must not
+            // move the host video estimate, including its minimum.
+            let before = server.sample().unwrap();
+            for sequence in 1_u32..=12 {
+                let point = crate::pipeline::Movement {
+                    token: session,
+                    sequence,
+                    barrier: 0,
+                    absolute: false,
+                    x: 64 * i32::try_from(sequence).unwrap(),
+                    y: 0,
+                };
+                assert!(client.send_pointer(&point.wire()));
+                let bytes = timeout(Duration::from_secs(2), server.read_pointer())
+                    .await
+                    .unwrap()
+                    .unwrap();
+                assert_eq!(bytes, point.wire());
+                if sequence % 4 == 0 {
+                    let body = [
+                        (400_000 + sequence).to_be_bytes().as_slice(),
+                        &500_000_u32.to_be_bytes(),
+                        &1238_u16.to_be_bytes(),
+                        &800_u16.to_be_bytes(),
+                        &sequence.to_be_bytes(),
+                    ]
+                    .concat();
+                    let reply = Packet::new(Kind::Cursor, session, point.token, body).unwrap();
+                    server.send(&reply).await.unwrap();
+                    assert_eq!(client.receive(Lane::Control).await.unwrap(), reply);
+                }
+                tokio::time::sleep(Duration::from_millis(17)).await;
+            }
+            let after = server.sample().unwrap();
+            assert_eq!(before.kind, PathKind::CustomRelay);
+            assert_eq!(after.kind, before.kind);
+            assert_eq!(after.rtt_ms, before.rtt_ms);
+            assert_eq!(after.minimum_ms, before.minimum_ms);
+            assert_eq!(after.queue_ms, before.queue_ms);
+            assert_eq!(after.loss, 0.);
             let path = client.sample().unwrap();
             assert_eq!(path.kind, PathKind::CustomRelay);
             assert!(path.rtt_ms >= path.minimum_ms && path.minimum_ms > 0.);

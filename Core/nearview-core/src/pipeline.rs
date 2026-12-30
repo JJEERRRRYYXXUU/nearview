@@ -6,6 +6,25 @@ use crate::{
 
 pub const OFFER: u64 = 0x4e56_5049_5045_0100;
 pub const MOVE_BYTES: usize = 25;
+
+/// Some paths accept a local send but deliver almost no datagrams. Compare
+/// one-second rates on the existing feedback clock, never by retrying a move.
+#[derive(Default)]
+pub(crate) struct PointerDelivery {
+    poor_since: Option<u64>,
+}
+
+impl PointerDelivery {
+    pub fn degraded(&mut self, offered: u16, applied: u16, active: bool, now: u64) -> bool {
+        if !active || offered < 12 || applied.saturating_mul(4) >= offered {
+            self.poor_since = None;
+            return false;
+        }
+        let start = *self.poor_since.get_or_insert(now);
+        now.saturating_sub(start) >= 400_000_000
+    }
+}
+
 /// The connection scopes the session, and the random grant scopes geometry.
 /// Deltas are cumulative 1/64 point totals. Never send edges or scroll here.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -169,4 +188,16 @@ impl Cursor {
         }
         Ok(c)
     }
+}
+
+#[test]
+fn fallback_requires_sustained_low_delivery_during_real_motion() {
+    let mut lane = PointerDelivery::default();
+    assert!(!lane.degraded(60, 0, false, 0));
+    assert!(!lane.degraded(5, 0, true, 1_000_000_000));
+    assert!(!lane.degraded(60, 12, true, 1_500_000_000));
+    assert!(!lane.degraded(60, 48, true, 2_000_000_000));
+    assert!(!lane.degraded(60, 0, true, 2_500_000_000));
+    assert!(!lane.degraded(60, 0, true, 2_750_000_000));
+    assert!(lane.degraded(60, 0, true, 3_000_000_000));
 }
