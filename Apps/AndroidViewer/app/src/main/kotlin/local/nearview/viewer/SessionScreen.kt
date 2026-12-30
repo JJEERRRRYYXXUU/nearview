@@ -67,7 +67,17 @@ internal class SessionScreen(
         setBackgroundColor(Color.BLACK)
         accessibilityLiveRegion = View.ACCESSIBILITY_LIVE_REGION_POLITE
     }
-    private val role = ui.label("View Only", 16, true).apply {
+    private val marker = View(context).apply {
+        importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
+        background = android.graphics.drawable.GradientDrawable().apply {
+            shape = android.graphics.drawable.GradientDrawable.OVAL
+            setColor(Color.argb(225, 0, 0, 0))
+            setStroke(ui.dp(2), Color.WHITE)
+        }
+        visibility = View.INVISIBLE
+    }
+    private val role = ui.button("View Only", Style.KEY) { toggleInput() }.apply {
+        isEnabled = false
         accessibilityLiveRegion = View.ACCESSIBILITY_LIVE_REGION_POLITE
     }
     private val detail = ui.label("Connecting", 13, color = colors.quiet)
@@ -94,6 +104,8 @@ internal class SessionScreen(
     private var quality: SessionEvent.Quality? = null
     private var canSharpen = false
     private var rates = ""
+    private var stages = ""
+    private var coded: String? = null
     private val qualityButton = ui.button("Quality", Style.KEY, "Video quality") { showQuality() }.apply {
         visibility = View.GONE
     }
@@ -138,6 +150,17 @@ internal class SessionScreen(
         }
         column.add(header)
         stage.addView(screen, FrameLayout.LayoutParams(MATCH, MATCH, Gravity.CENTER))
+        val diameter = ui.dp(16)
+        stage.addView(marker, FrameLayout.LayoutParams(diameter, diameter, Gravity.TOP or Gravity.LEFT))
+        pointer.paint = { point ->
+            if (point == null || point.first !in 0.0..stage.width.toDouble() ||
+                point.second !in 0.0..stage.height.toDouble()) marker.visibility = View.INVISIBLE
+            else {
+                marker.translationX = point.first.toFloat() - diameter * 0.5f
+                marker.translationY = point.second.toFloat() - diameter * 0.5f
+                marker.visibility = View.VISIBLE
+            }
+        }
         stage.addView(hud, FrameLayout.LayoutParams(WRAP, WRAP, Gravity.START or Gravity.TOP).apply {
             setMargins(ui.dp(8), ui.dp(8), ui.dp(8), ui.dp(8))
         })
@@ -203,6 +226,7 @@ internal class SessionScreen(
         val key = usbKey(event.keyCode) ?: return false
         if (event.isCanceled) release()
         else if (event.repeatCount == 0 || event.action == KeyEvent.ACTION_UP) {
+            pointer.flush(controller)
             controller.hardware(key, event.action == KeyEvent.ACTION_DOWN)
         }
         return true
@@ -271,13 +295,28 @@ internal class SessionScreen(
         updateVideo()
     }
 
+    fun dimensions(event: SessionEvent.Configure) {
+        coded = "${event.width}×${event.height}"
+        updateVideo()
+    }
+    fun pipeline(sample: SessionEvent.Pipeline, decodeUs: UInt, viewerDrops: UInt) {
+        fun ms(value: UInt) = if (value == 0u) "—" else "%.1f ms".format(value.toDouble() / 1000)
+        val lane = if (sample.datagram) "Datagram" else "Stream"
+        stages = "Encode ${ms(sample.encodeUs)} · Decode ${ms(decodeUs)}\n" +
+            "Send queue ${sample.queue} ${if (sample.queue.toInt() == 1) "frame" else "frames"} · Stale ${sample.stale.toLong() + viewerDrops.toLong()}\n" +
+            "${sample.fps} fps · %.2f Mbps".format(sample.kbps.toDouble() / 1000) +
+            " · $lane ${sample.pointerHz} Hz"
+        updateVideo()
+    }
+
     private fun updateVideo() {
         val q = quality ?: return
-        val size = "Capture ${q.captureWidth}×${q.captureHeight} · Decode ${q.width}×${q.height}"
+        val decoded = coded ?: "${q.width}×${q.height}"
+        val size = "Capture ${q.captureWidth}×${q.captureHeight} · Decode $decoded"
         val state = presets[q.preset.toInt() - 1] + " · " + details[q.detail.toInt()]
-        val lines = listOf(rates, size, state).filter { it.isNotEmpty() }.joinToString("\n")
+        val lines = listOf(rates, size, state, stages, detail.text.toString()).filter { it.isNotEmpty() }.joinToString("\n")
         hud.text = lines
-        report?.text = lines + "\nCeiling ${q.ceiling} Mb/s\n" + detail.text
+        report?.text = lines + "\nCeiling ${q.ceiling} Mb/s"
     }
 
     private fun showQuality() {
@@ -342,6 +381,7 @@ internal class SessionScreen(
 
     private fun perform(action: Controls.() -> Boolean) {
         if (editing || input?.interactive != true || !connected) return
+        pointer.flush(input)
         if (input?.action() != true) explain("Check Mac approval and release any conflicting modifiers.")
     }
 
@@ -364,6 +404,8 @@ internal class SessionScreen(
         displays(emptyList())
         quality = null
         rates = ""
+        stages = ""
+        coded = null
         qualityButton.visibility = View.GONE
         hud.visibility = View.GONE
         veil.visibility = View.VISIBLE
@@ -393,6 +435,7 @@ internal class SessionScreen(
     }
 
     fun path(wan: Boolean, rttMs: UInt, active: PeerPath? = null) {
+        pointer.frames.fps = if (active?.route == PeerRoute.LAN || (active == null && !wan)) 120 else 60
         val ms = active?.rttMs?.roundToInt() ?: rttMs.toInt()
         val high = ms >= 80
         val link = when (active?.route) {
@@ -410,6 +453,7 @@ internal class SessionScreen(
             high -> "High round trip time, $ms milliseconds. Possible relay."
             else -> summary
         }
+        updateVideo()
         detail.setTextColor(if (high) colors.warning else colors.quiet)
         describeRole()
     }
@@ -420,13 +464,36 @@ internal class SessionScreen(
         } else role.text
     }
 
-    fun access(changed: Controls?, epoch: ULong, held: List<UShort>) {
+    private fun toggleInput() {
+        val control = input ?: return
+        if (!connected || editing || !control.canToggle) return
+        val previous = control.interactive
+        pointer.clear()
+        control.toggleInput()
+        renderAccess(previous)
+    }
+
+    fun reconcile(event: SessionEvent.Cursor) {
+        if (input?.interactive == true) pointer.reconcile(event)
+    }
+
+    fun access(changed: Controls?, epoch: ULong, held: List<UShort>, paused: Boolean = false, canToggle: Boolean = false) {
         val previous = input?.interactive == true
         if (changed !== input) input?.revoke()
         input = changed
-        input?.reflect(epoch, held)
+        input?.reflect(epoch, held, paused, canToggle)
+        renderAccess(previous)
+    }
+
+    private fun renderAccess(previous: Boolean) {
         val approved = input?.interactive == true
-        role.text = if (approved) "Interactive" else "View Only"
+        role.text = when {
+            approved -> "Interactive"
+            input?.hostInteractiveAuthorized == true -> "View Only"
+            else -> "View Only (Approve on Mac)"
+        }
+        role.isEnabled = input?.canToggle == true
+        if (!approved) pointer.clear()
         role.setTextColor(if (approved) colors.warning else colors.ink)
         screen.isClickable = approved
         screen.isLongClickable = approved
@@ -457,7 +524,7 @@ internal class SessionScreen(
         }
     }
 
-    fun reflect(event: SessionEvent.Access) = access(input, event.epoch, event.held)
+    fun reflect(event: SessionEvent.Access) = access(input, event.epoch, event.held, event.paused, event.canToggle)
 
     fun macros(values: List<Macro>) {
         shortcuts.removeAllViews()

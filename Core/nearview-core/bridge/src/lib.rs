@@ -195,6 +195,24 @@ pub enum SessionEvent {
     Access {
         epoch: u64,
         held: Vec<u16>,
+        paused: bool,
+        can_toggle: bool,
+    },
+    Pipeline {
+        datagram: bool,
+        queue: u8,
+        encode_us: u32,
+        stale: u32,
+        fps: u16,
+        kbps: u32,
+        pointer_hz: u16,
+    },
+    Cursor {
+        x: u32,
+        y: u32,
+        width: u16,
+        height: u16,
+        through: u32,
     },
     Configure {
         generation: u64,
@@ -264,7 +282,30 @@ impl From<Event> for SessionEvent {
                 width: view.width,
                 height: view.height,
             },
-            Event::Access { epoch, held } => Self::Access {
+            Event::Pipeline(s) => Self::Pipeline {
+                datagram: s.datagram,
+                queue: s.queue,
+                encode_us: s.stage_us,
+                stale: s.stale,
+                fps: s.fps,
+                kbps: s.kbps,
+                pointer_hz: s.pointer_hz,
+            },
+            Event::Cursor(c) => Self::Cursor {
+                x: c.x,
+                y: c.y,
+                width: c.width,
+                height: c.height,
+                through: c.through,
+            },
+            Event::Access {
+                epoch,
+                held,
+                paused,
+                can_toggle,
+            } => Self::Access {
+                paused,
+                can_toggle,
                 epoch,
                 held: held
                     .into_iter()
@@ -341,6 +382,12 @@ impl Session {
     }
     pub fn select_display(&self, display_id: u32) -> Result<(), ViewerError> {
         Ok(self.inner.select_display(display_id)?)
+    }
+    pub fn set_input_enabled(&self, epoch: u64, enabled: bool) -> Result<(), ViewerError> {
+        Ok(self.inner.set_input_enabled(epoch, enabled)?)
+    }
+    pub fn decoding(&self, us: u32, stale: u32, fps: u16) -> Result<(), ViewerError> {
+        Ok(self.inner.decoding(us, stale, fps)?)
     }
     pub fn hardware_key(&self, epoch: u64, usage: u16, down: bool) -> Result<(), ViewerError> {
         let key = Control::Key(usage);

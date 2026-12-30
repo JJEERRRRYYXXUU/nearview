@@ -110,7 +110,7 @@ public final class MetalRenderer {
     public func draw(
         _ frame: RawFrame, to output: MTLTexture, drawable: CAMetalDrawable? = nil, trace: Trace?, event: UInt64? = nil,
         wait: Bool = false, source: CGRect = CGRect(x: 0, y: 0, width: 1, height: 1),
-        onPresentation: ((Bool) -> Void)? = nil
+        stillCurrent: () -> Bool = { true }, onPresentation: ((Bool) -> Void)? = nil
     ) throws -> Bool {
         guard slots.wait(timeout: .now()) == .success else { return false }
         var committed = false
@@ -141,6 +141,7 @@ public final class MetalRenderer {
         encoder.setFragmentBytes(&full, length: 4, index: 0)
         encoder.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: 3)
         encoder.endEncoding()
+        guard stillCurrent() else { return false }
         let id = frame.id
         let measuring = drawable != nil
         command.addCompletedHandler { [slots] buffer in
@@ -253,6 +254,8 @@ public final class FrameMailbox: @unchecked Sendable {
             return s.lastDrawn
         }
     }
+    /// Recheck after texture setup, just before committing a presentation.
+    public func isLatest(_ id: UInt64) -> Bool { state.withLock { !$0.closed && $0.last == id } }
     public var pendingID: UInt64? { state.withLock { $0.frame?.id } }
     /// Retry work that never reached the display, only if the frame and consumer are still current.
     @discardableResult public func restore(_ frame: RawFrame, consumer: UInt64) -> Bool {

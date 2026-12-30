@@ -9,6 +9,7 @@ pub mod media;
 mod network;
 pub mod p2p;
 pub mod pairing;
+pub mod pipeline;
 pub mod quality;
 pub mod session;
 mod stats;

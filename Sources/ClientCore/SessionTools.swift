@@ -124,21 +124,20 @@ extension FeatureStatistics {
         let status = meter?.quality.snapshot
         if let spec = stream?.videoSpec {
             let codec = spec.preset.hevc ? "HEVC" : "H.264"
-            let rate = meter?.videoKbps().map { "\($0) kb/s" } ?? "Measuring"
-            lines.append("\(codec) · \(rate)")
-            if status == nil { lines.append("Decode \(spec.width)×\(spec.height)") }
+            lines.append("\(codec) · Decode \(spec.width)×\(spec.height)")
         }
         if let status {
-            lines.append(status.resolutionReading)
+            if stream?.videoSpec == nil { lines.append(status.resolutionReading) }
             lines.append(status.detailReading)
         }
+        if let path { lines.append("\(route?.rawValue ?? path.linkReading) · RTT \(path.rttReading)") }
+        if let meter { lines += meter.readings(for: .viewer).lines }
         return lines
     }
     public var videoReport: String {
         var lines = videoReadings
         if let quality = meter?.quality.snapshot { lines.append("Ceiling \(quality.ceilingMbps) Mb/s") }
         if let path {
-            lines.append("\(route?.rawValue ?? path.linkReading) · RTT \(path.rttReading)")
             lines.append("Target \(path.targetReading)")
             lines.append(path.delayReading)
         }

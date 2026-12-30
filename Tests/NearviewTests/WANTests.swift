@@ -504,7 +504,7 @@ extension VerificationTests {
             host.targetKbps == WANBudget.floorKbps && rx.total(.audioDecode) > heard + 12
         }
         #expect(holding.snapshot)
-        #expect(host.pending <= 5)
+        #expect(host.pending <= 2)
         gate.signal()
         try wait("drain", seconds: 6) { rx.total(.decoded) >= 45 && rx.total(.targetKbps) > 0 }
         source.freeze(true)
@@ -512,7 +512,7 @@ extension VerificationTests {
         try wait("peer report") { rx.features.snapshot(for: .viewer).idle }
         let report = try #require(rx.features.path.snapshot)
         let cap = WANBudget(kbps: host.targetKbps)
-        #expect(tx.samples.filter { $0.stage == .queue }.allSatisfy { ($0.count ?? 6) <= 5 })
+        #expect(tx.samples.filter { $0.stage == .queue }.allSatisfy { ($0.count ?? 6) <= 2 })
         #expect(tx.total(.freshnessDrop) > 0 && rx.total(.freshnessDrop) > 0)
         let frames = tx.total(.f5)
         #expect(report.targetKbps > 0 && report.link == .wan && report.measured && report.freshnessDrops > 0)

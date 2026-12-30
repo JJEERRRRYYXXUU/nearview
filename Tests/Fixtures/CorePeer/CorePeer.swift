@@ -37,7 +37,7 @@ import Verification
             switch mode {
             case "pair": try await enrollment(identity, peer)
             case "wrong-pin", "wrong-client", "legacy": try await legacy(identity, peer, mode)
-            case "h264", "hevc", "displays", "stale-share", "lock", "disconnect": try await attended(identity, peer, mode)
+            case "h264", "hevc", "displays", "stale-share", "lock", "disconnect", "pause": try await attended(identity, peer, mode)
             default: throw Fault.validation
             }
             reply("confirmed")
@@ -153,6 +153,24 @@ import Verification
         else { throw Fault.validation }
         let grant = try ledger.enableLocally(now: Mono.ns, permitted: true)
         try pub.send(.grant, id: grant.id, body: grant.body)
+        if mode == "pause" {
+            for _ in 0..<5 {
+                try await expect("holding")
+                try await until { ledger.held == 2 }
+                reply("held")
+                try await expect("paused")
+                try await until { ledger.held == 0 && !ledger.viewerInputEnabled }
+                guard ledger.hostInteractiveAuthorized, ledger.releaseFailures == 0 else { throw Fault.validation }
+                reply("empty")
+            }
+            try await expect("revoke")
+            try await until { ledger.viewerInputEnabled }
+            ledger.revoke(.local)
+            try pub.send(.revoke, id: nonce(), body: Data(grant.body.prefix(8)))
+            try await expect("finish")
+            guard !ledger.hostInteractiveAuthorized else { throw Fault.validation }
+            return
+        }
         if mode == "lock" || mode == "disconnect" {
             try await expect("first-hold")
             try await until { ledger.held == 2 }

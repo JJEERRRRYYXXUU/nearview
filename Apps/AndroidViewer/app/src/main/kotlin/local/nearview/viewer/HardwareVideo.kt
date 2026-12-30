@@ -41,6 +41,15 @@ internal class HardwareVideo(private val surface: Surface) : AutoCloseable {
     private var lastPresented = -1L
     private var waitingForKey = true
     private val pending = ArrayDeque<Pair<Long, Long>>()
+    private val outputs = ArrayDeque<Long>()
+    fun recentFps(now: Long = System.nanoTime()): UShort {
+        while (outputs.isNotEmpty() && now - outputs.first() >= 1_000_000_000L) outputs.removeFirst()
+        return outputs.size.toUShort()
+    }
+    var decodeUs = 0u
+        private set
+    var stale = 0u
+        private set
 
     companion object {
         private fun candidates(mime: String): List<MediaCodecInfo> =
@@ -127,8 +136,9 @@ internal class HardwareVideo(private val surface: Surface) : AutoCloseable {
         check(surface.isValid)
         if (waitingForKey && !frame.sync) return false
         drain()
-        val input = if (pending.size < 3) codec.dequeueInputBuffer(2_000) else -1
+        val input = if (pending.size < 2) codec.dequeueInputBuffer(2_000) else -1
         if (input < 0) {
+            stale++
             waitingForKey = true
             return false
         }
@@ -166,9 +176,17 @@ internal class HardwareVideo(private val surface: Surface) : AutoCloseable {
                 index >= 0 -> {
                     if (info.flags and (MediaCodec.BUFFER_FLAG_CODEC_CONFIG or MediaCodec.BUFFER_FLAG_END_OF_STREAM) != 0 ||
                         info.presentationTimeUs <= pts) {
+                        if (info.presentationTimeUs <= pts && info.flags == 0) stale++
                         codec.releaseOutputBuffer(index, false)
                     } else {
-                        if (latest >= 0) codec.releaseOutputBuffer(latest, false)
+                        if (latest >= 0) {
+                            codec.releaseOutputBuffer(latest, false)
+                            stale++
+                        }
+                        pending.firstOrNull { it.first == info.presentationTimeUs }?.let { (_, start) ->
+                            val elapsed = ((System.nanoTime() - start) / 1000).coerceIn(1, 5_000_000).toUInt()
+                            decodeUs = if (decodeUs == 0u) elapsed else (decodeUs * 3u + elapsed) / 4u
+                        }
                         latest = index
                         pts = info.presentationTimeUs
                     }
@@ -178,6 +196,8 @@ internal class HardwareVideo(private val surface: Surface) : AutoCloseable {
         if (latest >= 0) {
             check(surface.isValid)
             codec.releaseOutputBuffer(latest, true)
+            if (outputs.size >= 240) outputs.removeFirst()
+            outputs.addLast(System.nanoTime())
             if (lastPresented < 0) ready = generation
             lastPresented = pts
             while (pending.isNotEmpty() && pending.first().first <= pts) pending.removeFirst()
@@ -197,6 +217,7 @@ internal class HardwareVideo(private val surface: Surface) : AutoCloseable {
         decoder = null
         generation = null
         ready = null
+        decodeUs = 0u
         lastPts = 0
         lastPresented = -1
         waitingForKey = true

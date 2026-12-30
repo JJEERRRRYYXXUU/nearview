@@ -219,6 +219,15 @@ impl ArmedApproval {
             .lock()
             .is_ok_and(|mut lease| lease.permits(generation, pin))
     }
+    pub fn set_paused(&self, generation: u64, peer: String, paused: bool) -> bool {
+        let Ok(pin) = peer.parse() else { return false };
+        self.inner
+            .lock()
+            .is_ok_and(|mut lease| lease.set_paused(generation, pin, paused))
+    }
+    pub fn paused(&self) -> bool {
+        self.inner.lock().map_or(true, |lease| lease.paused())
+    }
     pub fn forget(&self) {
         self.inner
             .lock()

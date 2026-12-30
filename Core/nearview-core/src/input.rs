@@ -122,6 +122,7 @@ impl Action {
 pub enum Cutoff {
     Disconnect,
     Background,
+    Pause,
     HostStop,
     ScreenLock,
     Revoke,
@@ -184,6 +185,7 @@ pub struct Sender {
     geometry: u64,
     grant: u64,
     last: u64,
+    paused: bool,
     ledger: Ledger,
     challenge: u64,
     motion: [(f64, f64); 2],
@@ -206,8 +208,32 @@ impl Sender {
         self.geometry = next;
         Ok(self.cutoff(Cutoff::Geometry))
     }
-    pub fn interactive(&self) -> bool {
+    pub fn authorized(&self) -> bool {
         self.grant != 0
+    }
+    pub fn interactive(&self) -> bool {
+        self.authorized() && !self.paused
+    }
+    pub fn matches(&self, grant: u64) -> bool {
+        self.interactive() && self.grant == grant
+    }
+    pub fn set_input_enabled(&mut self, enabled: bool) -> Result<Packet> {
+        if !self.authorized() {
+            return Err(Error::ViewOnly);
+        }
+        if enabled == self.interactive() {
+            return Err(Error::State);
+        }
+        let next = self.last.checked_add(1).ok_or(Error::State)?;
+        let mut body = self.grant.to_be_bytes().to_vec();
+        body.extend(self.geometry.to_be_bytes());
+        body.push(enabled as u8);
+        let packet = Packet::new(Kind::ViewerInput, self.session, next, body)?;
+        self.last = next;
+        self.paused = !enabled;
+        self.ledger.cutoff(Cutoff::Pause);
+        self.motion = Default::default();
+        Ok(packet)
     }
     pub fn held(&self) -> &[Control] {
         self.ledger.held()
@@ -219,12 +245,13 @@ impl Sender {
         let mut r = Reader(&packet.body);
         let value = r.id()?;
         match packet.kind {
-            Kind::Grant => {
-                if self.interactive() || r.id()? != self.geometry {
+            Kind::Grant | Kind::PausedGrant => {
+                if self.authorized() || r.id()? != self.geometry {
                     return Err(Error::State);
                 }
                 r.finish()?;
                 self.grant = value;
+                self.paused = packet.kind == Kind::PausedGrant;
                 self.challenge = 0;
             }
             Kind::Revoke => {
@@ -235,7 +262,7 @@ impl Sender {
             }
             Kind::Challenge => {
                 r.finish()?;
-                if self.interactive() && packet.id > self.challenge {
+                if self.authorized() && packet.id > self.challenge {
                     self.challenge = packet.id;
                     return Packet::new(
                         Kind::Heartbeat,
@@ -344,6 +371,7 @@ impl Sender {
     pub fn cutoff(&mut self, why: Cutoff) -> Vec<Control> {
         self.motion = Default::default();
         self.grant = 0;
+        self.paused = false;
         self.challenge = 0;
         self.ledger.cutoff(why)
     }

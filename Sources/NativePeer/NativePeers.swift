@@ -118,6 +118,9 @@ private final class Channel: DirectTransport {
         self.peer = peer
         self.viewer = viewer
     }
+    var supportsPointer: Bool { io.pointerSupported() }
+    func readPointer() throws -> Data { try io.readPointer() }
+    func sendPointer(_ data: Data) -> Bool { io.sendPointer(data: data) }
     func read(lane: UInt8) throws -> Data { try io.readPacket(lane: lane) }
     func write(lane: UInt8, data: Data, kbps: UInt32) throws {
         try io.writePacket(lane: lane, data: data, kbps: kbps)

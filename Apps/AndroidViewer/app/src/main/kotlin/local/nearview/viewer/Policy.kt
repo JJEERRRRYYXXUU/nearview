@@ -110,9 +110,35 @@ internal class Controls(private val session: SessionInterface) {
     private val borrowed = mutableSetOf<Int>()
     var held: Set<Int> = emptySet()
         private set
-    val interactive get() = epoch != 0uL
+    private var paused = false
+    private var capable = false
+    private var waiting = false
+    val hostInteractiveAuthorized get() = epoch != 0uL
+    val interactive get() = hostInteractiveAuthorized && !paused && !waiting
+    val canToggle get() = hostInteractiveAuthorized && capable && !waiting
 
-    fun reflect(grant: ULong, keys: List<UShort>) {
+    fun toggleInput(): Boolean {
+        if (!canToggle) return false
+        val enable = !interactive
+        waiting = true
+        physical.clear()
+        borrowed.clear()
+        held = emptySet()
+        return try {
+            session.setInputEnabled(epoch, enable)
+            true
+        } catch (_: Exception) {
+            revoke()
+            false
+        }
+    }
+
+    fun reflect(grant: ULong, keys: List<UShort>, paused: Boolean = false, canToggle: Boolean = false) {
+        // Do not resurrect held state from feedback emitted before the mode change.
+        if (waiting && grant == epoch && grant != 0uL) return
+        waiting = false
+        this.paused = paused
+        capable = canToggle
         if (epoch != grant) {
             physical.clear()
             borrowed.clear()
@@ -212,4 +238,86 @@ internal class PlaybackWindow {
     fun clear() {
         while (queue.isNotEmpty()) queue.removeFirst().fill(0)
     }
+}
+
+/** One replaceable position or accumulated relative travel per display tick. */
+internal class PointerFrames {
+    var fps = 60
+    private var lastNs: Long? = null
+    private var point: Pair<UInt,UInt>? = null
+    private var dx = 0.0
+    private var dy = 0.0
+    val pending get() = point != null || dx != 0.0 || dy != 0.0
+
+    fun position(value: Pair<UInt,UInt>) {
+        point = value
+        dx = 0.0
+        dy = 0.0
+    }
+    fun move(x: Double, y: Double) {
+        if (!x.isFinite() || !y.isFinite()) return
+        point = null
+        dx += x
+        dy += y
+    }
+    fun clear() {
+        point = null
+        dx = 0.0
+        dy = 0.0
+        lastNs = null
+    }
+    fun send(now: Long, input: Controls?, edge: Boolean = false) {
+        if (!pending) return
+        val interval = if (fps > 60) 8_333_333L else 16_666_666L
+        if (!edge && lastNs?.let { now >= it && now - it + 500_000L < interval } == true) return
+        val target = point
+        if (target != null) input?.position(target) else input?.move(dx, dy, false)
+        clear()
+        lastNs = now
+    }
+}
+
+internal class CursorProjection {
+    private var x = 0.5
+    private var y = 0.5
+    private var width = 0
+    private var height = 0
+    private var through = 0u
+    private var target: Pair<Double, Double>? = null
+    private var visible = false
+    val correcting get() = target != null
+
+    fun move(dx: Double, dy: Double, logicalWidth: Double, logicalHeight: Double) {
+        val w = if (width > 0) width.toDouble() else logicalWidth
+        val h = if (height > 0) height.toDouble() else logicalHeight
+        x = (x + dx / (w - 1).coerceAtLeast(1.0)).coerceIn(0.0, 1.0)
+        y = (y + dy / (h - 1).coerceAtLeast(1.0)).coerceIn(0.0, 1.0)
+        visible = true
+        target = null
+    }
+    fun reconcile(sample: local.nearview.core.SessionEvent.Cursor, pending: Boolean) {
+        if (sample.through < through) return
+        through = sample.through
+        width = sample.width.toInt()
+        height = sample.height.toInt()
+        if (pending) return
+        target = sample.x.toDouble() / 1e6 to sample.y.toDouble() / 1e6
+        if (!visible) step(true)
+    }
+    fun step(reduced: Boolean) {
+        val goal = target ?: return
+        val dx = goal.first - x
+        val dy = goal.second - y
+        if (reduced || maxOf(kotlin.math.abs(dx) * width, kotlin.math.abs(dy) * height) < 0.25) {
+            x = goal.first
+            y = goal.second
+            target = null
+        } else {
+            x += 0.42 * dx
+            y += 0.42 * dy
+        }
+        visible = true
+    }
+    fun local(left: Double, top: Double, width: Double, height: Double): Pair<Double,Double>? =
+        if (visible) (left + x * width) to (top + y * height) else null
 }

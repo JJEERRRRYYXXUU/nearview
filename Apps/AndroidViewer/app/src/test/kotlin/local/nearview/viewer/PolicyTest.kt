@@ -147,7 +147,70 @@ class PolicyTest {
         assertTrue(wire.epochs.all { it == 22uL })
     }
 
+    @Test fun fivePausesRetainOneApprovalAndCannotUndoAHostCutoff() {
+        val wire = Wire()
+        val controls = Controls(wire)
+        assertFalse(controls.hostInteractiveAuthorized || controls.toggleInput())
+        var epoch = 1uL
+        controls.reflect(epoch, emptyList(), canToggle = true)
+        repeat(5) {
+            assertTrue(controls.hardware(227, true) && controls.drag(true))
+            controls.reflect(epoch, listOf(227u), canToggle = true)
+            assertTrue(controls.toggleInput())
+            assertFalse(controls.interactive || controls.drag(true))
+            controls.reflect(epoch, listOf(227u), canToggle = true) // old response
+            assertTrue(controls.held.isEmpty() && !controls.interactive)
+            controls.reflect(++epoch, emptyList(), paused = true, canToggle = true)
+            assertTrue(controls.hostInteractiveAuthorized && !controls.interactive && controls.held.isEmpty())
+            assertFalse(controls.tap(40) || controls.move(1.0, 2.0, false))
+            assertTrue(controls.toggleInput())
+            controls.reflect(++epoch, emptyList(), canToggle = true)
+            assertTrue(controls.interactive && controls.held.isEmpty())
+        }
+        assertEquals(5, wire.calls.count { it == "mode false" })
+        assertEquals(5, wire.calls.count { it == "mode true" })
+        controls.reflect(0u, emptyList())
+        assertFalse(controls.toggleInput() || controls.interactive)
+        controls.reflect(83u, emptyList(), canToggle = true)
+        controls.revoke()
+        assertFalse(controls.toggleInput() || controls.hostInteractiveAuthorized)
+        controls.reflect(84u, emptyList())
+        assertFalse(controls.canToggle || controls.toggleInput()) // legacy host
+    }
+
+    @Test fun displayClockCapsPointerAndCursorUsesTransformedContent() {
+        for (rate in listOf(60, 120)) {
+            val wire = Wire()
+            val controls = Controls(wire)
+            controls.reflect(1u, emptyList())
+            val frames = PointerFrames().apply { fps = rate }
+            repeat(240) {
+                frames.move(1.5, -2.0)
+                frames.send(it * 1_000_000_000L / 240L, controls)
+            }
+            assertEquals(rate, wire.calls.count { it == "delta" })
+            frames.send(1_000_000_000, controls, edge = true)
+            assertFalse(frames.pending)
+            assertEquals(360.0, wire.travel, 1e-8)
+        }
+        val cursor = CursorProjection()
+        cursor.reconcile(SessionEvent.Cursor(500000u, 500000u, 1238u, 800u, 4u), false)
+        cursor.move(12.37, -7.99, 1.0, 1.0)
+        cursor.reconcile(SessionEvent.Cursor(100000u, 900000u, 400u, 200u, 2u), false)
+        for (zoom in 1..4) for ((w,h) in listOf(400.0 to 800.0, 800.0 to 400.0)) {
+            val point = checkNotNull(cursor.local(-11.0, 24.0, w * zoom, h * zoom))
+            assertEquals(-11.0 + 0.51 * w * zoom, point.first, 1e-7)
+            assertEquals(24.0 + 0.49 * h * zoom, point.second, 1e-7)
+        }
+        cursor.reconcile(SessionEvent.Cursor(400000u, 700000u, 1238u, 800u, 5u), false)
+        assertTrue(cursor.correcting)
+        repeat(24) { cursor.step(false) }
+        assertFalse(cursor.correcting)
+        assertNull(CursorProjection().local(0.0, 0.0, 100.0, 100.0))
+    }
+
     private class Wire : SessionInterface {
+        var travel = 0.0
         val calls = mutableListOf<String>()
         val epochs = mutableListOf<ULong>()
         var broken = false
@@ -156,9 +219,14 @@ class PolicyTest {
             calls.add(kind)
             epochs.add(epoch)
         }
+        override fun decoding(us: UInt, stale: UInt, fps: UShort) = Unit
+        override fun setInputEnabled(epoch: ULong, enabled: Boolean) = put(epoch, "mode $enabled")
         override fun hardwareKey(epoch: ULong, usage: UShort, down: Boolean) = put(epoch, "key $usage $down")
         override fun pointerButton(epoch: ULong, secondary: Boolean, down: Boolean) = put(epoch, "button $down")
-        override fun pointerDelta(epoch: ULong, dx: Double, dy: Double, scroll: Boolean) = put(epoch, "delta")
+        override fun pointerDelta(epoch: ULong, dx: Double, dy: Double, scroll: Boolean) {
+            if (!scroll) travel += dx
+            put(epoch, "delta")
+        }
         override fun pointerPosition(epoch: ULong, x: UInt, y: UInt) = put(epoch, "position")
         override fun pointerClick(epoch: ULong, secondary: Boolean) = put(epoch, "click $secondary")
         override fun offerQuality(preset: UByte) = Unit

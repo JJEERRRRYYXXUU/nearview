@@ -33,11 +33,18 @@ enum TextMode: String, CaseIterable {
     private var physical = Set<UInt16>()
     private var inferred = Set<UInt16>()
     private weak var remote: RemoteController?
+    weak var pad: ControlPad.PadView?
+    var pointerFPS: () -> Int = { 60 }
+    var lastEvent: UInt64 { remote?.lastEvent ?? 0 }
+    var currentCursor: CursorSample? { remote?.cursor }
+    func sendPosition(_ point: ContentPoint) { remote?.submit(.absolute(point)) }
+    func reconcile(_ sample: CursorSample) { pad?.reconcile(sample) }
     // Remember only the layout inside this connection attempt. Input,
     // editing, text entry and clipboard consent are never restored.
     private var layout: (dev: Bool, mode: TouchMode)?
     func forgetLayout() { layout = nil }
     func use(_ control: RemoteController?) {
+        pad?.clearPointer()
         if remote != nil { layout = (showDev, mode) }
         releaseLocal()
         remote = control
@@ -47,6 +54,7 @@ enum TextMode: String, CaseIterable {
         textMode = .host
     }
     func releaseLocal() {
+        pad?.flush()
         for action in held.release() { remote?.submit(action) }
         physical.removeAll()
         if !sticky.isEmpty { keys.clear() }
@@ -55,6 +63,7 @@ enum TextMode: String, CaseIterable {
         if dragging { dragging = false }
     }
     func toggle(_ usb: UInt16) {
+        pad?.flush()
         guard !editingLocally else { return }
         let down = !sticky.contains(usb)
         if !physical.contains(usb) && !held.change(Int32(usb), down: down) { return }
@@ -73,10 +82,12 @@ enum TextMode: String, CaseIterable {
         managing = true
     }
     func tapKey(_ key: UInt16) {
+        pad?.flush()
         guard !editingLocally, !dragging, showDev else { return }
         hint = keys.tap(key, physical: physical, remote: remote) ? "" : "Release held keys first."
     }
     func run(_ macro: DevMacro) {
+        pad?.flush()
         guard macro.valid, !editingLocally, !dragging, showDev else { return }
         hint = keys.perform(macro.action, physical: physical, remote: remote) ? "" : "Release held keys first."
     }
@@ -88,6 +99,7 @@ enum TextMode: String, CaseIterable {
         handleKey(usage, flags: key.modifierFlags, down: down)
     }
     func handleKey(_ usb: UInt16, flags: UIKeyModifierFlags, down: Bool) {
+        pad?.flush()
         guard !editingLocally, remote?.interactive == true, textMode == .host, RemoteAction.validUSB(usb) else {
             return
         }
@@ -128,11 +140,13 @@ enum TextMode: String, CaseIterable {
         if down { physical.insert(usb) } else { physical.remove(usb) }
     }
     func toggleDrag() {
+        pad?.flush()
         guard !editingLocally, let remote, remote.interactive, held.change(-1, down: !dragging) else { return }
         guard remote.submit(.button(.primary, !dragging)) else { releaseLocal(); return }
         dragging.toggle()
     }
     func click(secondary: Bool) {
+        pad?.flush()
         guard !editingLocally else { return }
         guard !dragging else {
             toggleDrag()
@@ -150,6 +164,7 @@ enum TextMode: String, CaseIterable {
         remote?.delta(x: delta.x, y: delta.y, scroll: scroll)
     }
     func text(_ text: String) -> Bool {
+        pad?.flush()
         guard !editingLocally, !dragging, physical.isEmpty, sticky.isEmpty, textMode == .client,
             RemoteAction.validText(text)
         else {
@@ -169,15 +184,23 @@ struct ControlPad: UIViewRepresentable {
     func updateUIView(_ view: PadView, context: Context) {
         let mode: MobileGesture.Mode = !interactive || input.editingLocally ? .inspect
             : input.mode == .direct ? .touch : .trackpad
-        if view.mode != mode || view.viewport.size != viewport.size { view.cancel() }
+        let changed = view.mode != mode || view.viewport.geometry.generation != viewport.geometry.generation
+        if changed || view.viewport.size != viewport.size { view.cancel() }
+        input.pad = view
         view.mode = mode
         view.viewport = viewport
         view.logicalWidth = logicalWidth
+        if changed {
+            view.clearPointer()
+            if let sample = input.currentCursor { view.reconcile(sample) }
+        }
         view.update = update
+        view.paint()
         view.isAccessibilityElement = interactive
         view.updateResponder()
     }
     static func dismantleUIView(_ view: PadView, coordinator: ()) {
+        view.detach()
         view.input.releaseLocal()
         _ = view.resignFirstResponder()
     }
@@ -190,11 +213,89 @@ struct ControlPad: UIViewRepresentable {
         private var contacts = Set<UITouch>()
         private var gesture = MobileGesture()
         private var ownsDrag = false
+        private final class FrameTarget: NSObject {
+            weak var pad: PadView?
+            @objc func tick(_ link: CADisplayLink) { pad?.display(link) }
+        }
+        private var frames = PointerFrames()
+        private var cursor: TrackpadCursor
+        private var lastMove: UInt64 = 0
+        private var clock: CADisplayLink?
+        private let marker = CAShapeLayer()
+
+        private func wake() {
+            guard window != nil else { return }
+            if clock == nil {
+                let target = FrameTarget()
+                target.pad = self
+                let link = CADisplayLink(target: target, selector: #selector(FrameTarget.tick(_:)))
+                link.add(to: .main, forMode: .common)
+                clock = link
+            }
+            let hz = Float(min(input.pointerFPS(), window?.windowScene?.screen.maximumFramesPerSecond ?? 60))
+            clock?.preferredFrameRateRange = CAFrameRateRange(minimum: min(30, hz), maximum: hz, preferred: hz)
+            clock?.isPaused = false
+        }
+        private func display(_ link: CADisplayLink) {
+            flush(edge: false, at: UInt64(link.targetTimestamp * 1e9))
+            cursor.step(reduceMotion: UIAccessibility.isReduceMotionEnabled)
+            paint()
+            link.isPaused = !frames.pending && !cursor.correcting
+        }
+        func flush(edge: Bool = true, at now: UInt64 = Mono.ns) {
+            guard mode != .inspect, let action = frames.take(at: now, fps: input.pointerFPS(), edge: edge) else { return }
+            switch action {
+            case .absolute(let point): input.sendPosition(point)
+            case .relative(let delta): input.move(delta, scroll: false)
+            }
+            lastMove = input.lastEvent
+        }
+        func reconcile(_ sample: CursorSample) {
+            guard mode == .trackpad else { return }
+            cursor.reconcile(sample, generation: viewport.geometry.generation, lastMove: lastMove, pending: frames.pending)
+            paint()
+            if cursor.correcting { wake() }
+        }
+        func clearPointer() {
+            frames = PointerFrames()
+            cursor = TrackpadCursor(generation: viewport.geometry.generation)
+            lastMove = 0
+            clock?.isPaused = true
+            paint()
+        }
+        func paint() {
+            CATransaction.begin()
+            CATransaction.setDisableActions(true)
+            if mode == .trackpad, let p = cursor.local(in: viewport), bounds.contains(p) {
+                marker.position = p
+                marker.isHidden = false
+            } else { marker.isHidden = true }
+            CATransaction.commit()
+        }
+        func detach() {
+            clock?.invalidate()
+            clock = nil
+            clearPointer()
+            if input.pad === self { input.pad = nil }
+        }
         init(input: PhoneInput, viewport: Viewport) {
             self.input = input
             self.viewport = viewport
+            cursor = TrackpadCursor(generation: viewport.geometry.generation)
             super.init(frame: .zero)
             backgroundColor = .clear
+            clipsToBounds = true
+            marker.bounds = CGRect(x: 0, y: 0, width: 20, height: 20)
+            marker.path = UIBezierPath(ovalIn: marker.bounds.insetBy(dx: 3, dy: 3)).cgPath
+            marker.lineWidth = 2.5
+            marker.strokeColor = UIColor.white.cgColor
+            marker.fillColor = UIColor.black.withAlphaComponent(0.82).cgColor
+            marker.shadowColor = UIColor.black.cgColor
+            marker.shadowRadius = 1.5
+            marker.shadowOpacity = 0.9
+            marker.shadowOffset = .zero
+            marker.isHidden = true
+            layer.addSublayer(marker)
             isMultipleTouchEnabled = true
             isAccessibilityElement = true
             accessibilityLabel = "Remote pointer"
@@ -206,8 +307,15 @@ struct ControlPad: UIViewRepresentable {
         }
         required init?(coder: NSCoder) { nil }
         override var canBecomeFirstResponder: Bool { mode != .inspect && input.textMode == .host && !input.editingLocally }
+        override func layoutSubviews() {
+            super.layoutSubviews()
+            paint()
+        }
         override func didMoveToWindow() {
             super.didMoveToWindow()
+            marker.contentsScale = traitCollection.displayScale
+            if window == nil { clock?.invalidate(); clock = nil }
+            if window != nil && (frames.pending || cursor.correcting) { wake() }
             updateResponder()
         }
         func updateResponder() {
@@ -233,15 +341,25 @@ struct ControlPad: UIViewRepresentable {
                         update?(next)
                     }
                 case .absolute(let point):
-                    _ = input.position(point, in: viewport)
+                    if let target = try? viewport.content(at: point) {
+                        frames.position(target)
+                        wake()
+                    }
                 case .click(let point, let secondary):
+                    flush()
                     if mode == .touch && !input.position(point, in: viewport) { continue }
                     input.click(secondary: secondary)
                 case .move(let delta, let elapsed):
                     if let scaled = try? viewport.trackpad(delta, elapsedMS: elapsed, logicalWidth: logicalWidth) {
-                        input.move(scaled, scroll: false)
+                        frames.move(scaled)
+                        cursor.move(scaled, logicalWidth: logicalWidth,
+                                    logicalHeight: logicalWidth * viewport.geometry.height / max(viewport.geometry.width, 1))
+                        paint()
+                        wake()
                     }
-                case .scroll(let delta): input.move(delta, scroll: true)
+                case .scroll(let delta):
+                    flush()
+                    input.move(delta, scroll: true)
                 case .drag(let down):
                     if down && !input.dragging {
                         input.toggleDrag()
@@ -255,6 +373,7 @@ struct ControlPad: UIViewRepresentable {
         }
         private var points: [CGPoint] { contacts.map { $0.location(in: self) } }
         func cancel() {
+            flush()
             contacts.removeAll()
             apply(gesture.cancel())
         }
@@ -266,6 +385,7 @@ struct ControlPad: UIViewRepresentable {
             apply(gesture.move(points, time: event?.timestamp ?? ProcessInfo.processInfo.systemUptime))
         }
         override func touchesEnded(_ touches: Set<UITouch>, with event: UIEvent?) {
+            flush()
             apply(gesture.end(time: event?.timestamp ?? ProcessInfo.processInfo.systemUptime))
             contacts.subtract(touches)
         }

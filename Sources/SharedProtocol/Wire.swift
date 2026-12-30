@@ -78,12 +78,19 @@ public enum Kind: UInt8, CaseIterable {
     case selectQuality = 35
     case qualityStatus = 36
     case pictureReady = 37
+    case viewerInput = 38
+    case pipeline = 39
+    case cursor = 40
+    case pausedGrant = 41
     public var range: ClosedRange<Int> {
         switch self {
         case .displayInventory: return 16...481
         case .selectQuality: return 1...1
         case .qualityStatus: return 11...11
         case .pictureReady: return 0...0
+        case .viewerInput: return 17...17
+        case .pipeline: return 19...19
+        case .cursor, .pausedGrant: return 16...16
         case .selectDisplay: return 4...4
         case .displaySwitched: return 10...10
         case .hello: return 2...2
@@ -113,7 +120,7 @@ public enum Kind: UInt8, CaseIterable {
     }
     public var usesFeedback: Bool {
         switch self {
-        case .selectQuality, .pictureReady, .displayInventory, .selectDisplay, .displaySwitched, .grant, .challenge, .heartbeat, .input, .motion, .release, .revoke,
+        case .viewerInput, .pipeline, .cursor, .pausedGrant, .selectQuality, .pictureReady, .displayInventory, .selectDisplay, .displaySwitched, .grant, .challenge, .heartbeat, .input, .motion, .release, .revoke,
             .probe, .echo, .metricsProbe, .metricsEcho, .pathStats, .featureStats, .audioStats, .endSharing:
             return true
         default: return false
@@ -121,7 +128,7 @@ public enum Kind: UInt8, CaseIterable {
     }
     public var fromClient: Bool {
         switch self {
-        case .selectQuality, .pictureReady, .selectDisplay, .sharing, .audioStats, .pathStats, .feedbackJoin, .textConsent, .textPayload, .hello, .audioJoin,
+        case .viewerInput, .pipeline, .selectQuality, .pictureReady, .selectDisplay, .sharing, .audioStats, .pathStats, .feedbackJoin, .textConsent, .textPayload, .hello, .audioJoin,
             .featureStats, .ack, .probe,
             .metricsProbe, .refresh,
             .close, .heartbeat, .input, .motion, .release:
@@ -130,7 +137,7 @@ public enum Kind: UInt8, CaseIterable {
         }
     }
     public var fromHost: Bool {
-        self == .sharing || self == .audioStats || self == .pathStats || self == .feedbackJoin || self == .close
+        self == .pipeline || self == .sharing || self == .audioStats || self == .pathStats || self == .feedbackJoin || self == .close
             || self == .featureStats || self == .textConsent
             || self == .textPayload || !fromClient
     }

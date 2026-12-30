@@ -5,12 +5,21 @@ import SharedProtocol
 /// The display fingerprint is an additional UI and selection check.
 public protocol DirectTransport: AnyObject, Sendable {
     var peer: Fingerprint { get }
+    var supportsPointer: Bool { get }
+    func readPointer() throws -> Data
+    func sendPointer(_ data: Data) -> Bool
     func read(lane: UInt8) throws -> Data
     func write(lane: UInt8, data: Data, kbps: UInt32) throws
     func finish(lane: UInt8) throws
     func sample() -> TransportSample?
     func notifyNetworkChange()
     func disconnect()
+}
+
+public extension DirectTransport {
+    var supportsPointer: Bool { false }
+    func readPointer() throws -> Data { throw Fault.unsupported }
+    func sendPointer(_ data: Data) -> Bool { false }
 }
 
 public protocol DirectListener: AnyObject, Sendable {

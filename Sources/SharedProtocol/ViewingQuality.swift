@@ -126,6 +126,17 @@ public struct QualityStatus: Sendable, Equatable {
         try r.end()
         try self.init(preset: quality, capture: capture, coded: coded, ceilingMbps: limit, detail: detail)
     }
-    public var resolutionReading: String { "Capture \(capture.label) · Decode \(coded.label)" }
+    /// A negotiated adaptive stream may use exactly one smaller aspect-fit
+    /// rung. The approved display geometry and pointer mapping never change.
+    public var motionSize: PixelSize? {
+        guard preset != .dataSaver, let size = try? coded.fitted(preset == .sharpText ? .balanced : .dataSaver),
+              size != coded else { return nil }
+        return size
+    }
+    public var resolutionReading: String { resolutionReading(nil) }
+    public func resolutionReading(_ active: VideoSpec?) -> String {
+        let actual = active.map { "\($0.width)×\($0.height)" } ?? coded.label
+        return "Capture \(capture.label) · Decode \(actual)"
+    }
     public var detailReading: String { "\(preset.label) · \(detail.label)" }
 }

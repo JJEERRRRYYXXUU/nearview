@@ -28,7 +28,7 @@ public struct PresentationSettings: Equatable, Sendable {
     // back on if the lower latency setting shows tearing on its display.
     public static let standard = PresentationSettings(drawables: .two, synchronized: false)
     #else
-    public static let standard = PresentationSettings()
+    public static let standard = PresentationSettings(drawables: .two)
     #endif
     public static func preferredRate(maximum: Int) -> Float { Float(min(120, max(30, maximum))) }
 }
@@ -170,6 +170,7 @@ public struct RefreshDemand: Sendable {
             let activity = demand
             #endif
             let crop = self.crop
+            let mailbox = self.inbox
             pump = PresentationPump(
                 inbox: inbox, trace: trace, paced: paced, arm: arm,
                 failure: { [weak self] in
@@ -178,7 +179,8 @@ public struct RefreshDemand: Sendable {
                 redraw: {
                     guard let drawable = layer.nextDrawable() else { return nil }
                     return { frame, _ in
-                        try metal.draw(frame, to: drawable.texture, drawable: drawable, trace: nil, source: crop.snapshot)
+                        try metal.draw(frame, to: drawable.texture, drawable: drawable, trace: nil, source: crop.snapshot,
+                                       stillCurrent: { mailbox.isLatest(frame.id) })
                     }
                 },
                 acquire: {
@@ -186,7 +188,8 @@ public struct RefreshDemand: Sendable {
                     return { frame, completion in
                         let sent = try metal.draw(
                             frame, to: drawable.texture, drawable: drawable, trace: trace,
-                            event: frame.eventID, source: crop.snapshot, onPresentation: completion)
+                            event: frame.eventID, source: crop.snapshot,
+                            stillCurrent: { mailbox.isLatest(frame.id) }, onPresentation: completion)
                         #if os(iOS) && !targetEnvironment(simulator) && !targetEnvironment(macCatalyst)
                         if sent, activity.withLock({ $0?.submitted(at: Mono.ns) == true }) { arm() }
                         #endif

@@ -93,13 +93,13 @@ public final class ScreenCaptureKitSource: NSObject, AudioFrameSource, LiveDispl
     }
     private let callbacks = Locked(Callbacks())
     public init(selection: CaptureSelection, spec: VideoSpec, depth: Int = 3, bgra: Bool = false, trace: Trace, allowDisplaySwitching: Bool = false) throws {
-        guard (3...5).contains(depth), !(bgra && spec.fullRange) else { throw Fault.bounds }
+        guard depth == 3, !(bgra && spec.fullRange) else { throw Fault.bounds }
         self.trace = trace
         canSwitchDisplays = allowDisplaySwitching && selection.displayID != nil
         plan = Locked(Plan(selection: selection, spec: spec, bounds: selection.displayID.map { CGDisplayBounds($0) } ?? .zero,
                            scaler: nil, width: spec.width, height: spec.height))
         let config = SCStreamConfiguration()
-        config.queueDepth = depth
+        config.queueDepth = 3
         config.width = spec.width
         config.height = spec.height
         config.pixelFormat = bgra ? kCVPixelFormatType_32BGRA : spec.pixelType
@@ -117,6 +117,20 @@ public final class ScreenCaptureKitSource: NSObject, AudioFrameSource, LiveDispl
         super.init()
     }
     var backingSize: PixelSize { get throws { try plan.snapshot.selection.backingSize } }
+
+    // runCapture serializes this with filter, resolution and stream changes.
+    func setFPS(_ fps: Int) async throws {
+        let interval = CMTime(value: 1, timescale: Int32(fps))
+        guard config.minimumFrameInterval != interval else { return }
+        let previous = config.minimumFrameInterval
+        config.minimumFrameInterval = interval
+        do {
+            if let stream = stream.snapshot { try await stream.updateConfiguration(config) }
+        } catch {
+            config.minimumFrameInterval = previous
+            throw error
+        }
+    }
 
     func resize(_ spec: VideoSpec) async throws {
         let size = try backingSize

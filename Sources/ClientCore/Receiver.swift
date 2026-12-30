@@ -11,6 +11,7 @@ public final class Receiver: @unchecked Sendable {
         var sharing: UInt64?
         var quality: (generation: UInt64, value: QualityStatus)?
         var ready: UInt64?
+        var pipeline = false
         var path = PathEstimator(overlay: false)
         var negotiated: Capabilities = []
         var rtt: ClockSample?, hw: Bool?, spec: VideoSpec?
@@ -26,6 +27,19 @@ public final class Receiver: @unchecked Sendable {
     public var sharingGeneration: UInt64? { state.snapshot.sharing }
     private let frameEvent: ((RawFrame) throws -> UInt64?)?
     private let state = Locked(State())
+    private struct PointerLane {
+        var enabled = false, failed = false
+        var barrier: UInt64 = 0
+        var latest: Packet?
+        var settle: DispatchWorkItem?
+        mutating func reset() { settle?.cancel(); settle = nil; latest = nil; barrier = 0 }
+    }
+    private let pointer = Locked(PointerLane())
+    public var supportsPause: Bool { state.snapshot.pipeline }
+    public var pointerFPS: Int {
+        let route = trace.features.path.transport?.route
+        return (route == .lan || (route == nil && trace.features.path.snapshot?.link == .lan)) ? 120 : 60
+    }
     private let timer: DispatchSourceTimer
     private var decoder: VideoDecoder?
     private var continuity = Continuity()
@@ -125,6 +139,10 @@ public final class Receiver: @unchecked Sendable {
         link.start()
     }
     private func offerQuality() {
+        if negotiated.allowsQualityOffer {
+            let offer = PipelineSample.offer | (link.supportsPointer ? 1 : 0)
+            send(.featureStats, id: offer, body: trace.features.local().wire)
+        }
         guard let preferredQuality, negotiated.allowsQualityOffer else { return }
         send(.featureStats, id: preferredQuality.offerID, body: trace.features.local().wire)
     }
@@ -186,6 +204,9 @@ public final class Receiver: @unchecked Sendable {
             if selected.contains(.audioOpusV1) { trace.features.audio.connected(false) }
             if selected.contains(.clipboardTextV1) { try link.enableClipboard() }
             clipboard.bind(session: session, negotiated: selected) { [weak link] in link?.send($0) ?? false }
+            // A feedback reply can arrive on a separate reader immediately.
+            // Bind the initial geometry before initiating the extension offer.
+            onView?(view)
             if selected.contains(.feedbackStreamV1) {
                 try link.enableFeedback(
                     session: session, receive: { [weak self] in try self?.receive($0) },
@@ -198,7 +219,6 @@ public final class Receiver: @unchecked Sendable {
                 offerQuality()
                 if selected.contains(.audioOpusV1) { audio?.start(link, session: session) }
             }
-            onView?(view)
             return
         }
         guard let view = state.snapshot.view else { throw Fault.unauthorized }
@@ -241,8 +261,9 @@ public final class Receiver: @unchecked Sendable {
             onView?(next)
         case .config:
             let config = try VideoConfig(wire: p.body)
-            guard negotiated.supports(config.spec), config.spec.width == view.width,
-                config.spec.height == view.height
+            let coded = try PixelSize(config.spec.width, config.spec.height)
+            let native = coded.width == view.width && coded.height == view.height
+            guard negotiated.supports(config.spec), native || (supportsPause && quality?.motionSize == coded)
             else { throw Fault.format }
             if let active = state.snapshot.quality {
                 guard active.generation == view.generation, config.spec.mbps == active.value.ceilingMbps
@@ -279,7 +300,9 @@ public final class Receiver: @unchecked Sendable {
             } else {
                 trace.mark(.f8, p.id)
                 do {
+                    let started = Mono.ns
                     var output = try decoder.decode(unit)
+                    trace.features.pipeline.frame(since: started)
                     guard active else { return }
                     let completed = Mono.ns
                     if let frameEvent {
@@ -363,20 +386,89 @@ public final class Receiver: @unchecked Sendable {
             trace.features.receive(stats)
             if stats.audioUnavailable && negotiated.contains(.audioOpusV1) { audio?.close() }
         case .close: stop(.hostStopped)
-        case .grant, .revoke, .challenge:
+        case .pipeline:
+            guard negotiated.allowsQualityOffer else { throw Fault.unsupported }
+            let sample = try PipelineSample(wire: p.body)
+            let meter = trace.features.pipeline
+            meter.receive(sample)
+            pointer.withLock { lane in
+                lane.enabled = sample.datagrams && link.supportsPointer && !lane.failed
+                meter.lane(lane.enabled)
+            }
+            let first = state.withLock { s in
+                defer { s.pipeline = true }
+                return !s.pipeline
+            }
+            if first && negotiated.contains(.interaction) { try onControl?(p) }
+            send(.pipeline, id: p.id, body: meter.local(kbps: trace.features.videoKbps() ?? 0).wire)
+        case .cursor:
+            guard supportsPause, negotiated.contains(.interaction) else { throw Fault.unauthorized }
+            try onControl?(p)
+        case .grant, .pausedGrant, .revoke, .challenge:
+            guard p.kind != .pausedGrant || supportsPause else { throw Fault.unsupported }
             guard negotiated.contains(.interaction), let onControl else { throw Fault.unauthorized }
             // Video geometry can overtake a grant and its revoke on the
             // feedback lane. Never deliver a retired grant to the controller.
-            if p.kind == .grant, negotiated.contains(.multiDisplay) || quality != nil {
+            if p.kind == .grant || p.kind == .pausedGrant, negotiated.contains(.multiDisplay) || quality != nil {
                 var r = Reader(p.body)
                 let token = try r.read(UInt64.self), generation = try r.read(UInt64.self)
                 try r.end()
                 guard token != 0, generation != 0 else { throw Fault.malformed }
                 guard generation == view.generation else { return }
             }
+            if p.kind != .challenge { pointer.withLock { $0.reset() } }
             try onControl(p)
         default: throw Fault.unauthorized
         }
+    }
+    /// Preserve the last cumulative move across loss. A reliable copy before
+    /// a button/key edge carries the same ID, so a delivered datagram cannot
+    /// be applied twice. The idle copy covers a lost final finger lift.
+    private func writeInput(_ packet: Packet) -> Bool {
+        pointer.withLock { lane in
+            if packet.kind == .viewerInput || packet.kind == .release {
+                lane.reset()
+            }
+            if let move = PointerMove(packet: packet, barrier: lane.barrier) {
+                trace.features.pipeline.pointer()
+                if lane.enabled {
+                    var outgoing = move
+                    if let last = lane.latest, let prior = PointerMove(packet: last, barrier: lane.barrier),
+                       prior.absolute != move.absolute {
+                        // Relative totals cannot recover a lost absolute target
+                        // or vice versa. Fence a change of pointing mode.
+                        guard link.send(last), let next = PointerMove(packet: packet, barrier: last.id) else { return false }
+                        lane.reset()
+                        lane.barrier = last.id
+                        outgoing = next
+                    }
+                    if link.sendPointer(outgoing) {
+                        lane.latest = packet
+                        lane.settle?.cancel()
+                        let item = DispatchWorkItem { [weak self] in self?.finishPointer(id: packet.id) }
+                        lane.settle = item
+                        DispatchQueue.global(qos: .userInteractive).asyncAfter(deadline: .now() + .milliseconds(65), execute: item)
+                        return true
+                    }
+                    lane.failed = true
+                    lane.enabled = false
+                    trace.features.pipeline.lane(false)
+                }
+            }
+            if let last = lane.latest, !link.send(last) { return false }
+            lane.reset()
+            lane.barrier = packet.id
+            return link.send(packet)
+        }
+    }
+    private func finishPointer(id: UInt64) {
+        let sent = pointer.withLock { lane in
+            guard let packet = lane.latest, packet.id == id else { return true }
+            lane.reset()
+            lane.barrier = id
+            return link.send(packet)
+        }
+        if !sent { stop(.transport) }
     }
     private func requestRefresh(_ now: UInt64) {
         send(.refresh, id: now)
@@ -387,7 +479,8 @@ public final class Receiver: @unchecked Sendable {
         guard !s.closed, s.started, s.view != nil || kind == .hello, kind.fromClient else { return false }
         do {
             let packet = try Packet(kind, session: session, id: id, body: body)
-            guard link.send(packet) else {
+            let input = [.input, .motion, .viewerInput, .release].contains(kind)
+            guard input ? writeInput(packet) : link.send(packet) else {
                 stop(.transport)
                 return false
             }
@@ -398,6 +491,7 @@ public final class Receiver: @unchecked Sendable {
         }
     }
     public func stop(_ why: Fault = .closed) {
+        pointer.withLock { $0.reset() }
         let first = state.withLock { s in
             if s.closed { return false }
             s.closed = true

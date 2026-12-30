@@ -108,9 +108,16 @@ impl Node {
         let transport = QuicTransportConfig::builder()
             .max_concurrent_bidi_streams(4u32.into())
             .max_concurrent_uni_streams(0u32.into())
+            // Retain at most the newest unsent pointer, never a trail.
+            .datagram_send_buffer_size(crate::pipeline::MOVE_BYTES)
+            // The receive window also charges the path and Bytes metadata.
+            // 96 bytes fits one 25-byte move with that metadata on our 64-bit targets.
+            .datagram_receive_buffer_size(Some(96))
             .stream_receive_window((5u32 << 20).into())
             .receive_window((9u32 << 20).into())
-            .send_window(9 << 20)
+            // Bound unacknowledged bytes independently of writer admission.
+            // Large sync frames stream incrementally under QUIC flow control.
+            .send_window(512 << 10)
             .keep_alive_interval(Duration::from_secs(2));
         // A relay-only path can outlive its failed WebSocket. Bound this like
         // the publisher's existing silence deadline so a stalled transport

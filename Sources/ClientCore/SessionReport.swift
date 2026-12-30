@@ -99,9 +99,9 @@ public enum SessionReport {
             "|---|---:|---:|---:|---:|",
         ]
         let f = session.features
-        var details = [String]()
+        var details = session.pipeline.lines.map { "- " + $0 }
         if let quality = session.quality {
-            details.append("- \(quality.resolutionReading) · \(quality.detailReading) · Ceiling \(quality.ceilingMbps) Mb/s")
+            details.append("- \(quality.resolutionReading(session.spec)) · \(quality.detailReading) · Ceiling \(quality.ceilingMbps) Mb/s")
         }
         if let rate = session.videoKbps { details.append("- Recent video \(rate) kb/s") }
         if let path = session.path {

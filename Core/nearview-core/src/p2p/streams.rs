@@ -85,12 +85,48 @@ struct Tracker {
     loss: f64,
 }
 
+/// Bound writers *before* they await a stream mutex, including cancelled
+/// writes. Control, audio and pointer traffic never take a video permit.
+struct VideoQueue(tokio::sync::Semaphore);
+impl VideoQueue {
+    fn new() -> Self {
+        Self(tokio::sync::Semaphore::new(2))
+    }
+    fn admit(&self, kind: Kind) -> Result<Option<tokio::sync::SemaphorePermit<'_>>> {
+        if matches!(kind, Kind::Picture | Kind::TimedPicture) {
+            Ok(Some(self.0.try_acquire().map_err(|_| Error::State)?))
+        } else {
+            Ok(None)
+        }
+    }
+}
+#[test]
+fn video_writer_never_blocks_controls_or_retains_a_third_frame() {
+    let q = VideoQueue::new();
+    let a = q.admit(Kind::TimedPicture).unwrap();
+    let _b = q.admit(Kind::Picture).unwrap();
+    assert!(q.admit(Kind::Picture).is_err());
+    for kind in [
+        Kind::Input,
+        Kind::Motion,
+        Kind::ViewerInput,
+        Kind::Opus,
+        Kind::Revoke,
+    ] {
+        assert!(q.admit(kind).unwrap().is_none());
+    }
+    drop(a);
+    assert!(q.admit(Kind::Picture).unwrap().is_some());
+}
+
 pub struct Pipes {
+    video: VideoQueue,
     _node: Arc<Node>,
     c: Connection,
     server: bool,
     lanes: [Duplex; 4],
     tracker: Mutex<Option<Tracker>>,
+    newest: Mutex<crate::pipeline::Newest>,
 }
 impl Pipes {
     pub(super) async fn open(node: Arc<Node>, c: Connection, server: bool) -> Result<Arc<Self>> {
@@ -138,6 +174,8 @@ impl Pipes {
             server,
             lanes: lanes.try_into().map_err(|_| Error::State)?,
             tracker: Mutex::new(None),
+            newest: Mutex::default(),
+            video: VideoQueue::new(),
         }))
     }
     pub async fn finish(&self, lane: Lane) -> Result<()> {
@@ -155,6 +193,30 @@ impl Pipes {
         })
     }
 
+    pub fn pointer_supported(&self) -> bool {
+        self.c
+            .max_datagram_size()
+            .is_some_and(|n| n >= crate::pipeline::MOVE_BYTES)
+    }
+    /// This path never waits on a lane mutex or a writable stream. iroh
+    /// discards the oldest queued datagram under pressure.
+    pub fn send_pointer(&self, data: &[u8]) -> bool {
+        !self.server
+            && self.pointer_supported()
+            && crate::pipeline::Movement::decode(data).is_ok()
+            && self.c.send_datagram(data.to_vec().into()).is_ok()
+    }
+    pub async fn read_pointer(&self) -> Result<Vec<u8>> {
+        if !self.server {
+            return Err(Error::State);
+        }
+        loop {
+            let bytes = self.c.read_datagram().await.map_err(|_| Error::Transport)?;
+            if self.newest.lock().map_err(|_| Error::State)?.accept(&bytes) {
+                return Ok(bytes.to_vec());
+            }
+        }
+    }
     pub fn close(&self) {
         self.c.close(0u32.into(), b"")
     }
@@ -164,6 +226,7 @@ impl Pipes {
     }
     pub async fn write(&self, lane: Lane, bytes: &[u8], kbps: u32) -> Result<()> {
         let h = lane.validate(self.server, bytes)?;
+        let _permit = self.video.admit(h.kind)?;
         if bytes.len() != HEADER + h.length {
             return Err(Error::Malformed);
         }
@@ -177,8 +240,11 @@ impl Pipes {
             if next > Instant::now() {
                 tokio::time::sleep_until(next).await
             }
-            next = next.max(Instant::now())
-                + Duration::from_nanos(budget.duration_ns(chunk.len() as u32));
+            // Timer rounding must not add a millisecond to *every* quantum.
+            // Carry at most half an interval of lateness. A stalled writer
+            // cannot repay a long delay by bursting a whole picture at once.
+            let interval = Duration::from_nanos(budget.duration_ns(chunk.len() as u32));
+            next = (next + interval).max(Instant::now() + interval / 2);
             tx.write_all(chunk).await.map_err(|_| Error::Transport)?;
         }
         Ok(())

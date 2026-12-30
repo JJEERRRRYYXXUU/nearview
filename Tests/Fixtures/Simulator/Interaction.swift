@@ -91,9 +91,13 @@ private final class TouchSink: InputInjector {
     }
     func grant(_ model: PhoneModel) {
         sender.setGeometry(12)
-        try! sender.receive(authority.enableLocally(now: time, permitted: true))
-        model.input.use(sender)
-        model.interactive = true
+        try! sender.receive(Packet(.pipeline, session: 11, id: 1, body: trace.features.pipeline.local().wire))
+        let grant = try! authority.enableLocally(now: time, permitted: true)
+        try! sender.receive(grant)
+        var token = Reader(grant.body)
+        let center = try! CursorSample(x: 0.42, y: 0.52, width: 1920, height: 1080, through: 0)
+        try! sender.receive(Packet(.cursor, session: 11, id: token.read(UInt64.self), body: center.wire))
+        model.reflect(sender)
         model.info = "Mock input"
         if precision {
             // Exercise the same key and inferred modifier paths used by UIPress.
@@ -156,12 +160,12 @@ private final class TouchSink: InputInjector {
                         selectQuality: { session.selectQuality($0, in: model) }
                     )
                     .overlay {
-                        if !model.interactive {
+                        if !model.interactive && !model.canToggleInput {
                             Button("Grant mock input") { session.grant(model) }.buttonStyle(.borderedProminent)
                         }
                     }
                     .onChange(of: model.interactive) { before, after in
-                        if before && !after { session.verify(model) }
+                        if before && !after && !model.canToggleInput { session.verify(model) }
                     }
                 } else {
                     ProgressView().task { try? await session.prepare(model) }

@@ -64,6 +64,7 @@ public struct SessionSnapshot: Sendable {
     public let issues: [SessionIssue]
     public let features: FeatureStatistics
     public let quality: QualityStatus?
+    public let pipeline: PipelineReadings
     public let videoKbps: Int?
     public let path: PathStatistics?
     public let route: TransportRoute?
@@ -267,6 +268,7 @@ public final class SessionMetrics: @unchecked Sendable {
             sourceFPS: fresh ? s.sourceFPS : nil,
             metalFPS: s.viewer.display.metal && elapsed >= 1_000_000_000 ? Double(shown) : nil,
             issues: s.issues, features: features.snapshot(for: role, at: now), quality: features.quality.snapshot,
+            pipeline: features.readings(for: role, at: now),
             videoKbps: features.videoKbps(at: now), path: features.path.snapshot,
             route: features.path.transport?.route,
             audio: features.audio.snapshot(for: role), samples: s.samples)

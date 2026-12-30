@@ -1,6 +1,6 @@
 #if canImport(Testing) && NEARVIEW_NATIVE_PEER
 import Foundation
-import HostCore
+@testable import HostCore
 import InputCore
 import MediaCore
 import NativePeer
@@ -57,12 +57,15 @@ extension VerificationTests {
 
     @Test @MainActor func irohSwiftHostAndNativeRustViewer() async throws {
         let (listener, phone, peer) = try await mobilePeer()
-        let host = ArmedHost(direct: listener)
+        let host = ArmedHost(direct: CellularListener(listener, datagrams: true, hostOnly: true))
         defer { host.stop() }
         let spec = try VideoSpec(width: 960, height: 540)
         let active = Locked<InputAuthority?>(nil)
+        let samples = Locked<Trace?>(nil)
+        let sink = PanelSink()
         host.start { arm in
-            let trace = try Trace()
+            let trace = try Trace(retain: 12_000)
+            samples.withLock { $0 = trace }
             let source = try ToneSource(video: SyntheticFrameSource(spec, trace: trace))
             let pub = try Publisher(
                 source: source, spec: spec, lan: nil, identity: nil, peer: listener.peer,
@@ -70,10 +73,20 @@ extension VerificationTests {
             pub.onViewing = { [weak pub] session in
                 guard let pub else { return }
                 let ledger = try? InputAuthority(
-                    session: session, geometry: pub.geometry.generation, injector: MockInputInjector(), trace: trace)
+                    session: session, geometry: pub.geometry.generation, injector: sink, trace: trace)
                 active.withLock { $0 = ledger }
             }
             pub.onControl = { _ = active.snapshot?.receive($0, now: Mono.ns, permitted: true) }
+            pub.onPointer = { move in
+                guard let ledger = active.snapshot,
+                      let packet = try? move.motion(session: ledger.session, geometry: ledger.geometry) else { return }
+                ledger.receive(packet, now: Mono.ns, permitted: true, after: move.barrier)
+            }
+            pub.onTick = { [weak pub] now in
+                if let p = active.snapshot?.tick(now: now, localConsent: true, permitted: true) {
+                    try? pub?.send(p.kind, id: p.id, body: p.body)
+                }
+            }
             pub.onStop = { _ in active.snapshot?.revoke(.disconnect, terminal: true) }
             return pub
         }
@@ -96,7 +109,19 @@ extension VerificationTests {
             var observed = [String: Int]()
             var approved = false
             var pressed = false
+            var authorized: UInt64?
+            var sent = 0, datagrams = false
+            var start: UInt64 = 0
             while !pressed || active.snapshot?.held != 1 {
+                if let epoch = authorized, !pressed, Mono.ns >= start + UInt64(sent) * 1_000_000_000 / 60 {
+                    if sent < 60 {
+                        try session.pointerDelta(epoch: epoch, dx: 1, dy: -1, scroll: false)
+                        sent += 1
+                    } else {
+                        try session.modifier(epoch: epoch, usage: 227, down: true)
+                        pressed = true
+                    }
+                }
                 guard Mono.ns < deadline else {
                     throw CheckError(
                         "Rust viewer timed out in cycle \(cycle). Frames \(frames), Opus \(blocks), routes \(observed), approved \(approved)"
@@ -156,11 +181,14 @@ extension VerificationTests {
                     try #require(sample.minimumMs > 0 && sample.rttMs >= sample.minimumMs)
                     try #require(sample.queueMs >= 0 && (0...1).contains(sample.loss))
                     measured = true
-                case .access(let epoch, _) where epoch != 0 && !pressed:
+                case .access(let epoch, _, false, true) where epoch != 0 && authorized == nil:
                     try #require(approved)
-                    try session.modifier(epoch: epoch, usage: 227, down: true)
-                    pressed = true
-                case .access: break
+                    start = Mono.ns
+                    authorized = epoch
+                case .pipeline(let lane, let count, _, _, _, _, _):
+                    datagrams = lane
+                    #expect(count <= 1)
+                case .access, .cursor: break
                 case .ended: throw CheckError("Native viewer disconnected before input")
                 default: throw Fault.unsupported
                 }
@@ -174,6 +202,34 @@ extension VerificationTests {
                 }
             }
             let ledger = try #require(active.snapshot)
+            let trace = try #require(samples.snapshot)
+            let events = trace.samples.filter { $0.stage == .i4 && ($0.event ?? 0) <= 60 }.map(\.ns)
+            let gaps = zip(events.dropFirst(), events).map { Double($0 - $1) / 1e6 }
+            let maximum = try #require(gaps.max())
+            let distance = sink.events.snapshot.reduce(0.0) { sum, action in
+                if case .move(let x, _) = action { return sum + x }
+                return sum
+            }
+            let window = trace.samples.sorted { $0.ns < $1.ns }
+            var write: UInt64?
+            var busy: UInt64 = 0
+            let end = Mono.ns
+            for record in window where record.stage == .f5 || record.stage == .f6 {
+                let stamp = min(end, max(start, trace.origin + record.ns))
+                if record.stage == .f5 {
+                    #expect(write == nil)
+                    write = stamp
+                } else if let first = write {
+                    busy += stamp - first
+                    write = nil
+                }
+            }
+            if let write { busy += end - write }
+            let average = Double(busy) / Double(end - start)
+            print("Rust viewer, Datagram, mean send frames", average, "applied", events.count, "max gap ms", maximum)
+            #expect(datagrams && (32...54).contains(events.count) && maximum < 150)
+            #expect(average < 1 && frames >= 12 && distance == Double(cycle + 1) * 60)
+            #expect(trace.samples.filter { $0.stage == .queue }.allSatisfy { ($0.count ?? 3) <= 2 })
             session.stop(reason: cycle == 0 ? .background : cycle == 1 ? .screenLock : .disconnect)
             while host.phase != .waiting {
                 guard Mono.ns < deadline else { throw CheckError("Rust viewer failed to drain") }

@@ -44,6 +44,11 @@ internal class ViewerWorker(
     @Volatile var canSharpen = false
         private set
 
+    @Volatile var decodeUs = 0u
+        private set
+    @Volatile var stale = 0u
+        private set
+
     fun controls(): Controls? = active?.let { Controls(it) }
     fun start() { thread(name = "nearview-media", isDaemon = true) { work() } }
 
@@ -96,7 +101,7 @@ internal class ViewerWorker(
             active = session
             end.get()?.let { session.stop(it); return }
             while (end.get() == null) {
-                val event = session.poll(if (sound == null) 8u else 3u)
+                val event = session.poll(if (sound == null) 4u else 2u)
                 if (end.get() != null) break
                 when (event) {
                     is SessionEvent.Connected -> {
@@ -105,7 +110,17 @@ internal class ViewerWorker(
                         report(event)
                         if (event.audio) handleAudio(session) { sound = OpusOutput(app, wan) }
                     }
-                    is SessionEvent.Configure -> video.configure(event)
+                    is SessionEvent.Configure -> {
+                        video.configure(event)
+                        report(event)
+                    }
+                    is SessionEvent.Pipeline -> {
+                        decodeUs = video.decodeUs
+                        stale = video.stale
+                        session.decoding(decodeUs, stale, video.recentFps())
+                        report(event)
+                    }
+                    is SessionEvent.Cursor -> report(event)
                     is SessionEvent.Video -> session.videoResult(event.id, video.submit(event), thermal())
                     is SessionEvent.Audio -> {
                         var accepted = false

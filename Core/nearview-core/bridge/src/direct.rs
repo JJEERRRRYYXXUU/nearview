@@ -277,6 +277,15 @@ pub struct PeerConnection {
 }
 #[uniffi::export]
 impl PeerConnection {
+    pub fn pointer_supported(&self) -> bool {
+        self.io.pointer_supported()
+    }
+    pub fn send_pointer(&self, data: Vec<u8>) -> bool {
+        self.io.send_pointer(&data)
+    }
+    pub fn read_pointer(&self) -> Result<Vec<u8>, ViewerError> {
+        Ok(runtime()?.block_on(self.io.read_pointer())?)
+    }
     pub fn read_packet(&self, lane: u8) -> Result<Vec<u8>, ViewerError> {
         Ok(runtime()?.block_on(self.io.read(Lane::try_from(lane)?))?)
     }

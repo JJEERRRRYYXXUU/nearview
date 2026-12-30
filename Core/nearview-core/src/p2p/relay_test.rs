@@ -280,6 +280,7 @@ async fn armed_host_can_reconnect_after_home_relay_loss() {
         let Event::Access {
             epoch: replacement,
             held,
+            ..
         } = next_event(&returning).await
         else {
             panic!("expected a new grant over the surviving relay")

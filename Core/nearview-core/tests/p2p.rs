@@ -164,6 +164,60 @@ async fn unknown_id_rejected_then_five_armed_reconnects() {
                 }
             });
             tokio::task::yield_now().await;
+            if cycle == 1 {
+                use nearview_core::{
+                    input::{Action, Control},
+                    pipeline::Movement,
+                };
+                assert!(client.pointer_supported() && host.pointer_supported());
+                let send = |seq| {
+                    let m = Movement {
+                        absolute: false,
+                        token: 5,
+                        sequence: seq,
+                        barrier: 0,
+                        x: seq as i32,
+                        y: -64,
+                    };
+                    assert!(client.send_pointer(&m.wire()));
+                };
+                assert!(!client.send_pointer(&[0; 25]));
+                for seq in [1, 3] {
+                    send(seq);
+                    assert_eq!(
+                        Movement::decode(&host.read_pointer().await.unwrap())
+                            .unwrap()
+                            .sequence,
+                        seq
+                    );
+                }
+                send(2);
+                assert!(timeout(Duration::from_millis(24), host.read_pointer())
+                    .await
+                    .is_err());
+                send(4);
+                assert_eq!(
+                    Movement::decode(&host.read_pointer().await.unwrap())
+                        .unwrap()
+                        .sequence,
+                    4
+                );
+                // Saturate the best-effort lane with no reader during a paced
+                // picture. Key/button edges must still get through in order.
+                for seq in 5..1005 {
+                    send(seq);
+                }
+                for key in [Control::Key(4), Control::Button(1)] {
+                    for down in [true, false] {
+                        let edge = Action::Change(key, down)
+                            .packet(session, 5, 1, 1006)
+                            .unwrap();
+                        client.send(&edge).await.unwrap();
+                        assert_eq!(host.receive(Lane::Control).await.unwrap(), edge);
+                    }
+                }
+                assert!(!video.is_finished());
+            }
             for (kind, lane, len) in [
                 (Kind::Opus, Lane::Audio, 15),
                 (Kind::TextConsent, Lane::Clipboard, 8),

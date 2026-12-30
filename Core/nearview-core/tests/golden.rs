@@ -28,7 +28,7 @@ fn n(v: &Value) -> u64 {
 fn shared_framing_every_split_and_selection() {
     let root = vectors();
     let frames = root["frames"].as_array().unwrap();
-    assert_eq!(frames.len(), 37);
+    assert_eq!(frames.len(), 41);
     for (number, row) in frames.iter().enumerate() {
         assert_eq!(n(&row["kind"]), number as u64 + 1);
         let kind = Kind::try_from(n(&row["kind"]) as u8).unwrap();

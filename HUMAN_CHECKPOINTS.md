@@ -4,12 +4,25 @@
 
 **Physical qualification pending.** The [display tests](Tests/NearviewTests/DisplayTests.swift) use generated panels, hardware codecs, a stream-update recorder and a mock input sink. The [iPhone Simulator](Scripts/simulator_peer.py) exercises real iroh transport, Opus, Metal, display changes and foreground return. The [relay tests](Core/nearview-core/src/p2p/relay_test.rs) use isolated local TLS servers. No physical unplug, public certificate issuance, real keyboard delivery or device latency follows from these results.
 
+### Pause at the viewer, revoke at the Mac
+
+1. Begin an attended display share and verify **View Only (Approve on Mac)** cannot be activated on a new phone. On the Mac viewer, opt into clicks before connecting. Keep the Mac **Stop** visible throughout.
+2. Approve Interactive once on the host. Hold a harmless modifier and a drag, tap **Interactive** on the viewer and check that the Mac releases both. In **View Only**, try a click and a key, then pan and pinch locally. Nothing should be posted on the Mac. Tap **View Only** to resume. Repeat five times.
+3. Pause again, switch displays and return from the background with **Keep Interactive across reconnects** enabled. Expect a fresh picture and an enabled View Only button. Check that one tap restores input with no replay. Repeat with retention off and expect a new Mac approval.
+4. Revoke on the Mac while the viewer is paused. Check that the button becomes read-only and that neither a reconnect nor a delayed tap can restore control. Repeat with Stop, lock, permission loss and removal of the pairing.
+
+### Pointer and video timing
+
+1. In Trackpad, follow the local marker over a grid at 1×, 2× and 4×, after panning, in both orientations and after switching displays. Hold a drag across fast reversals. Check the actual click target after settling. Repeat with Reduce Motion and with direct Touch. No local marker should cover View Only or Touch.
+2. Compare LAN, direct cellular and a known relay. Record the classified path, RTT, pointer lane and Hz, encoder and decoder ms, send queue in frames, stale drops, fps, coded size and measured Mb/s. Keep hostnames, addresses, keys and images out of the report. Verify the stream fallback with a peer without datagrams. Audio and releases should continue while video slows.
+3. On a 2476 × 1600 source with Sharp Text and a 20 Mb/s ceiling, move quickly on a constrained path. When pressure persists, look for a change to 1672 × 1080 and restoration to 2476 × 1600 after the motion. Time the native frame and subsequent text pass separately. Aim for about 150–250 ms to native on a clear path. Note deferred or skipped detail, bitrate and queue at slower rates. The [local impairment test](Tests/NearviewTests/CellularTests.swift) does not measure touch-to-photon latency.
+
 ### One approval and five returns
 
 1. Keep a person at the Mac. Use a disposable editor and clear every shared display of personal information. On a new display share, verify **View Only**, the floating **Stop** and no clipboard consent. Pairing alone must never permit input. A window stays View Only.
 2. Choose **Allow Interactive** at the Mac. Check the **Interactive** badge and the checked **Keep Interactive across reconnects** in the host panel. With a harmless modifier and drag held, switch away from the phone. Verify that the app switcher is covered, all keys and buttons are up on the Mac, capture pauses and **Stop** stays reachable.
-3. Return five times, including once after a minute. Check fresh pixels, a working pointer, Trackpad or Touch, the Dev bar and no replay of held input. Confirm Interactive returns only after the host recognizes the same viewer and receives its first picture signal. Clipboard must remain off after each reconnect. Repeat across a brief cellular or relay interruption.
-4. Tap **Disconnect**. The app must remain disconnected when foregrounded. Reconnect manually to the same share. Expect Interactive if the toggle was on. Turn it off, disconnect and reconnect. Expect View Only. Repeat after **Switch to View Only** both during a connection and in the gap between connections.
+3. Return five times, including once after a minute. Check fresh pixels, a working pointer, Trackpad or Touch, the Dev bar and no replay of held input. For an active viewer, confirm Interactive returns only after the host recognizes the same viewer and receives its first picture signal. Clipboard must remain off after each reconnect. Repeat across a brief cellular or relay interruption.
+4. Tap **Disconnect**. The app must remain disconnected when foregrounded. Reconnect manually to the same share. Expect the previous viewer mode only if the host kept approval. Disable retention on the Mac, disconnect and reconnect. Expect View Only. Repeat after **Switch to View Only** both during a connection and in the gap between connections.
 5. In separate trials use **Stop**, quit, lock, remove the viewer, revoke Accessibility and change the paired viewer. Verify that no approval can be reused. After any new Start, even with the original phone, expect View Only. Check for stuck input in the Mac app and release locally if necessary.
 
 ### Clarity on a real display

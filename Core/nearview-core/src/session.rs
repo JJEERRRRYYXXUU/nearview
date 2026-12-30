@@ -7,6 +7,7 @@ use crate::{
     nonce,
     p2p::{Destination, Node, PathSample},
     pairing::{canonical, Pin},
+    pipeline::{Cursor, Movement, Sample, OFFER},
     quality::{Preset, Status},
     stats::Stats,
     transport::{Identity, Route},
@@ -73,7 +74,11 @@ pub enum Event {
     Access {
         epoch: u64,
         held: Vec<Control>,
+        paused: bool,
+        can_toggle: bool,
     },
+    Pipeline(Sample),
+    Cursor(Cursor),
     Config(Config),
     Video(Picture),
     Audio(AudioBlock),
@@ -96,12 +101,50 @@ pub enum Gesture {
     ReleaseHeld,
     Delta(f64, f64, bool),
 }
+impl Gesture {
+    fn pointer(&self) -> bool {
+        match self {
+            Self::Delta(_, _, false) => true,
+            Self::Actions(a) => matches!(a.as_slice(), [Action::Absolute(..)]),
+            _ => false,
+        }
+    }
+}
+
+// Only the last adjacent motion can still change. A discrete action closes
+// its slot before entering the FIFO. The driver takes the value once, without
+// holding either lock while touching the transport.
+struct InputTask {
+    epoch: u64,
+    gesture: Mutex<Option<Gesture>>,
+}
+impl InputTask {
+    fn take(&self) -> Result<Option<Gesture>> {
+        Ok(self.gesture.lock().map_err(|_| Error::State)?.take())
+    }
+    fn merge(&self, next: &Gesture) -> Result<bool> {
+        let mut slot = self.gesture.lock().map_err(|_| Error::State)?;
+        match (slot.as_mut(), next) {
+            (Some(Gesture::Delta(x, y, false)), Gesture::Delta(dx, dy, false)) => {
+                // A wire delta is bounded to 2^20 ticks of 1/64 point.
+                *x = (*x + dx).clamp(-16_384., 16_384.);
+                *y = (*y + dy).clamp(-16_384., 16_384.);
+            }
+            (Some(Gesture::Actions(a)), Gesture::Actions(b)) => a.clone_from(b),
+            _ => return Ok(false),
+        }
+        Ok(true)
+    }
+}
+
 enum Command {
     Select(u32),
     Offer(Preset),
     Quality(Preset),
     PictureReady(u64),
-    Input(u64, Gesture),
+    Input(Arc<InputTask>),
+    Mode(u64, bool),
+    Decoding(u32, u32, u16),
     Video {
         id: u64,
         accepted: bool,
@@ -117,6 +160,7 @@ enum Command {
 #[derive(Default)]
 struct Admission {
     epoch: AtomicU64,
+    toggle: AtomicU64,
     closed: AtomicBool,
 }
 
@@ -124,6 +168,7 @@ pub struct Viewer {
     send: mpsc::Sender<Command>,
     stop: watch::Sender<Option<Cutoff>>,
     inbox: Mutex<sync::Receiver<Event>>,
+    motion: Mutex<Option<Arc<InputTask>>>,
     admission: Arc<Admission>,
 }
 enum Plan {
@@ -198,6 +243,7 @@ impl Viewer {
             send,
             stop,
             inbox: Mutex::new(inbox),
+            motion: Mutex::new(None),
             admission,
         })
     }
@@ -220,16 +266,64 @@ impl Viewer {
         })
     }
     pub fn input(&self, epoch: u64, gesture: Gesture) -> Result<()> {
+        let mut pending = self.motion.lock().map_err(|_| Error::State)?;
         if epoch == 0 || self.admission.epoch.load(SeqCst) != epoch {
             return Err(Error::ViewOnly);
         }
-        self.enqueue(Command::Input(epoch, gesture))
+        let moving = gesture.pointer();
+        if moving {
+            match &gesture {
+                Gesture::Delta(x, y, _) if !x.is_finite() || !y.is_finite() => {
+                    return Err(Error::Malformed)
+                }
+                Gesture::Actions(a) if matches!(a.as_slice(), [Action::Absolute(x,y)] if *x > 1_000_000 || *y > 1_000_000) => {
+                    return Err(Error::Malformed)
+                }
+                _ => {}
+            }
+            if let Some(previous) = pending.as_ref() {
+                if previous.epoch == epoch && previous.merge(&gesture)? {
+                    return Ok(());
+                }
+            }
+        }
+        let task = Arc::new(InputTask {
+            epoch,
+            gesture: Mutex::new(Some(gesture)),
+        });
+        *pending = moving.then(|| task.clone());
+        self.enqueue(Command::Input(task))
+    }
+    fn fence(&self, command: Command) -> Result<()> {
+        let mut pending = self.motion.lock().map_err(|_| Error::State)?;
+        if let Some(last) = pending.take() {
+            if matches!(command, Command::Mode(_, false) | Command::Select(_)) {
+                last.take()?;
+            }
+        }
+        self.enqueue(command)
+    }
+    pub fn set_input_enabled(&self, epoch: u64, enabled: bool) -> Result<()> {
+        if epoch == 0
+            || self
+                .admission
+                .toggle
+                .compare_exchange(epoch, 0, SeqCst, SeqCst)
+                .is_err()
+        {
+            return Err(Error::ViewOnly);
+        }
+        self.admission.epoch.store(0, SeqCst);
+        self.fence(Command::Mode(epoch, enabled))
+    }
+    pub fn decoding(&self, us: u32, stale: u32, fps: u16) -> Result<()> {
+        self.enqueue(Command::Decoding(us.min(5_000_000), stale, fps.min(240)))
     }
     pub fn offer_quality(&self, preset: u8) -> Result<()> {
         self.enqueue(Command::Offer(Preset::try_from(preset)?))
     }
     pub fn select_quality(&self, preset: u8) -> Result<()> {
-        self.enqueue(Command::Quality(Preset::try_from(preset)?))
+        self.fence(Command::Quality(Preset::try_from(preset)?))
     }
     pub fn picture_ready(&self, generation: u64) -> Result<()> {
         if generation == 0 {
@@ -241,7 +335,7 @@ impl Viewer {
         if id == 0 {
             return Err(Error::Malformed);
         }
-        self.enqueue(Command::Select(id))
+        self.fence(Command::Select(id))
     }
     pub fn video_result(&self, id: u64, accepted: bool, thermal: u8) -> Result<()> {
         if id == 0 || thermal > 3 {
@@ -286,6 +380,14 @@ struct Running {
     sharing: Option<u64>,
     displays: Option<(u64, DisplayInventory)>,
     offered_quality: bool,
+    offered_pipeline: bool,
+    pipeline: bool,
+    datagrams: bool,
+    decoding: Sample,
+    barrier: u64,
+    last_move: u64,
+    unsynced: Option<(Packet, tokio::time::Instant)>,
+    pointer_times: std::collections::VecDeque<u64>,
     quality: Option<Status>,
     ready: Option<u64>,
     input: Sender,
@@ -328,6 +430,15 @@ impl Driver {
             sharing,
             displays: None,
             offered_quality: false,
+            offered_pipeline: flags & (cap::SESSION | cap::REFINE | cap::FEEDBACK)
+                == (cap::SESSION | cap::REFINE | cap::FEEDBACK),
+            pipeline: false,
+            datagrams: links.pointer_supported(),
+            decoding: Sample::default(),
+            barrier: 0,
+            last_move: 0,
+            unsynced: None,
+            pointer_times: Default::default(),
             quality: None,
             ready: None,
             input: Sender::new(id, view.generation)?,
@@ -352,6 +463,16 @@ impl Driver {
             flags,
             wan: overlay,
         })?;
+        if state.offered_pipeline {
+            state
+                .links
+                .send(
+                    &state
+                        .stats
+                        .feature_packet(OFFER | u64::from(state.datagrams))?,
+                )
+                .await?;
+        }
         let result = state.serve(self).await;
         self.admission.closed.store(true, SeqCst);
         self.admission.epoch.store(0, SeqCst);
@@ -390,7 +511,9 @@ impl Running {
             if let Some(cutoff) = *driver.stop.borrow() {
                 return Ok(cutoff);
             }
+            let settle = self.unsynced.as_ref().map(|(_, deadline)| *deadline);
             tokio::select! {
+                _=async {if let Some(d)=settle{ tokio::time::sleep_until(d).await; }},if settle.is_some()=>self.settle().await?,
                 _=driver.stop.changed()=>return Ok(driver.stop.borrow().unwrap_or(Cutoff::Disconnect)),
                 _=timer.tick()=>{
                     let now=self.now();
@@ -419,11 +542,35 @@ impl Running {
         }
     }
 
+    async fn settle(&mut self) -> Result<()> {
+        if let Some((packet, _)) = self.unsynced.take() {
+            self.links.send(&packet).await?;
+            self.barrier = packet.id;
+        }
+        Ok(())
+    }
+    fn reset_lane(&mut self) {
+        self.barrier = 0;
+        self.last_move = 0;
+        self.unsynced = None;
+    }
     fn access(&self) -> Result<()> {
-        self.admission.epoch.store(self.epoch, SeqCst);
+        self.admission.epoch.store(
+            if self.input.interactive() {
+                self.epoch
+            } else {
+                0
+            },
+            SeqCst,
+        );
+        self.admission
+            .toggle
+            .store(if self.pipeline { self.epoch } else { 0 }, SeqCst);
         self.emit(Event::Access {
             epoch: self.epoch,
             held: self.input.held().to_vec(),
+            paused: self.input.authorized() && !self.input.interactive(),
+            can_toggle: self.pipeline,
         })
     }
     fn audio_off(&mut self) -> Result<()> {
@@ -517,17 +664,34 @@ impl Running {
                     }
                 }
             }
-            Command::Input(epoch, gesture) => {
+            Command::Decoding(us, stale, fps) => {
+                self.decoding.fps = fps;
+                self.decoding.stage_us = us;
+                self.decoding.stale = stale;
+            }
+            Command::Mode(epoch, enabled) => {
+                if self.pipeline && epoch == self.epoch && epoch != 0 {
+                    if enabled != self.input.interactive() {
+                        self.unsynced = None;
+                        let packet = self.input.set_input_enabled(enabled)?;
+                        self.links.send(&packet).await?;
+                        self.barrier = packet.id;
+                        // Invalidate UI work captured before either transition.
+                        self.epoch = nonce()?;
+                    }
+                    self.access()?;
+                }
+            }
+            Command::Input(task) => {
+                let epoch = task.epoch;
                 if epoch == 0 || epoch != self.epoch || !self.input.interactive() {
                     return Ok(());
                 }
-                let moving = match &gesture {
-                    Gesture::Delta(..) => true,
-                    Gesture::Actions(actions) => {
-                        matches!(actions.as_slice(), [Action::Absolute(..)])
-                    }
-                    _ => false,
+                let Some(gesture) = task.take()? else {
+                    return Ok(());
                 };
+                let moving = gesture.pointer();
+                let scrolling = matches!(gesture, Gesture::Delta(_, _, true));
                 let packets = match gesture {
                     Gesture::Delta(x, y, scroll) => self.input.delta(x, y, scroll),
                     Gesture::Actions(actions) => self.input.batch(&actions),
@@ -538,14 +702,43 @@ impl Running {
                 // selection so a client cannot paint a held key speculatively.
                 if let Ok(packets) = packets {
                     self.links.check()?;
+                    if !moving {
+                        self.settle().await?;
+                    }
                     for packet in packets {
                         if self.admission.closed.load(SeqCst) {
                             break;
                         }
+                        if moving {
+                            if self.pointer_times.len() == 1000 {
+                                self.pointer_times.pop_front();
+                            }
+                            self.last_move = packet.id;
+                            self.pointer_times.push_back(self.now());
+                            if self.pipeline && self.datagrams {
+                                if self.unsynced.as_ref().is_some_and(|(last, _)| {
+                                    last.body.get(16) != packet.body.get(16)
+                                }) {
+                                    self.settle().await?;
+                                }
+                                if let Some(m) = Movement::from_motion(&packet, self.barrier) {
+                                    if self.links.send_pointer(&m.wire()) {
+                                        self.unsynced = Some((
+                                            packet,
+                                            tokio::time::Instant::now() + Duration::from_millis(65),
+                                        ));
+                                        continue;
+                                    }
+                                }
+                                self.datagrams = false;
+                            }
+                        }
+                        self.settle().await?;
                         self.links.send(&packet).await?;
+                        self.barrier = packet.id;
                     }
                 }
-                if !moving {
+                if !moving && !scrolling {
                     self.access()?;
                 }
             }
@@ -592,10 +785,59 @@ impl Running {
         let now = self.now();
         self.last_receive = now;
         match p.kind {
-            Kind::Grant | Kind::Revoke | Kind::Challenge if self.flags & cap::INPUT != 0 => {
+            Kind::Pipeline if self.offered_pipeline => {
+                let sample = Sample::decode(&p.body)?;
+                self.datagrams &= sample.datagram;
+                if !self.pipeline {
+                    self.pipeline = true;
+                    if self.input.authorized() {
+                        self.access()?;
+                    }
+                }
+                self.emit(Event::Pipeline(Sample {
+                    datagram: self.datagrams,
+                    ..sample
+                }))?;
+                while self
+                    .pointer_times
+                    .front()
+                    .is_some_and(|t| now.saturating_sub(*t) >= 1_000_000_000)
+                {
+                    self.pointer_times.pop_front();
+                }
+                self.decoding.kbps = self
+                    .stats
+                    .recent_kbps(now)
+                    .unwrap_or_default()
+                    .min(1_000_000);
+                self.decoding.datagram = self.datagrams;
+                self.decoding.pointer_hz = self.pointer_times.len() as u16;
+                self.links
+                    .send(&Packet::new(
+                        Kind::Pipeline,
+                        self.id,
+                        p.id,
+                        self.decoding.wire(),
+                    )?)
+                    .await?;
+            }
+            Kind::Cursor if self.pipeline => {
+                if self.input.matches(p.id) {
+                    let cursor = Cursor::decode(&p.body)?;
+                    if u64::from(cursor.through) >= self.last_move {
+                        self.emit(Event::Cursor(cursor))?;
+                    }
+                }
+            }
+            Kind::Grant | Kind::PausedGrant | Kind::Revoke | Kind::Challenge
+                if self.flags & cap::INPUT != 0 =>
+            {
+                if p.kind == Kind::PausedGrant && !self.pipeline {
+                    return Err(Error::State);
+                }
                 // Independent media delivery may overtake an old grant and
                 // its revoke. Never activate a grant on another display.
-                if p.kind == Kind::Grant
+                if matches!(p.kind, Kind::Grant | Kind::PausedGrant)
                     && (self.flags & cap::MULTI_DISPLAY_V1 != 0 || self.quality.is_some())
                 {
                     let mut reader = crate::wire::Reader(&p.body);
@@ -606,16 +848,13 @@ impl Running {
                         return Ok(());
                     }
                 }
-                let before = self.input.interactive();
+                let before = self.input.authorized();
                 if let Some(heartbeat) = self.input.receive(&p)? {
                     self.links.send(&heartbeat).await?;
                 }
-                if before != self.input.interactive() {
-                    self.epoch = if self.input.interactive() {
-                        nonce()?
-                    } else {
-                        0
-                    };
+                if before != self.input.authorized() {
+                    self.reset_lane();
+                    self.epoch = if self.input.authorized() { nonce()? } else { 0 };
                     self.access()?;
                 }
             }
@@ -659,6 +898,7 @@ impl Running {
                         .await?;
                 }
                 self.input.change_geometry(view.generation)?;
+                self.reset_lane();
                 self.epoch = 0;
                 self.access()?;
                 self.codec = None;
@@ -668,7 +908,18 @@ impl Running {
                 self.emit(Event::Geometry(view))?;
             }
             Kind::Config => {
-                let config = Config::decode(&p.body, self.view, self.flags)?;
+                let config = Config::decode(&p.body, self.view, self.flags).or_else(|why| {
+                    if !self.pipeline {
+                        return Err(why);
+                    }
+                    let Some(size) = self
+                        .quality
+                        .and_then(|q| crate::abr::motion_size(q.preset, self.view))
+                    else {
+                        return Err(why);
+                    };
+                    Config::decode(&p.body, size, self.flags)
+                })?;
                 if self
                     .quality
                     .is_some_and(|q| q.coded != self.view || q.ceiling != config.mbps)
@@ -718,6 +969,58 @@ impl Running {
         }
         Ok(())
     }
+}
+
+#[cfg(test)]
+#[test]
+fn stalled_worker_keeps_one_move_per_edge_and_never_fills_with_motion() {
+    let (send, mut commands) = mpsc::channel(5);
+    let viewer = Viewer {
+        send,
+        stop: watch::channel(None).0,
+        inbox: Mutex::new(sync::sync_channel(1).1),
+        motion: Mutex::new(None),
+        admission: Arc::new(Admission::default()),
+    };
+    viewer.admission.epoch.store(7, SeqCst);
+    viewer.admission.toggle.store(7, SeqCst);
+    for _ in 0..10_000 {
+        viewer.input(7, Gesture::Delta(0.25, -0.5, false)).unwrap();
+    }
+    viewer
+        .input(
+            7,
+            Gesture::Actions(vec![Action::Change(Control::Button(1), true)]),
+        )
+        .unwrap();
+    for x in 1..=10_000 {
+        viewer
+            .input(7, Gesture::Actions(vec![Action::Absolute(x, 100)]))
+            .unwrap();
+    }
+    assert_eq!(
+        viewer.input(7, Gesture::Delta(f64::NAN, 1., false)),
+        Err(Error::Malformed)
+    );
+    viewer.input(7, Gesture::ReleaseHeld).unwrap();
+    viewer.input(7, Gesture::Delta(1., 1., false)).unwrap();
+    let mut pop = || match commands.try_recv().unwrap() {
+        Command::Input(task) => task.take().unwrap(),
+        _ => panic!("input expected"),
+    };
+    assert!(matches!(pop(), Some(Gesture::Delta(2500., -5000., false))));
+    assert!(
+        matches!(pop(), Some(Gesture::Actions(a)) if a == [Action::Change(Control::Button(1),true)])
+    );
+    assert!(matches!(pop(), Some(Gesture::Actions(a)) if a == [Action::Absolute(10_000,100)]));
+    assert!(matches!(pop(), Some(Gesture::ReleaseHeld)));
+    viewer.set_input_enabled(7, false).unwrap();
+    assert!(pop().is_none());
+    assert!(matches!(commands.try_recv(), Ok(Command::Mode(7, false))));
+    assert_eq!(
+        viewer.input(7, Gesture::Chord(vec![224])),
+        Err(Error::ViewOnly)
+    );
 }
 
 #[cfg(all(test, target_os = "macos"))]

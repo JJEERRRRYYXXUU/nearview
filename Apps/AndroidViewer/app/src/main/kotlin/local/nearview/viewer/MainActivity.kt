@@ -519,6 +519,9 @@ class MainActivity : Activity() {
             is SessionEvent.Switched -> page.switched(value.monitor)
             is SessionEvent.Resize -> page.resize(value.width, value.height)
             is SessionEvent.Access -> page.reflect(value)
+            is SessionEvent.Cursor -> page.reconcile(value)
+            is SessionEvent.Configure -> page.dimensions(value)
+            is SessionEvent.Pipeline -> page.pipeline(value, job.decodeUs, job.stale)
             is SessionEvent.Path -> {
                 page.path(value.wan, value.rttMs, value.active)
                 page.rates(value.hevc, value.videoKbps, value.targetKbps)

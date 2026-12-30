@@ -26,17 +26,18 @@ enum SourceMode: String, CaseIterable {
     @Published var active = false
     @Published var viewing = false
     @Published var interactive = false
+    @Published var viewerPaused = false
     @Published var canControl = false
     @Published var keepInteractive = true
     @Published var remembered = false
     @Published var supportsReturn = false
-    var canRevoke: Bool { interactive || remembered }
+    var canRevoke: Bool { interactive || viewerPaused || remembered }
     var keepBinding: Binding<Bool> {
         Binding(get: { self.keepInteractive }, set: { value in
             guard self.active else { return }
             do {
                 if value {
-                    guard let control = self.control, self.interactive else { return }
+                    guard let control = self.control, control.hostInteractiveAuthorized else { return }
                     try control.keepAcrossReconnects(true)
                 } else {
                     try self.control?.keepAcrossReconnects(false)
@@ -52,12 +53,12 @@ enum SourceMode: String, CaseIterable {
         control?.revoke(.local)
         remembered = false
         interactive = false
+        viewerPaused = false
         if viewing { status = "View Only" }
     }
     private var control: HostControl?
     @Published var preset: MediaPreset?
     @Published var mbps = 20
-    @Published var depth = 3
     @Published var bgra = false
     @Published var full = false
     @Published var record = false
@@ -176,7 +177,7 @@ enum SourceMode: String, CaseIterable {
                     self.trace = trace
                     trace.metrics?.configure(spec, capture: capture)
                     let source = try ScreenCaptureKitSource(
-                        selection: target, spec: spec, depth: self.depth, bgra: self.bgra, trace: trace, allowDisplaySwitching: multiple)
+                        selection: target, spec: spec, bgra: self.bgra, trace: trace, allowDisplaySwitching: multiple)
                     let pub = try Publisher(
                         source: source, spec: spec, lan: route, identity: identity, peer: peer, trace: trace,
                         audioEnabled: self.audioEnabled, profile: .textPriority, preferHEVC: self.preset == nil,
@@ -201,7 +202,8 @@ enum SourceMode: String, CaseIterable {
                 guard let self, let pub, self.publisher === pub, self.viewing else { return }
                 self.interactive = bridge?.interactive == true
                 self.remembered = self.sharing?.keepsInteractive == true
-                self.status = self.interactive ? "Interactive" : "View Only"
+                self.viewerPaused = self.control?.hostInteractiveAuthorized == true && !self.interactive
+                self.status = self.interactive ? "Interactive" : (self.viewerPaused ? "Viewer paused" : "View Only")
             }
         }
         bridge.onCriticalCutoff = { [weak self, weak pub] reason in
@@ -223,7 +225,8 @@ enum SourceMode: String, CaseIterable {
                 self.viewing = true
                 self.returning = true
                 self.interactive = self.control?.interactive == true
-                self.status = self.interactive ? "Interactive" : "View Only"
+                self.viewerPaused = self.control?.hostInteractiveAuthorized == true && !self.interactive
+                self.status = self.interactive ? "Interactive" : (self.viewerPaused ? "Viewer paused" : "View Only")
                 self.supportsReturn = pub.negotiated.contains(.sessionStateV1)
                 self.canControl = pub.acceptsInput && self.mode == .display && (self.peerMode || !self.lan.loopback)
             }
@@ -249,6 +252,7 @@ enum SourceMode: String, CaseIterable {
         publisher = nil
         activeDisplay = nil
         interactive = false
+        viewerPaused = false
         canControl = false
         supportsReturn = false
         remembered = sharing?.keepsInteractive == true
@@ -269,10 +273,12 @@ enum SourceMode: String, CaseIterable {
         if sharing?.keepsInteractive == true && !HostControl.permitted { viewOnly() }
         remembered = sharing?.keepsInteractive == true
         guard let publisher, let trace else { return }
+        let activeSpec = publisher.publishedSpec
         let hw = publisher.hardware.map { $0 ? "Hardware" : "Software" } ?? "Encoder unconfirmed"
         details =
-            "\(publisher.spec.codecLabel) · \(hw) · \(publisher.spec.width) × \(publisher.spec.height) · \(trace.total(.encoded)) encoded · \(publisher.dropped) skipped"
+            "\(activeSpec.codecLabel) · \(hw) · \(activeSpec.width) × \(activeSpec.height) · \(trace.total(.encoded)) encoded · \(publisher.dropped) skipped"
         if viewing {
+            details += "\n" + trace.features.readings(for: .host).lines.joined(separator: "\n")
             if let path = trace.features.path.snapshot {
                 let route = trace.features.path.transport?.route.rawValue ?? path.linkReading
                 details += "\n\(route) · RTT \(path.rttReading) · Target \(path.targetReading)"
@@ -421,7 +427,7 @@ private struct HostSession: View {
     var body: some View {
         if model.canControl || model.canRevoke {
             VStack(alignment: .leading, spacing: 10) {
-                Label(model.interactive ? "Interactive" :
+                Label(model.viewerPaused ? "Viewer paused control" : model.interactive ? "Interactive" :
                         (model.remembered ? "Interactive approved for this viewer" : "Allow control from this viewer?"),
                       systemImage: "cursorarrow.rays").font(.headline)
                 if model.canRevoke && (model.supportsReturn || model.remembered) {
@@ -603,7 +609,6 @@ struct HostView: View {
                         Picker("Bitrate ceiling", selection: $model.mbps) {
                             ForEach(VideoSpec.ladder, id: \.self) { Text("\($0) Mb/s").tag($0) }
                         }
-                        Stepper("Capture depth · \(model.depth)", value: $model.depth, in: 3...5)
                         Toggle("Full range (420f)", isOn: $model.full).disabled(model.bgra)
                         Toggle("BGRA live comparison", isOn: $model.bgra).disabled(
                             model.full)

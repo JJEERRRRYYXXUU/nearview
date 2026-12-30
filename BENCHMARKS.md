@@ -1,5 +1,38 @@
 # Nearview software benchmarks
 
+## v0.4 pointer and video pipeline
+
+### Delay and loss on a local connection
+
+The [cellular fixture](Tests/NearviewTests/CellularTests.swift) runs a Swift host and viewer through authenticated local iroh. It uses a generated 2476 × 1600 desktop, HEVC, Sharp Text, a 20 Mb/s ceiling and a 7 Mb/s starting target. A two-second drag offers 120 moves to a mock input sink. Each direction adds 25 ms of propagation. Every fifth move is lost on the datagram lane. The ordered stream models recovery with an extra 50 ms delay on every fifth motion read. Probe RTT includes actual processing and any ordered delay. These are software measurements. Physical radio loss, OS event posting and glass-to-glass delay need [owner checks](HUMAN_CHECKPOINTS.md#pointer-and-video-timing).
+
+Three alternating Release trials used the original sources at `7e0ce7b3` with an adapted stream-only harness and the current sources with both lanes. Values are medians of per-run statistics. Send depth is the time integral from write start to completion (F5–F6) divided by drag duration. The flight column counts outstanding pictures awaiting acknowledgment, including the active write. Gap measures time between applied moves at the host. Native and refinement times start at the last move submitted by the viewer and end at decode.
+
+| Build and lane | Probe RTT ms | Mean send frames | Peak write / flight | Move gap p95 ms | Native return ms | Refined ms |
+|---|---:|---:|---:|---:|---:|---:|
+| `7e0ce7b3` stream | 62.1 | 0.503 | 1 / 4 | 69.2 | Always native | 308.6 |
+| Current datagram | 56.2 | 0.247 | 1 / 2 | 35.7 | 149.6 | 254.2 |
+| Current fallback stream | 78.0 | 0.246 | 1 / 2 | 69.8 | 182.3 | 294.3 |
+
+During the drag the datagram lane reported 57–59 Hz. The host applied 97 motion updates including the reliable final copy. The longest gap was 39.4 ms. Every run recovered the full 120 units of travel and all button and key edges in order. With datagrams, the first restored native picture decoded in 140–186 ms and the extra text refinement in 238–288 ms. On a congested path the refinement can arrive later or be skipped. The fallback stream retains ordered recovery delays.
+
+The archived WAN replays below use their original modeled flight limits. The current live publisher admits at most two outstanding pictures and only one active write.
+
+The independent [Rust viewer test](Tests/NearviewTests/NativeViewerTests.swift) runs three connections with video and Opus. Its 50 ms of added delay is all on the host receive side. The final reliable copy or the next cumulative move repairs travel omitted by loss. Button and key edges remain ordered.
+
+### Apple Silicon stage timings
+
+For each row, encode and immediately decode 135 generated pictures locally, omit the first 15 and report median / p95 in milliseconds. The two native trials use the same 7 Mb/s target. Motion tests transfer that same source to the smaller pixel buffer before encoding at 85% or 75% of target. Transfer time is separate. The trial includes neither QUIC nor presentation.
+
+| HEVC path | Coded pixels | Scale ms | Encode ms | Decode ms |
+|---|---|---:|---:|---:|
+| `7e0ce7b3` native | 2476 × 1600 | — | 8.93 / 9.14 | 1.21 / 1.67 |
+| Current native | 2476 × 1600 | — | 8.79 / 8.88 | 1.02 / 1.18 |
+| Sharp Text motion | 1672 × 1080 | 1.57 / 1.63 | 5.33 / 5.46 | 0.64 / 0.75 |
+| Balanced motion | 1114 × 720 | 1.59 / 1.66 | 3.01 / 3.25 | 0.53 / 0.71 |
+
+All four rows required hardware and reported reordering off. The bounded native encoder read back zero frame delay. The low-latency motion encoder did not expose its hardware or delay readback on this Mac. It completed each submitted timestamp synchronously. The decoder reported hardware throughout. The small timing difference between native rows is descriptive. The larger per-frame saving during interaction comes from reducing the coded size.
+
 ## WAN control and LAN parity
 
 ### Modeled cellular links

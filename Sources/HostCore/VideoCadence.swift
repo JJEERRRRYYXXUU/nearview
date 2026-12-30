@@ -10,6 +10,13 @@ public enum QualityProfile: Sendable {
 struct VideoCadence {
     enum Action { case wait, refine, idle }
     static let dwellNS: UInt64 = 180_000_000
+    // A scaled gesture already paid for a native IDR. Leave time within
+    // the settle interval for the final paced residual to reach the viewer.
+    static let restoredDwellNS: UInt64 = 135_000_000
+    var restoredDeadline: UInt64? {
+        guard needsRefinement, let latest else { return nil }
+        return latest &+ Self.restoredDwellNS
+    }
     private var latest: UInt64?
     private var needsRefinement = false
     private(set) var idle = false
@@ -28,8 +35,9 @@ struct VideoCadence {
         if dirty { needsRefinement = refines }
         return woke
     }
-    func due(at now: UInt64) -> Action {
-        guard !idle, let latest, now >= latest, now - latest >= Self.dwellNS else { return .wait }
+    func due(at now: UInt64, restored: Bool = false) -> Action {
+        let dwell = restored && needsRefinement ? Self.restoredDwellNS : Self.dwellNS
+        guard !idle, let latest, now >= latest, now - latest >= dwell else { return .wait }
         if needsRefinement { return .refine }
         return savesPower ? .idle : .wait
     }

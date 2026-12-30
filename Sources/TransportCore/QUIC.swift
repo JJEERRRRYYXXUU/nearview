@@ -92,6 +92,22 @@ public final class QUICLink: @unchecked Sendable {
     private let direct: (any DirectTransport)?
     private let lane: StreamLane
     private let writer = DispatchQueue(label: "nearview.peer.write", qos: .userInitiated)
+    public var supportsPointer: Bool { direct?.supportsPointer == true }
+    public func sendPointer(_ move: PointerMove) -> Bool {
+        guard !server, lane == .primary, !isClosed else { return false }
+        return direct?.sendPointer(move.wire) == true
+    }
+    /// Started once after a validated capability offer. Disconnect wakes the
+    /// blocking reader. Never share its queue with video, UI, or stream writes.
+    public func readPointers(_ sink: @escaping @Sendable (PointerMove) -> Void) {
+        guard server, lane == .primary, let direct, direct.supportsPointer else { return }
+        DispatchQueue.global(qos: .userInteractive).async { [weak self] in
+            while self?.isClosed == false {
+                guard let data = try? direct.readPointer() else { return }
+                if let move = try? PointerMove(wire: data) { sink(move) }
+            }
+        }
+    }
     public var isDirect: Bool { direct != nil }
     public func notifyNetworkChange() { direct?.notifyNetworkChange() }
     public var activePath: TransportSample? { direct?.sample() }

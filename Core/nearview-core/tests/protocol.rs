@@ -11,9 +11,9 @@ use std::sync::Arc;
 
 #[test]
 fn all_kinds_have_direction_channel_and_exact_bounds() {
-    for raw in 1..=37 {
+    for raw in 1..=41 {
         let kind = Kind::try_from(raw).unwrap();
-        let feedback = matches!(raw, 6 | 7 | 10..=16 | 18 | 19 | 24 | 27 | 30..=35 | 37);
+        let feedback = matches!(raw, 6 | 7 | 10..=16 | 18 | 19 | 24 | 27 | 30..=35 | 37..=41);
         assert_eq!(kind.feedback(), feedback);
         let channel = match raw {
             22 | 23 => Channel::Audio,
@@ -22,8 +22,8 @@ fn all_kinds_have_direction_channel_and_exact_bounds() {
             _ => Channel::Primary,
         };
         assert_eq!(kind.channel(true), channel);
-        let viewer = matches!(raw,1|5|6|8|9|12..=15|18|22|24..=29|31|33|35|37);
-        let host = matches!(raw,2..=4|7|9..=11|16|17|19..=21|23..=32|34|36);
+        let viewer = matches!(raw,1|5|6|8|9|12..=15|18|22|24..=29|31|33|35|37..=39);
+        let host = matches!(raw,2..=4|7|9..=11|16|17|19..=21|23..=32|34|36|39..=41);
         assert_eq!(kind.from(Sender::Viewer), viewer);
         assert_eq!(kind.from(Sender::Host), host);
         let range = kind.size();
@@ -44,7 +44,7 @@ fn all_kinds_have_direction_channel_and_exact_bounds() {
         }
     }
     assert!(Kind::try_from(0).is_err());
-    assert!(Kind::try_from(38).is_err());
+    assert!(Kind::try_from(42).is_err());
 }
 
 #[test]

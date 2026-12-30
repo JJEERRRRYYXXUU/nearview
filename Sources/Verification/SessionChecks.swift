@@ -231,7 +231,14 @@ extension SessionChecks {
             version: OperatingSystemVersion(majorVersion: 15, minorVersion: 0, patchVersion: 0),
             brand: "Apple M4 Pro\n\(secret)\nWindow title: Confidential · 192.0.2.7", screenRecording: false,
             accessibility: true, thermal: .serious)
-        let report = SessionReport.markdown(metrics.snapshot(for: .host), environment: env)
+        let now = Mono.ns
+        let pipeline = metrics.features.pipeline
+        pipeline.lane(true)
+        pipeline.queue(1)
+        pipeline.frame(since: now - 7_000_000, at: now)
+        pipeline.receive(PipelineSample(datagrams: true, queue: 0, codecUS: 2300, stale: 3,
+                                        fps: 60, kbps: 7120, pointerHz: 59))
+        let report = SessionReport.markdown(metrics.snapshot(for: .host, at: now), environment: env)
         for forbidden in [
             secret, "PRIVATE", "秘密", "invalid.example", "window title", "Confidential", "192.0.2", "Apple M4",
             "81234567891", "6456789", "145268943", "92384756", "8143574", "82", "key", "primary", "png",
@@ -249,6 +256,9 @@ extension SessionChecks {
             - Captured 0 · Encoded 0 · Decoded — · Unique presented —
             - Dropped (host / viewer) 0 / — · Held-input cleanup attempts 2
             - Recent codes locked
+            - Encode 7.0 ms · Decode 2.3 ms
+            - Send queue 1 frame · Stale 3
+            - 1 fps · 7.12 Mbps · Datagram 59 Hz
 
             | Latency (ms) | Samples | Median | p95 | p99 |
             |---|---:|---:|---:|---:|

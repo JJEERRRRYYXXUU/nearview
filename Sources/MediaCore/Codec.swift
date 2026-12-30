@@ -17,6 +17,9 @@ public struct EncoderTuning: Sendable, Equatable {
     public var zeroDelay: Bool
     public var prioritizeSpeed: Bool
     public var limitNetworkBursts = false
+    /// Motion may use the low-latency encoder without a hardware peak
+    /// window. The publisher still enforces its byte limit before sending.
+    public var motion = false
     public var wanBudget: WANBudget?
     public init(zeroDelay: Bool = false, prioritizeSpeed: Bool = false) {
         self.zeroDelay = zeroDelay
@@ -42,6 +45,8 @@ public struct EncoderReadback: Codable {
 public final class VideoEncoder {
     public let spec: VideoSpec
     private let session: VTCompressionSession
+    public let attemptedLowLatency = true
+    public let usesLowLatencyRateControl: Bool
     public private(set) var config: VideoConfig?
     public var sessionHardware: Bool? { flag(session, kVTCompressionPropertyKey_UsingHardwareAcceleratedVideoEncoder) }
     public var hardware: Bool? {
@@ -98,7 +103,7 @@ public final class VideoEncoder {
             realTime: flag(session, kVTCompressionPropertyKey_RealTime),
             reordering: flag(session, kVTCompressionPropertyKey_AllowFrameReordering),
             prioritizeSpeed: flag(session, kVTCompressionPropertyKey_PrioritizeEncodingSpeedOverQuality),
-            lowLatencyRequested: spec.preset.lowLatency, delaySetStatus: delayStatus, speedSetStatus: speedStatus,
+            lowLatencyRequested: usesLowLatencyRateControl, delaySetStatus: delayStatus, speedSetStatus: speedStatus,
             maxDelay: result == noErr ? (delay as? NSNumber)?.intValue : nil, windowBytes: windowBytes,
             averageBitRate: (read(kVTCompressionPropertyKey_AverageBitRate) as? NSNumber)?.intValue,
             keyFrameInterval: (read(kVTCompressionPropertyKey_MaxKeyFrameInterval) as? NSNumber)?.intValue,
@@ -111,16 +116,39 @@ public final class VideoEncoder {
         limitNetworkBursts = tuning.limitNetworkBursts
         var options: [CFString: Any] = [kVTVideoEncoderSpecification_EnableHardwareAcceleratedVideoEncoder: true]
         if hardwareRequired { options[kVTVideoEncoderSpecification_RequireHardwareAcceleratedVideoEncoder] = true }
-        if spec.preset.lowLatency { options[kVTVideoEncoderSpecification_EnableLowLatencyRateControl] = true }
-        var instance: VTCompressionSession?
-        try check(
-            VTCompressionSessionCreate(
+        func create(_ lowLatency: Bool) throws -> VTCompressionSession {
+            var settings = options
+            if lowLatency { settings[kVTVideoEncoderSpecification_EnableLowLatencyRateControl] = true }
+            var instance: VTCompressionSession?
+            try check(VTCompressionSessionCreate(
                 allocator: kCFAllocatorDefault, width: Int32(spec.width), height: Int32(spec.height),
                 codecType: spec.preset.hevc ? kCMVideoCodecType_HEVC : kCMVideoCodecType_H264,
-                encoderSpecification: options as CFDictionary, imageBufferAttributes: nil, compressedDataAllocator: nil,
+                encoderSpecification: settings as CFDictionary, imageBufferAttributes: nil, compressedDataAllocator: nil,
                 outputCallback: nil, refcon: nil, compressionSessionOut: &instance))
-        guard let instance else { throw Fault.hardware }
-        session = instance
+            guard let instance else { throw Fault.hardware }
+            return instance
+        }
+        // Ask for LLRC on every hardware path. Some encoders decline both
+        // MaxFrameDelayCount and DataRateLimits. Never trade a bounded native
+        // still pass for an unbounded IDR. Explicit motion uses synchronous
+        // one-picture submission and the publisher's additional byte gate.
+        let low = try? create(true)
+        let delay = low.map { VTSessionSetProperty($0, key: kVTCompressionPropertyKey_MaxFrameDelayCount,
+                                                   value: NSNumber(value: 0)) }
+        var bounded = delay == noErr
+        if let low, let budget = tuning.wanBudget, !tuning.motion {
+            let limits = [NSNumber(value: budget.windowBytes), NSNumber(value: 0.1)] as CFArray
+            bounded = bounded && VTSessionSetProperty(low, key: kVTCompressionPropertyKey_DataRateLimits, value: limits) == noErr
+        }
+        if let low, bounded || tuning.motion || (spec.preset.lowLatency && tuning.wanBudget == nil) {
+            session = low
+            usesLowLatencyRateControl = true
+            delayStatus = delay
+        } else {
+            if let low { VTCompressionSessionInvalidate(low) }
+            session = try create(false)
+            usesLowLatencyRateControl = false
+        }
         let props: [CFString: Any] = [
             kVTCompressionPropertyKey_RealTime: true,
             kVTCompressionPropertyKey_AllowFrameReordering: false,
@@ -136,13 +164,16 @@ public final class VideoEncoder {
         for (key, value) in props {
             try check(VTSessionSetProperty(session, key: key, value: value as CFTypeRef))
         }
-        // Optional performance hints have device-specific support. Preserve the
-        // working real-time configuration and report the status of each attempt.
-        if tuning.zeroDelay {
-            delayStatus = VTSessionSetProperty(
-                session, key: kVTCompressionPropertyKey_MaxFrameDelayCount,
-                value: NSNumber(value: 0))
+        if !usesLowLatencyRateControl {
+            // Some hardware exposes a read-only zero when reordering is off.
+            // Verify the resulting limit after Prepare rather than treating
+            // a declined write as a positive or negative readback.
+            delayStatus = VTSessionSetProperty(session, key: kVTCompressionPropertyKey_MaxFrameDelayCount,
+                                               value: NSNumber(value: 0))
         }
+        guard flag(session, kVTCompressionPropertyKey_RealTime) == true,
+              flag(session, kVTCompressionPropertyKey_AllowFrameReordering) == false else { throw Fault.hardware }
+        // A device may decline the optional speed hint.
         if tuning.prioritizeSpeed {
             speedStatus = VTSessionSetProperty(
                 session, key: kVTCompressionPropertyKey_PrioritizeEncodingSpeedOverQuality,
@@ -152,12 +183,13 @@ public final class VideoEncoder {
             wanBudget = budget
             setWindow(budget.windowBytes)
         } else if tuning.limitNetworkBursts, !spec.preset.lowLatency {
-            // A 1080p keyframe alone could fill the LAN's three-frame ACK
+            // A 1080p keyframe alone could fill the LAN's two-frame ACK
             // window. Request a short peak limit alongside the adaptive average.
             // Keep at least 375 kB of room even on the lower bitrate rungs.
             setWindow(max(375_000, spec.mbps * 25_000))
         }
         try check(VTCompressionSessionPrepareToEncodeFrames(session))
+        guard readback.maxDelay.map({ $0 == 0 }) ?? usesLowLatencyRateControl else { throw Fault.hardware }
     }
     deinit { VTCompressionSessionInvalidate(session) }
     private func setWindow(_ bytes: Int?) {
@@ -255,6 +287,11 @@ public final class VideoEncoder {
                 output.withLock { $0 = (status, flags, sample) }
                 done.signal()
             })
+        // A session that does not expose a delay limit must not hold a
+        // reference for a future input. Drain this timestamp immediately.
+        if usesLowLatencyRateControl && delayStatus != noErr {
+            try check(VTCompressionSessionCompleteFrames(session, untilPresentationTimeStamp: pts))
+        }
         if done.wait(timeout: .now() + 0.012) != .success {
             completions += 1
             try check(VTCompressionSessionCompleteFrames(session, untilPresentationTimeStamp: pts))
@@ -291,6 +328,9 @@ public final class VideoDecoder {
     public let config: VideoConfig
     private var last: UInt64 = 0
     public private(set) var needsSync = true
+    /// No asynchronous or temporal processing flags. One synchronous output
+    /// must have the submitted PTS before the next access unit is accepted.
+    public static let decodeFlags: VTDecodeFrameFlags = []
     public var hardware: Bool? { flag(session, kVTDecompressionPropertyKey_UsingHardwareAcceleratedVideoDecoder) }
     public init(_ config: VideoConfig, hardwareRequired: Bool = true) throws {
         // Keep the device invariant here as well as at the receiver call site.
@@ -329,7 +369,7 @@ public final class VideoDecoder {
         let output = Locked<(OSStatus, CVPixelBuffer?, CMTime)>((-1, nil, .invalid))
         let done = DispatchSemaphore(value: 0)
         try check(
-            VTDecompressionSessionDecodeFrame(session, sampleBuffer: sample, flags: [], infoFlagsOut: nil) {
+            VTDecompressionSessionDecodeFrame(session, sampleBuffer: sample, flags: Self.decodeFlags, infoFlagsOut: nil) {
                 code, _, buffer, pts, _ in
                 output.withLock { $0 = (code, buffer, pts) }
                 done.signal()

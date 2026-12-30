@@ -254,6 +254,12 @@ impl Links {
         }
         Ok(())
     }
+    pub fn pointer_supported(&self) -> bool {
+        matches!(&self.backend, Backend::Peer(p) if p.io.pointer_supported())
+    }
+    pub fn send_pointer(&self, bytes: &[u8]) -> bool {
+        matches!(&self.backend, Backend::Peer(p) if p.io.send_pointer(bytes))
+    }
     pub fn sample(&self) -> Option<PathSample> {
         match &self.backend {
             Backend::Private(_) => None,

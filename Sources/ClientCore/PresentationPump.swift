@@ -187,7 +187,12 @@ public final class PresentationPump: @unchecked Sendable {
                         if redraw != nil { inbox.retainForLayout(frame, consumer: before.subscriber) }
                         #if !targetEnvironment(simulator)
                         submitted = frame
-                        if trace.features.path.snapshot?.link == .wan {
+                        #if os(iOS)
+                        let onePresentation = true
+                        #else
+                        let onePresentation = trace.features.path.snapshot?.link == .wan
+                        #endif
+                        if onePresentation {
                             // Keep the mailbox replaceable until the previous
                             // presentation actually completes. A lost callback
                             // must not wedge a reattached or occluded surface.
@@ -207,11 +212,12 @@ public final class PresentationPump: @unchecked Sendable {
                         }
                         #endif
                     } else {
-                        trace.mark(.gpuBusy, id)
-                        if !inbox.restore(frame, consumer: before.subscriber), let newer = inbox.pendingID, newer > id {
-                            trace.dropForFreshness(.viewer)
+                        if !inbox.restore(frame, consumer: before.subscriber) {
+                            if let newer = inbox.pendingID, newer > id { trace.dropForFreshness(.viewer) }
+                        } else {
+                            trace.mark(.gpuBusy, id)
+                            delayed = true
                         }
-                        delayed = true
                     }
                 } catch {
                     trace.mark(.failure, id, count: 3)

@@ -91,6 +91,7 @@ public final class PathMeter: @unchecked Sendable {
 
 extension Trace {
     public func dropForFreshness(_ role: SessionRole) {
+        features.pipeline.drop()
         features.path.drop()
         metrics?.drop(role)
         mark(.freshnessDrop)

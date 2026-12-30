@@ -48,6 +48,14 @@ final class MacInputInjector: InputInjector {
     private func cursor(releasing: Bool = false) -> CGPoint? {
         pointer.current(at: Mono.ns, releasing: releasing) { CGEvent(source: nil)?.location }
     }
+    func cursor(through: UInt32) -> CursorSample? {
+        guard consent(), CGDisplayBounds(display) == bounds,
+            let position = CGEvent(source: nil)?.location, bounds.contains(position) else { return nil }
+        let p = pointer.confined(position)
+        return try? CursorSample(x: (p.x - bounds.minX) / max(1, bounds.width - 1),
+                                 y: (p.y - bounds.minY) / max(1, bounds.height - 1),
+                                 width: Int(bounds.width), height: Int(bounds.height), through: through)
+    }
     private func move(_ point: CGPoint) -> Bool {
         let left = buttons.contains(.primary)
         let right = buttons.contains(.secondary)
@@ -195,12 +203,62 @@ public final class SessionGuard: @unchecked Sendable {
     }
 }
 
-/// There is deliberately no inbound request-for-control operation.
+/// At most one move executing and one replaceable point. A stream edge
+/// drains earlier motion before it runs. A datagram from after that edge
+/// cannot evict the reliable copy that establishes its fence.
+final class InputDispatch: @unchecked Sendable {
+    struct Move {
+        let packet: Packet
+        let barrier: UInt32
+        let unreliable: Bool
+    }
+    private struct State {
+        var pending: Move?
+        var scheduled = false
+    }
+    private let state = Locked(State())
+    private let queue = DispatchQueue(label: "nearview.pointer", qos: .userInteractive)
+    func post(_ move: Move, apply: @escaping @Sendable (Move) -> Void) {
+        // The sole control reader serializes reliable posts. A change of
+        // pointing mode is a fence: a relative total cannot supersede an
+        // absolute point, and an absolute point cannot retire that total.
+        if !move.unreliable, let prior = state.snapshot.pending, !prior.unreliable,
+           prior.packet.id < move.packet.id, !move.packet.canReplaceMotion(prior.packet) {
+            edge { apply(move) }
+            return
+        }
+        state.withLock { s in
+            if let prior = s.pending {
+                if move.unreliable != prior.unreliable {
+                    if move.unreliable { return }
+                } else if move.packet.id <= prior.packet.id { return }
+            }
+            s.pending = move
+            guard !s.scheduled else { return }
+            s.scheduled = true
+            // Publish the job before releasing the lock so a concurrent
+            // reliable edge can never overtake an admitted move.
+            queue.async { [self] in
+                let next = state.withLock { s -> Move? in
+                    defer { s.scheduled = false; s.pending = nil }
+                    return s.pending
+                }
+                if let next { apply(next) }
+            }
+        }
+    }
+    func edge(_ body: () -> Void) { queue.sync(execute: body) }
+    func cancel() { state.withLock { $0.pending = nil } }
+}
+
+/// A viewer may pause its own grant, but can never authorize a grant.
 public final class HostControl: @unchecked Sendable {
     private struct State {
         var authority: InputAuthority?
         var consent = false, token: UInt64 = 0, stopped = false
-        var moving = false, draining = 0
+        var moving = false, draining = 0, paused = false
+        var lastCursor: CursorSample?
+        var applied: UInt64 = 0
         var requireProbeAfter: UInt64?
     }
     struct Environment {
@@ -210,7 +268,9 @@ public final class HostControl: @unchecked Sendable {
     }
     private let environment: Environment
     public static var permitted: Bool { MacInputInjector.permitted }
-    public var interactive: Bool { state.snapshot.consent }
+    public var hostInteractiveAuthorized: Bool { state.snapshot.consent }
+    public var interactive: Bool { state.withLock { $0.consent && !$0.paused } }
+    private let injection = InputDispatch()
     private let state = Locked(State())
     private weak var publisher: Publisher?
     private let display: CGDirectDisplayID?, trace: Trace
@@ -234,8 +294,29 @@ public final class HostControl: @unchecked Sendable {
         }
         publisher.onDisplayReady = { [weak self] in self?.state.withLock { $0.moving = false } }
         guardToken = SessionGuard(watchesDisplays: !publisher.offersDisplaySwitching) { [weak self] reason in self?.shutdown(reason) }
-        publisher.onControl = { [weak self] p in self?.receive(p) }
+        publisher.onPointer = { [weak self] move in
+            guard let self else { return }
+            let s = state.snapshot
+            // A future move cannot displace the reliable absolute point
+            // that precedes a click. The next cumulative update repairs loss.
+            guard s.consent, !s.paused, s.token == move.grant, UInt64(move.barrier) <= s.applied,
+                UInt64(move.sequence) > s.applied, let authority = s.authority,
+                let packet = try? move.motion(session: authority.session, geometry: authority.geometry) else { return }
+            submit(.init(packet: packet, barrier: move.barrier, unreliable: true))
+        }
+        publisher.onControl = { [weak self] p in
+            guard let self else { return }
+            if let point = PointerMove(packet: p, barrier: 0) {
+                guard state.snapshot.token == point.grant else { return }
+                submit(.init(packet: p, barrier: 0, unreliable: false))
+            } else {
+                injection.edge { self.receive(p) }
+            }
+        }
         publisher.onTick = { [weak self] time in self?.tick(time) }
+    }
+    private func submit(_ move: InputDispatch.Move) {
+        injection.post(move) { [weak self] next in self?.receive(next.packet, after: next.barrier) }
     }
     /// Host approvals must not originate from the viewer's own synthesized
     /// clicks or keystrokes, even after a control lease has been granted.
@@ -261,6 +342,7 @@ public final class HostControl: @unchecked Sendable {
                 let publisher, let scope = publisher.approvalScope,
                 publisher.approval?.remember(scope.generation, peer: scope.peer) == true
             else { throw Fault.unauthorized }
+            publisher.approval?.setPaused(s.paused, generation: scope.generation, peer: scope.peer)
         }
     }
     private func target(_ publisher: Publisher) -> CGDirectDisplayID? {
@@ -286,10 +368,12 @@ public final class HostControl: @unchecked Sendable {
                 guard publisher.keepsInteractive, s.requireProbeAfter.map({ publisher.lastProbe > $0 }) ?? true
                 else { throw Fault.unauthorized }
             }
-            let p = try authority.enableLocally(now: Mono.ns, permitted: true)
+            let paused = !local && publisher.approval?.paused == true
+            guard !paused || publisher.supportsPause else { throw Fault.unauthorized }
+            let p = try authority.enableLocally(now: Mono.ns, permitted: true, paused: paused)
             var reader = Reader(p.body)
             let token = try reader.read(UInt64.self)
-            try publisher.send(.grant, id: p.id, body: p.body)
+            try publisher.send(p.kind, id: p.id, body: p.body)
             if local {
                 if remember, let scope = publisher.approvalScope {
                     publisher.approval?.remember(scope.generation, peer: scope.peer)
@@ -298,11 +382,14 @@ public final class HostControl: @unchecked Sendable {
                 }
             }
             s.token = token
+            s.applied = 0
             s.authority = authority
             s.requireProbeAfter = nil
             s.consent = true
+            s.paused = paused
+            s.lastCursor = nil
         }
-        onPermission?(true)
+        onPermission?(interactive)
     }
     private func tick(_ time: UInt64) {
         guard environment.console() else { shutdown(.userSwitch); return }
@@ -323,21 +410,50 @@ public final class HostControl: @unchecked Sendable {
         if let p = authority.tick(now: time, localConsent: s.consent, permitted: true, continuingApproval: keep) {
             do { try publisher.send(p.kind, id: p.id, body: p.body) } catch { shutdown(.disconnect) }
         }
-        if authority.permission == .viewOnly { revoke(authority.lastCutoff ?? .expired, matching: authority) }
+        if !authority.hostInteractiveAuthorized { revoke(authority.lastCutoff ?? .expired, matching: authority); return }
+        if publisher.supportsPause, !s.paused, let sample = authority.cursor(now: time), sample != s.lastCursor {
+            let current = state.withLock { current in
+                guard current.authority === authority, !current.paused else { return false }
+                current.lastCursor = sample
+                return true
+            }
+            if current { try? publisher.send(.cursor, id: s.token, body: sample.wire) }
+        }
     }
-    private func receive(_ packet: Packet) {
+    private func receive(_ packet: Packet, after barrier: UInt32 = 0) {
         let s = state.snapshot
         guard !s.stopped, s.consent, let authority = s.authority else { return }
         if packet.kind == .release {
             revoke(.background, matching: authority)
             return
         }
-        if authority.receive(packet, now: Mono.ns, permitted: environment.permitted() && environment.console()),
-            packet.kind == .input || packet.kind == .motion
-        {
-            publisher?.noteInput()
+        if authority.receive(packet, now: Mono.ns, permitted: environment.permitted() && environment.console(),
+                             after: barrier) {
+            if packet.kind != .heartbeat {
+                state.withLock { if $0.authority === authority { $0.applied = packet.id } }
+            }
+            if packet.kind == .viewerInput {
+                let paused = !authority.viewerInputEnabled
+                state.withLock { current in
+                    guard current.authority === authority else { return }
+                    current.paused = paused
+                    current.lastCursor = nil
+                    if let publisher, publisher.keepsInteractive, let scope = publisher.approvalScope {
+                        publisher.approval?.setPaused(paused, generation: scope.generation, peer: scope.peer)
+                    }
+                }
+                onPermission?(interactive)
+            } else if packet.kind == .input || packet.kind == .motion {
+                if PointerMove(packet: packet, barrier: 0) != nil { trace.features.pipeline.pointer() }
+                if packet.kind == .input,
+                   case .button(_, false) = try? RemoteAction.unpack(packet, grant: s.token, geometry: authority.geometry) {
+                    publisher?.noteInput(motion: false, endDrag: true)
+                } else {
+                    publisher?.noteInput(motion: packet.kind == .motion)
+                }
+            }
         }
-        if authority.permission == .viewOnly { revoke(authority.lastCutoff ?? .expired, matching: authority) }
+        if !authority.hostInteractiveAuthorized { revoke(authority.lastCutoff ?? .expired, matching: authority) }
     }
     public func revoke(_ reason: Cutoff) { revoke(reason, matching: nil) }
 
@@ -355,12 +471,15 @@ public final class HostControl: @unchecked Sendable {
             let old = s
             s.draining += 1
             s.consent = false
+            s.paused = false
+            s.lastCursor = nil
             s.token = 0
             s.authority = nil
             return old
         }
         guard let old else { return }
         defer { state.withLock { $0.draining -= 1 } }
+        injection.cancel()
         old.authority?.revoke(reason, terminal: true)
         if old.authority?.releaseFailures ?? 0 > 0 { publisher?.approval?.forget() }
         if old.token != 0 {

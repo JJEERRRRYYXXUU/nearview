@@ -131,7 +131,7 @@ final class CompanionControls: XCTestCase {
             picture.name = title
             picture.lifetime = .keepAlways
             add(picture)
-            for name in ["Disconnect", "Switch display", "Pointer mode", "Zoom in", "Video quality"] {
+            for name in ["Interactive", "Disconnect", "Switch display", "Pointer mode", "Zoom in", "Video quality"] {
                 let target = item(name)
                 XCTAssertGreaterThanOrEqual(target.frame.width, 43.9, name)
                 XCTAssertGreaterThanOrEqual(target.frame.height, 43.9, name)
@@ -145,6 +145,8 @@ final class CompanionControls: XCTestCase {
         }
         XCTAssertTrue(app.buttons["Disconnect"].waitForExistence(timeout: 20))
         XCTAssertFalse(app.buttons["Pointer mode"].exists)
+        let locked = app.buttons["View Only (Approve on Mac)"]
+        XCTAssertTrue(locked.exists && !locked.isEnabled)
         item("Zoom in").tap()
         XCTAssertTrue(item("1×").isHittable)
         for preset in ["Data Saver", "Balanced", "Sharp Text"] {
@@ -162,6 +164,26 @@ final class CompanionControls: XCTestCase {
         let pointer = item("Remote pointer")
         XCTAssertEqual(item("Pointer mode").value as? String, "Trackpad")
         try audit("TrackpadPortrait")
+        func cycle() {
+            item("Drag").tap()
+            XCTAssertTrue(item("Drop").isHittable)
+            let pause = app.buttons["Interactive"]
+            if !pause.isHittable {
+                let screen = XCTAttachment(screenshot: XCUIScreen.main.screenshot())
+                screen.name = "PausedTarget"
+                screen.lifetime = .keepAlways
+                add(screen)
+                print("Mode button bounds", pause.frame, "enabled", pause.isEnabled, app.debugDescription)
+            }
+            XCTAssertTrue(pause.wait(for: \.isHittable, toEqual: true, timeout: 3))
+            pause.tap()
+            XCTAssertTrue(app.buttons["View Only"].waitForExistence(timeout: 3))
+            XCTAssertFalse(app.buttons["Pointer mode"].exists)
+            XCTAssertTrue(item("Zoom in").isHittable)
+            app.buttons["View Only"].tap()
+            XCTAssertTrue(item("Drag").isHittable)
+        }
+        for _ in 1...4 { cycle() }
         let center = pointer.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
         center.press(forDuration: 0.08, thenDragTo: center.withOffset(CGVector(dx: 45, dy: -12)))
         pointer.twoFingerTap()
@@ -171,6 +193,8 @@ final class CompanionControls: XCTestCase {
         item("1×").tap()
         center.tap()
         XCUIDevice.shared.orientation = .landscapeLeft
+        XCTAssertTrue(item("Interactive").isHittable)
+        cycle()
         try audit("TouchLandscape")
         item("Zoom in").tap()
         item("1×").tap()

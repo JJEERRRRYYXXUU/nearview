@@ -115,8 +115,10 @@ public protocol InputInjector: AnyObject {
     func apply(_ action: Injection) -> Bool
     /// Longer operations must not outlive the lease under which they started.
     func apply(_ action: Injection, until deadline: UInt64) -> Bool
+    func cursor(through: UInt32) -> CursorSample?
 }
 extension InputInjector {
+    public func cursor(through: UInt32) -> CursorSample? { nil }
     public func apply(_ action: Injection, until deadline: UInt64) -> Bool { apply(action) }
 }
 
@@ -140,7 +142,7 @@ public final class InputAuthority: @unchecked Sendable {
         var grant: UInt64 = 0, lastID: UInt64 = 0, expires: UInt64 = 0, limit: UInt64 = 0
         var held = [Injection](), totals = Totals()
         var challenge: UInt64 = 0, issued: UInt64 = 0, acknowledged: UInt64 = 0
-        var active = true
+        var active = true, paused = false
         var releaseFailures = 0
         var cutoff: Cutoff?
     }
@@ -156,16 +158,25 @@ public final class InputAuthority: @unchecked Sendable {
         self.trace = trace
     }
     public var held: Int { state.withLock { $0.held.count } }
-    public var permission: Permission { state.withLock { $0.grant == 0 ? .viewOnly : .interactive } }
+    public var hostInteractiveAuthorized: Bool { state.withLock { $0.grant != 0 } }
+    public var viewerInputEnabled: Bool { state.withLock { $0.grant != 0 && !$0.paused } }
+    public var permission: Permission { viewerInputEnabled ? .interactive : .viewOnly }
+    public func cursor(now: UInt64) -> CursorSample? {
+        state.withLock { s in
+            guard !s.paused, s.grant != 0, s.active, now < min(s.expires, s.limit) else { return nil }
+            return injector.cursor(through: UInt32(clamping: s.lastID))
+        }
+    }
     public var lastCutoff: Cutoff? { state.withLock { $0.cutoff } }
     public var releaseFailures: Int { state.withLock { $0.releaseFailures } }
     /// The macOS owner's physical control is the only production caller. Never reached by packet decoding.
-    public func enableLocally(now: UInt64, permitted: Bool) throws -> Packet {
+    public func enableLocally(now: UInt64, permitted: Bool, paused: Bool = false) throws -> Packet {
         try state.withLock { s in
             guard permitted, s.active, s.grant == 0, now > 0, now < UInt64.max - 300_000_000_000 else {
                 throw Fault.unauthorized
             }
             s.grant = nonce()
+            s.paused = paused
             s.lastID = 0
             s.expires = now + Self.ttl
             s.limit = now + 300_000_000_000
@@ -174,7 +185,7 @@ public final class InputAuthority: @unchecked Sendable {
             s.acknowledged = 0
             s.totals = Totals()
             s.cutoff = nil
-            return try Packet(.grant, session: session, id: nonce(), body: words(s.grant, geometry))
+            return try Packet(paused ? .pausedGrant : .grant, session: session, id: nonce(), body: words(s.grant, geometry))
         }
     }
     private func cutoff(_ reason: Cutoff, _ s: inout Lease) {
@@ -183,6 +194,11 @@ public final class InputAuthority: @unchecked Sendable {
         s.expires = 0
         s.challenge = 0
         s.cutoff = reason
+        s.paused = false
+        releaseAll(&s)
+    }
+    private func releaseAll(_ s: inout Lease) {
+        s.totals = Totals()
         for action in s.held.reversed() {
             guard let up = action.release else { continue }
             trace.metrics?.cleanup()
@@ -232,14 +248,14 @@ public final class InputAuthority: @unchecked Sendable {
             return try? Packet(.challenge, session: session, id: now, body: words(s.challenge))
         }
     }
-    @discardableResult public func receive(_ packet: Packet, now: UInt64, permitted: Bool) -> Bool {
+    @discardableResult public func receive(_ packet: Packet, now: UInt64, permitted: Bool, after barrier: UInt32 = 0) -> Bool {
         guard packet.session == session else { return false }
         return state.withLock { s -> Bool in
             if packet.kind == .release {
                 if s.grant != 0 { cutoff(.background, &s) }
                 return false
             }
-            guard [.input, .motion, .heartbeat].contains(packet.kind), canAct(&s, now, permitted) else { return false }
+            guard [.input, .motion, .heartbeat, .viewerInput].contains(packet.kind), canAct(&s, now, permitted) else { return false }
             if packet.kind == .heartbeat {
                 guard s.challenge != 0, packet.id == s.issued, now >= s.issued, now - s.issued < Self.interval,
                     packet.body == words(s.challenge)
@@ -248,7 +264,21 @@ public final class InputAuthority: @unchecked Sendable {
                 s.challenge = 0
                 return true
             }
-            guard packet.id > s.lastID else { return false }
+            guard packet.id > s.lastID, UInt64(barrier) <= s.lastID else { return false }
+            if packet.kind == .viewerInput {
+                // This operation has no path to enableLocally or to a lease renewal.
+                guard packet.body.count == 17, packet.body.prefix(16) == words(s.grant, geometry),
+                    let enabled = packet.body.last, enabled <= 1 else { return false }
+                s.lastID = packet.id
+                let paused = enabled == 0
+                if paused != s.paused {
+                    s.paused = paused
+                    releaseAll(&s)
+                    if s.releaseFailures != 0 { cutoff(.failed, &s); return false }
+                }
+                return true
+            }
+            guard !s.paused else { return false }
             trace.mark(.i3, event: packet.id, at: now)
             do {
                 let command = try RemoteAction.unpack(packet, grant: s.grant, geometry: geometry)

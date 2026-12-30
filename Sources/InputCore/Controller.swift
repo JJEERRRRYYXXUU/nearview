@@ -24,7 +24,8 @@ public final class RemoteController: @unchecked Sendable {
     private struct State {
         var generation: UInt64 = 0, token: UInt64 = 0, event: UInt64 = 0
         var motion = MotionTotal(), wheel = MotionTotal()
-        var available = true
+        var available = true, paused = false, supportsPause = false
+        var cursor: CursorSample?
     }
     private let state = Locked(State())
     private let transmit: (Packet) -> Bool
@@ -35,9 +36,30 @@ public final class RemoteController: @unchecked Sendable {
         self.trace = trace
         transmit = send
     }
-    public var interactive: Bool { state.withLock { $0.available && $0.token != 0 } }
+    public var hostInteractiveAuthorized: Bool { state.withLock { $0.available && $0.token != 0 } }
+    public var viewerInputEnabled: Bool { state.withLock { $0.available && $0.token != 0 && !$0.paused } }
+    public var interactive: Bool { viewerInputEnabled }
+    public var canToggle: Bool { state.withLock { $0.available && $0.token != 0 && $0.supportsPause } }
+    public var cursor: CursorSample? { state.snapshot.cursor }
+    public var lastEvent: UInt64 { state.snapshot.event }
+    @discardableResult public func setInputEnabled(_ enabled: Bool) -> Bool {
+        let packet = state.withLock { s -> Packet? in
+            guard s.available, s.token != 0, s.supportsPause, s.paused == enabled, s.event < .max else { return nil }
+            s.paused = !enabled
+            s.cursor = nil
+            s.motion = MotionTotal()
+            s.wheel = MotionTotal()
+            s.event += 1
+            return try? Packet(.viewerInput, session: session, id: s.event,
+                               body: words(s.token, s.generation) + Data([enabled ? 1 : 0]))
+        }
+        guard let packet else { return false }
+        guard transmit(packet) else { invalidate(); return false }
+        return true
+    }
     public func setGeometry(_ generation: UInt64) {
         state.withLock { s in
+            s.cursor = nil
             s.generation = generation
             s.token = 0
         }
@@ -48,18 +70,27 @@ public final class RemoteController: @unchecked Sendable {
             guard s.available, s.generation != 0 else { throw Fault.unauthorized }
             var reader = Reader(p.body)
             switch p.kind {
-            case .grant:
+            case .pipeline:
+                _ = try PipelineSample(wire: p.body)
+                s.supportsPause = true
+            case .cursor:
+                guard s.supportsPause, s.token == p.id, !s.paused else { return nil }
+                s.cursor = try CursorSample(wire: p.body)
+            case .grant, .pausedGrant:
+                guard p.kind == .grant || s.supportsPause else { throw Fault.unsupported }
                 let token = try reader.read(UInt64.self)
                 let geo = try reader.read(UInt64.self)
                 guard s.token == 0, token > 0, geo == s.generation else { throw Fault.stale }
                 s.token = token
+                s.paused = p.kind == .pausedGrant
+                s.cursor = nil
                 s.motion = MotionTotal()
                 s.wheel = MotionTotal()
             case .challenge:
                 guard s.token != 0 else { return nil }
                 return try Packet(.heartbeat, session: session, id: p.id, body: p.body)
             case .revoke:
-                if try reader.read(UInt64.self) == s.token { s.token = 0 }
+                if try reader.read(UInt64.self) == s.token { s.token = 0; s.cursor = nil }
             default: throw Fault.unauthorized
             }
             return nil
@@ -74,7 +105,7 @@ public final class RemoteController: @unchecked Sendable {
     /// send tells the caller to close the session and release the host ledger.
     public func primaryClick(at target: ContentPoint) -> Bool {
         let snapshot = state.snapshot
-        guard snapshot.available, snapshot.token != 0, target.generation == snapshot.generation else { return false }
+        guard snapshot.available, !snapshot.paused, snapshot.token != 0, target.generation == snapshot.generation else { return false }
         for action: RemoteAction in [.absolute(target), .button(.primary, true), .button(.primary, false)] {
             let sent = transmitAction { s in
                 guard s.token == snapshot.token && s.generation == target.generation else { return nil }
@@ -89,7 +120,7 @@ public final class RemoteController: @unchecked Sendable {
     /// with a release so a successful down never depends on a later tap.
     @discardableResult public func sequence(_ actions: [RemoteAction]) -> Bool {
         let original = state.snapshot
-        guard original.available, original.token != 0, (1...10).contains(actions.count) else { return false }
+        guard original.available, !original.paused, original.token != 0, (1...10).contains(actions.count) else { return false }
         for action in actions {
             guard
                 transmitAction({ current in
@@ -111,7 +142,7 @@ public final class RemoteController: @unchecked Sendable {
     private func transmitAction(_ prepare: (inout State) -> RemoteAction?) -> Bool {
         let now = Mono.ns
         let message = state.withLock { s -> Packet? in
-            guard s.available, s.token != 0, s.event < UInt64.max, let action = prepare(&s) else { return nil }
+            guard s.available, !s.paused, s.token != 0, s.event < UInt64.max, let action = prepare(&s) else { return nil }
             s.event += 1
             return try? action.message(session: session, grant: s.token, geometry: s.generation, event: s.event)
         }
@@ -132,6 +163,7 @@ public final class RemoteController: @unchecked Sendable {
     public func invalidate() {
         state.withLock {
             $0.token = 0
+            $0.cursor = nil
             $0.available = false
         }
     }

@@ -7,6 +7,7 @@ use crate::pairing::Pin;
 pub struct InteractiveLease {
     scope: Option<(u64, Pin)>,
     ended: bool,
+    paused: bool,
 }
 
 impl InteractiveLease {
@@ -16,6 +17,7 @@ impl InteractiveLease {
             return false;
         }
         self.scope = Some((generation, peer));
+        self.paused = false;
         true
     }
 
@@ -27,7 +29,19 @@ impl InteractiveLease {
         }
         self.scope.is_some()
     }
+    /// Local mode belongs to an existing lease. It cannot create or extend one.
+    pub fn set_paused(&mut self, generation: u64, peer: Pin, paused: bool) -> bool {
+        if !self.permits(generation, peer) {
+            return false;
+        }
+        self.paused = paused;
+        true
+    }
+    pub fn paused(&self) -> bool {
+        self.paused
+    }
     pub fn forget(&mut self) {
+        self.paused = false;
         self.scope = None;
     }
     pub fn finish(&mut self) {

@@ -105,6 +105,33 @@ class PreviewTest {
         }
     }
 
+    @Test fun roleButtonRequiresMacApprovalAndResumesFromPausedGrant() {
+        Robolectric.buildActivity(Activity::class.java).setup().use { controller ->
+            val calls = mutableListOf<String>()
+            val session = Proxy.newProxyInstance(javaClass.classLoader, arrayOf(SessionInterface::class.java)) { _, method, _ ->
+                calls += method.name.substringBefore('-')
+                null
+            } as SessionInterface
+            val page = SessionScreen(Ui(controller.get()), {}, {}, {}, {})
+            page.attached(Controls(session), SessionEvent.Connected(960u, 540u, 1u, false, true))
+            val pill = page.root.button("View Only (Approve on Mac)")
+            assertFalse(pill.isEnabled)
+            var epoch = 17uL
+            page.reflect(SessionEvent.Access(epoch, emptyList(), false, true))
+            repeat(5) {
+                assertTrue(page.root.button("Interactive").performClick())
+                assertFalse(pill.isEnabled || page.screen.isClickable)
+                page.reflect(SessionEvent.Access(++epoch, emptyList(), true, true))
+                assertTrue(page.root.button("View Only").performClick())
+                page.reflect(SessionEvent.Access(++epoch, emptyList(), false, true))
+                assertTrue(page.screen.isClickable)
+            }
+            page.reflect(SessionEvent.Access(0u, emptyList(), false, false))
+            assertTrue(!pill.isEnabled && !page.screen.isClickable)
+            assertEquals(10, calls.count { it == "setInputEnabled" })
+        }
+    }
+
     @Test fun externalKeysStayInsideAnApprovedSession() {
         Robolectric.buildActivity(Activity::class.java).setup().use { controller ->
             val calls = mutableListOf<Pair<String, List<Any?>>>()
@@ -118,7 +145,7 @@ class PreviewTest {
                 KeyEvent(10, 11, if (down) KeyEvent.ACTION_DOWN else KeyEvent.ACTION_UP,
                     code, repeat, 0, device, 0, 0, InputDevice.SOURCE_KEYBOARD))
             assertFalse(key(KeyEvent.KEYCODE_ESCAPE, true))
-            page.reflect(SessionEvent.Access(7u, emptyList()))
+            page.reflect(SessionEvent.Access(7u, emptyList(), false, true))
             assertFalse(key(KeyEvent.KEYCODE_TAB, true, device = -1))
             assertTrue(calls.isEmpty())
             for (code in listOf(KeyEvent.KEYCODE_META_LEFT, KeyEvent.KEYCODE_F12, KeyEvent.KEYCODE_ESCAPE)) {
@@ -133,7 +160,7 @@ class PreviewTest {
             key(KeyEvent.KEYCODE_SHIFT_LEFT, true)
             page.release()
             assertEquals("releaseHeld", calls.last().first)
-            page.reflect(SessionEvent.Access(0u, emptyList()))
+            page.reflect(SessionEvent.Access(0u, emptyList(), false, true))
             assertFalse(key(KeyEvent.KEYCODE_SHIFT_LEFT, false))
         }
     }
@@ -156,23 +183,25 @@ class PreviewTest {
                 assertTrue(page.root.button("Quality").visibility == View.GONE)
                 page.quality(SessionEvent.Quality(1u, 2880u, 1800u, 2560u, 1600u, 20u, 3u), true)
                 page.rates(true, 7500u, 12000u)
-                page.reflect(SessionEvent.Access(i.toULong() + 1uL, emptyList()))
+                page.reflect(SessionEvent.Access(i.toULong() + 1uL, emptyList(), false, true))
                 assertTrue(input.interactive && input.held.isEmpty())
                 assertTrue(page.root.button("Trackpad").contentDescription.contains("Touch"))
                 assertTrue(page.root.button("Hide").isEnabled)
-                page.reflect(SessionEvent.Access(i.toULong() + 1uL, listOf(227u)))
+                page.reflect(SessionEvent.Access(i.toULong() + 1uL, listOf(227u), false, true))
                 if (i == 0) {
                     capture(page.root, 390, 820, "quality")
                     assertTrue(page.root.button("Quality").contentDescription.contains("Sharp Text"))
+                    page.pipeline(SessionEvent.Pipeline(true, 1u, 7800u, 3u, 57u, 7000u, 59u), 2400u, 2u)
                     page.showReport()
                     val reading = page.root.nodes().filterIsInstance<TextView>().single { it.text.contains("Capture 2880") && it.text.contains("Ceiling") }
                     assertTrue(listOf("HEVC", "7500 kb/s", "Decode 2560×1600", "Text refined").all { reading.text.contains(it) })
+                    assertTrue(listOf("Send queue 1 frame", "Stale 5", "57 fps", "Datagram 59 Hz").all { reading.text.contains(it) })
                     capture(page.root, 390, 820, "report")
                     page.dismiss()
                 }
                 prefs = page.layout()
                 page.release()
-                page.reflect(SessionEvent.Access(0u, emptyList()))
+                page.reflect(SessionEvent.Access(0u, emptyList(), false, true))
                 assertTrue(input.held.isEmpty() && !input.interactive)
             }
             assertTrue(calls.count { it == "releaseHeld" } >= 5)
@@ -208,10 +237,10 @@ class PreviewTest {
             assertFalse(calls.any { it.startsWith("pointer") })
             page.displays(inventory)
             assertFalse(page.screen.isClickable)
-            page.reflect(SessionEvent.Access(11u, emptyList()))
+            page.reflect(SessionEvent.Access(11u, emptyList(), false, true))
             page.root.button("Touch").performClick()
             assertTrue(page.root.button("Trackpad").contentDescription.contains("Touch"))
-            page.reflect(SessionEvent.Access(11u, listOf(224u,225u)))
+            page.reflect(SessionEvent.Access(11u, listOf(224u,225u), false, true))
             page.expand(true)
             page.path(true, 103u)
             capture(page.root, 390, 820, "controls")
@@ -231,10 +260,10 @@ class PreviewTest {
             assertFalse(page.root.button("Ctrl").isSelected)
             assertTrue(calls.any { it.startsWith("releaseHeld") })
             calls.clear()
-            page.reflect(SessionEvent.Access(11u, listOf(225u)))
+            page.reflect(SessionEvent.Access(11u, listOf(225u), false, true))
             page.root.button("Hide").performClick()
             assertTrue(calls.any { it.startsWith("releaseHeld") })
-            page.reflect(SessionEvent.Access(11u, emptyList()))
+            page.reflect(SessionEvent.Access(11u, emptyList(), false, true))
             page.expand(true)
             capture(page.root, 820, 360, "landscape")
             page.root.button("Disconnect").performClick()
@@ -267,7 +296,7 @@ class PreviewTest {
             capture(page.root, 320, 590, "large-view")
             assertEquals("Disconnect", page.root.button("End").contentDescription)
             assertTrue(page.root.button("End").right <= dark.dp(320))
-            page.reflect(SessionEvent.Access(4u, listOf(225u)))
+            page.reflect(SessionEvent.Access(4u, listOf(225u), false, true))
             page.expand(true)
             capture(page.root, 320, 590, "large-controls")
             capture(page.root, 640, 275, "large-landscape")

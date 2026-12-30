@@ -25,6 +25,15 @@ import TransportCore
     }
     @Published var sendClicks = false
     @Published private(set) var interactive = false
+    @Published private(set) var canToggleInput = false
+    var inputLabel: String { interactive ? "Interactive" : canToggleInput ? "View Only" : "View Only (Approve on Mac)" }
+    func toggleInput() {
+        guard canToggleInput, NSApp.isActive, !minimized, let actions else { return }
+        _ = actions.setInputEnabled(!interactive)
+        interactive = actions.viewerInputEnabled
+        canToggleInput = actions.canToggle
+        status = access
+    }
     private var actions: RemoteController?
     var canOfferClicks: Bool { LAN.validCandidate(host) }
     private var access: String { interactive ? "Interactive" : "View Only" }
@@ -171,13 +180,14 @@ import TransportCore
                 stream.onControl = { [weak self, weak source, weak stream] packet in
                     guard let source else { throw Fault.closed }
                     try source.receive(packet)
-                    guard packet.kind != .challenge else { return }
+                    guard packet.kind != .challenge, packet.kind != .cursor else { return }
                     DispatchQueue.main.async {
                         guard let self, let stream, self.receiver === stream else { return }
                         guard NSApp.isActive, !self.minimized else {
                             self.leaveForeground()
                             return
                         }
+                        self.canToggleInput = source.canToggle
                         self.interactive = source.interactive
                         self.status = self.access
                     }
@@ -202,6 +212,7 @@ import TransportCore
                     guard let self, let stream, self.receiver === stream else { return }
                     self.returning.connected(endpoint, generation: stream.sharingGeneration)
                     self.reconnecting = false
+                    self.canToggleInput = false
                     self.interactive = false
                     self.tools.attach(stream)
                     self.geometry = view
@@ -254,6 +265,7 @@ import TransportCore
         tools.detach()
         actions?.invalidate()
         actions = nil
+        canToggleInput = false
         interactive = false
         timer?.invalidate()
         timer = nil
@@ -364,19 +376,31 @@ struct MacSession: View {
             .overlay(alignment: .topLeading) {
                 if model.showHUD {
                     GeometryReader { space in
-                        TelemetryHUD(model: model, trace: trace, compact: space.size.height < 330).padding(12)
+                        TelemetryHUD(model: model, trace: trace, compact: space.size.height < 510).padding(12)
                     }
                 }
             }
-            HStack {
-                let icon = model.interactive ? "cursorarrow.rays" : "lock.fill"
+            HStack(spacing: 6) {
+                Button(action: model.toggleInput) {
+                    if !model.canToggleInput && !model.interactive {
+                        Text(model.inputLabel).font(.subheadline.weight(.semibold))
+                    } else {
+                        Label(model.inputLabel, systemImage: model.interactive ? "cursorarrow.rays" : "eye")
+                            .font(.subheadline.weight(.semibold))
+                    }
+                }
+                .buttonStyle(.bordered).buttonBorderShape(.capsule)
+                .tint(model.interactive ? .orange : .accentColor)
+                .fixedSize().layoutPriority(1)
+                .disabled(!model.canToggleInput)
+                .accessibilityLabel(model.inputLabel)
+                .help(model.canToggleInput ? (model.interactive ? "Pause control" : "Resume control") : model.inputLabel)
                 ViewThatFits(in: .horizontal) {
-                    Label(model.status, systemImage: icon).fixedSize()
-                    Label(model.compactStatus, systemImage: icon).fixedSize()
-                    Label(model.interactive ? "Interactive" : "View Only", systemImage: icon)
-                }.foregroundStyle(model.interactive ? Color.orange : Color.primary)
-                    .monospacedDigit().accessibilityLabel(model.status).help(model.status)
-                Spacer()
+                    Text(model.status.components(separatedBy: " · ").dropFirst().joined(separator: " · ")).fixedSize()
+                    // EmptyView is omitted from the candidates by ViewBuilder.
+                    Color.clear.frame(width: 0, height: 1).accessibilityHidden(true)
+                }.monospacedDigit().help(model.status).layoutPriority(-1)
+                Spacer(minLength: 0)
                 if let list = model.displays {
                     DisplaySwitcher(list) { id in model.receiver?.selectDisplay(id) }
                 }
@@ -384,8 +408,8 @@ struct MacSession: View {
                     QualitySwitcher(quality) { model.receiver?.selectQuality($0) }
                 }
                 SessionOptions(model.tools)
-                Button("Disconnect", action: model.disconnect).keyboardShortcut(.cancelAction)
-            }.padding(14).background(.bar)
+                Button("Disconnect", action: model.disconnect).keyboardShortcut(.cancelAction).fixedSize()
+            }.padding(.horizontal, 10).padding(.vertical, 14).background(.bar)
         }.frame(minWidth: 480, minHeight: 320)
             .toolbar {
                 ToolbarItemGroup(placement: .primaryAction) {

@@ -99,6 +99,10 @@ V means viewer, H means host. The payload column lists fields in wire order. The
 | 35 | SelectQuality | V → H | current geometry generation | preset u8 |
 | 36 | QualityStatus | H → V | corresponding geometry generation | preset u8, capture width and height u16 each, coded width and height u16 each, Mb/s ceiling u8, detail u8 |
 | 37 | PictureReady | V → H | decoded geometry generation | empty |
+| 38 | ViewerInput | V → H | next event ID | grantToken u64, geometryGeneration u64, enabled bool |
+| 39 | Pipeline | either | offer or probe ID | bounded 19-byte sample below |
+| 40 | Cursor | H → V | current grant token | normalized x and y u32, display width and height in points u16, through u32 |
+| 41 | PausedGrant | H → V | nonce | grantToken u64, geometryGeneration u64 |
 
 A graceful close message is optional. End of stream, cancellation, path failure or a watchdog expiry also ends the session. A best-effort final release gets up to 80 ms before local cancellation. It is never the only means of releasing input.
 
@@ -151,7 +155,7 @@ Keep the session, sharing generation, frame numbering and Opus stream. Even a sa
 
 Use the smaller of the preset and host ceilings. The capture fields describe backing pixels, each 64–16384. Fit their aspect ratio within the oriented box without upscaling. Round to the nearest even sample without exceeding either input axis. Reject inconsistent sizes, invalid presets, ceilings or detail values. Detail is 0 off (Data Saver only), 1 waiting for stillness, 2 deferred, 3 refined or 4 skipped. A refined status describes a sent update. Receiver decoding and presentation are separate measurements.
 
-Send kind 35 on feedback only after confirmation. Ignore a stale generation. A change uses the existing authorized source and control fence. Send kind 36 immediately before replacement geometry and again for detail transitions, ordered with video. Its coded dimensions and ceiling must match the configuration. A same-size initial selection may keep the initial generation. A viewer sends kind 37 once its decoder has produced output for that generation. A normal ACK can also retire a dropped frame, so it cannot open this gate for negotiated quality. Stale ready messages do nothing. None of these messages conveys approval or expands display access.
+Send kind 35 on feedback only after confirmation. Ignore a stale generation. A change uses the existing authorized source and control fence. Send kind 36 immediately before replacement geometry and again for detail transitions, ordered with video. Its ceiling must match the configuration. Its coded size describes the full-quality mapping. Only a confirmed pipeline may temporarily use the smaller motion size below. A same-size initial selection may keep the initial generation. A viewer sends kind 37 once its decoder has produced output for that generation. A normal ACK can also retire a dropped frame, so it cannot open this gate for negotiated quality. Stale ready messages do nothing. None of these messages conveys approval or expands display access.
 
 ## Sharing lifetime
 
@@ -165,11 +169,35 @@ The Mac starts every new share in **View Only**. A local **Allow Interactive** a
 
 Disconnect, background, transport loss and display replacement invalidate the old grant, flush the held ledger and block input. The same paired viewer can reconnect manually or automatically during this same attended share. Once the new target and first picture are ready, the Mac rechecks permission and local safety, then issues a new token. Clipboard consent and held actions never return. A mismatched identity or generation cannot use the binding. **Switch to View Only**, Stop, unpairing, quitting, loss of posting permission, lock and other host safety cutoffs cancel approval. A new Start always requires a new local decision.
 
+### Viewer pause and resumption
+
+A new share has no host authorization and no active viewer input. Grant 10 enables both. On a [negotiated pipeline](#pointer-and-pipeline-negotiation) a viewer can disable its own input with kind 38. Stop local admission immediately, discard pending motion and clear local held state. The host requires the current session, token, geometry, a strictly newer event ID and a valid live grant. On pause it releases held buttons and keys in reverse order, zeroes cumulative motion and scroll, and refuses all further actions. Heartbeats continue under the same deadline rules. An enabled message can resume only this valid authorization. Neither value can mint, extend or recover a grant. A failed release ends permission.
+
+A retained approval remembers the pause for that generation and authenticated viewer. A new picture and successful safety checks permit a new PausedGrant on reconnect or display change. The viewer stays in View Only until explicitly resumed. A peer without this extension cannot silently inherit a paused grant. Mac revocation, Stop and the safety cutoffs above remove that authority regardless of the viewer's selection.
+
 ## Independent feedback
 
 On v1/v2, if `feedback_stream_v1` is selected, the viewer opens one additional bidirectional stream 0 on a new `nearview/2` QUIC connection with the same route checks and mutual certificate pins. The first message is kind 28 with the primary session generation and ID 1. The host verifies and echoes it. Wait for this echo before opening optional audio. A wrong role, session mismatch, repeat join, failure or four-second join timeout ends the session. Without this bit there is no feedback connection. Never guess support from RTT.
 
-After the join, put probes, echoes, grants, challenges, heartbeats, input, motion, release, revoke, featureStats, pathStats, endSharing, audioStats display messages, SelectQuality and PictureReady exclusively on the feedback stream (kinds 6, 7, 10–16, 18, 19, 24, 27, 30–35 and 37). Leave QualityStatus, media, ACKs, refresh requests and clipboard messages on the primary. Preserve every direction, per-message capability and input-lease check. Without the bit send these messages on the original primary stream. A QUIC keepalive protects a quiet primary and a silent audio stream. Application liveness still depends on session traffic.
+After the join, put probes, echoes, grants, challenges, heartbeats, input, motion, release, revoke, featureStats, pathStats, endSharing, audioStats, display messages, SelectQuality, PictureReady and confirmed kinds 38–41 on the feedback stream (kinds 6, 7, 10–16, 18, 19, 24, 27, 30–35 and 37–41). Leave QualityStatus, media, ACKs, refresh requests and clipboard messages on the primary. Preserve every direction, per-message capability and input-lease check. Without the bit, omit kinds 38–41 and send the remaining negotiated messages on the original primary stream. A QUIC keepalive protects a quiet primary and a silent audio stream. Application liveness still depends on session traffic.
+
+### Pointer and pipeline negotiation
+
+With session state and static refinement selected, a viewer may send a separate valid kind 24 feature report with ID `0x4e56504950450100` plus bit zero for datagram support. Earlier implementations consume the normal counters and ignore this opaque ID. A matching host replies with kind 39, confirming the extension and the intersection of both datagram capabilities. Without confirmation use the previous grant and reliable motion behavior. The quality offer remains independent. Never infer authorization from statistics.
+
+The [Swift](Sources/SharedProtocol/Pipeline.swift) and [Rust](Core/nearview-core/src/pipeline.rs) kind 39 sample is version 1 u8, datagrams bool, local send depth u8 (0–2), local codec µs u32 (0–5,000,000), stale frames u32, fps u16 (0–240), video kb/s u32 (0–1,000,000) and pointer Hz u16 (0–1,000). The host sends a sample alongside probe responses and the viewer returns its own counters. When a LAN viewer omits the independent feedback stream, these reports use the primary reliable stream. Codec times are local intervals. Send depth measures the current write separately from completed writes awaiting acknowledgment. Cursor and input contents never enter the report.
+
+The v3 viewer may use one 25-byte QUIC DATAGRAM per display tick for continuous pointer updates. The authenticated connection supplies session identity. Use network byte order and no NVW1 header.
+
+| Offset | Field |
+|---:|---|
+| 0 | Action u8, 4 absolute or 5 relative |
+| 1 | Current grant token u64, unique to the live geometry |
+| 9 | Event sequence u32, strictly increasing |
+| 13 | Last preceding reliable input event ID u32 or zero |
+| 17, 21 | Two i32 values, normalized millionths for absolute or cumulative 1/64 points for relative |
+
+Reject malformed, duplicate, older, expired, paused or wrong-grant moves. Drop a move arriving ahead of its reliable barrier. The next absolute point or cumulative total repairs the gap. A reliable copy with the same event ID precedes any discrete transition or change of pointing mode and follows 65 ms of silence. The host deduplicates both paths. If the path declines datagrams or a value no longer fits, continue on reliable kind 14 without wrapping. Buttons, keys, text, scroll, pause, resume and release always use ordered delivery. Kind 40 reports changed positions on the host tick, at most 20 Hz. Its coordinates use absolute millionths and its final field reports the last applied event. Ignore stale corrections during newer local motion.
 
 ## Live counters
 
@@ -248,13 +276,15 @@ Append each parameter set in order as length u16 and that many raw NAL bytes, in
 
 Each picture starts with the 9-byte sequence and sync prefix. It carries 5 to 4,194,304 bytes of access-unit data. Each of at most 1,024 NAL units is length u32 followed by its bytes. H.264 accepts types 1, 5, 6, 9, 12. HEVC accepts 0–31, 35, 38, 39, 40. At least one coded slice is required. A sync indication must agree with an H.264 IDR type 5 or HEVC IDR type 19 or 20. Send parameter sets only through config. Frame IDs are positive, below 2⁶³−1 and increase in capture order. They may skip when raw frames are superseded.
 
-Coded sequence begins at one and advances on admission, including for a unit subsequently lost in a test. Local preflight rejects consume no sequence. After withholding a reference, start the next transmitted chain with a complete IDR. A new configuration invalidates prediction. Until an IDR arrives, a gap or decode failure suppresses dependent pictures and schedules a refresh. Both [receiver and sender](Sources/TransportCore/Delivery.swift) limit refresh work to once per 250 ms. An ack retires a matching outstanding frame after a decode attempt or deliberate dependency skip. An ack says nothing about display time. At most three LAN pictures or one to five WAN pictures await acknowledgements. WAN permits one active paced picture and no queue of encoded successors. New raw frames can be skipped while the window is full. The host ends a session if an ack is over two seconds late.
+Coded sequence begins at one and advances on admission, including for a unit subsequently lost in a test. Local preflight rejects consume no sequence. After withholding a reference, start the next transmitted chain with a complete IDR. A new configuration invalidates prediction. Until an IDR arrives, a gap or decode failure suppresses dependent pictures and schedules a refresh. Both [receiver and sender](Sources/TransportCore/Delivery.swift) limit refresh work to once per 250 ms. An ack retires a matching outstanding frame after a decode attempt or deliberate dependency skip. An ack says nothing about display time. At most two pictures await acknowledgments on any path, reduced to one under severe queue inflation. Permit one active write and no encoded successors. New raw frames can be skipped while the window is full. The host ends a session if an ack is over two seconds late.
 
-Live delivery is ordered and reliable. The deadline experiment expires aged units **before** QUIC submission. It cannot remove an already submitted stream range. Neither revision uses QUIC DATAGRAM.
+Live delivery is ordered and reliable. The deadline experiment expires aged units **before** QUIC submission. It cannot remove an already submitted stream range. Video never uses the pointer datagram path.
 
 ### Settled video
 
-With `static_text_refine_v1`, Sharp Text and Balanced wait 180 ms after the last activity. The 50 ms watchdog checks for a drained delivery window, then schedules one bounded residual from the most recent dirty image. WAN uses 60 ms of target, rounded down to 1,200-byte payloads and clamped to 15–80 payloads. Actual bytes are paced. Sustained queue pressure defers the pass until fresh observations clear it. The previous 800 ms discard timer is gone. A new dirty capture supersedes the pass. An oversized residual is withheld and requires a clean prediction chain before further motion. Data Saver disables the pass. Use a fresh frame ID and coded sequence, the usual picture and ACK rules and no second capture event.
+After both pipeline and quality confirmation, only one smaller size is legal during interaction. Apply the Balanced fit to the selected Sharp Text size, or the Data Saver fit to the selected Balanced size, with the same even rounding. Data Saver stays at its own size. A coded size change requires a new config and a complete IDR. Keep the display mapping, authorization, geometry generation, source pixel buffer and reliable sequence intact. A quiet source can restore native quality from that buffer before sending its residual. Do not use an arbitrary decoder size as an input coordinate system.
+
+With `static_text_refine_v1`, Sharp Text and Balanced normally wait 180 ms after the last activity. After returning from motion scaling, use a 135 ms quiet interval to leave time for paced delivery. A timer or the last acknowledgment checks for a drained delivery window, then schedules one bounded residual from the most recent dirty image. WAN uses 60 ms of target, rounded down to 1,200-byte payloads and clamped to 15–80 payloads. Actual bytes are paced. Sustained queue pressure defers the pass until fresh observations clear it. The previous 800 ms discard timer is gone. A new dirty capture supersedes the pass. An oversized residual is withheld and requires a clean prediction chain before further motion. Data Saver disables the pass. Use a fresh frame ID and coded sequence, the usual picture and ACK rules and no second capture event.
 
 With `idle_power_save_v1`, suppress unchanged video after the first capture. Once settled and acknowledged, enter idle. Continue probes, input lease checks and optional audio. The next changed frame immediately resumes normal processing. Accepted input wakes the state without manufacturing a duplicate picture. A refresh request can force a rate-limited recovery IDR from cached pixels even while stationary. The v1 encoded counter counts only fresh captures.
 

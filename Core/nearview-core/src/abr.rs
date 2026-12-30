@@ -376,19 +376,19 @@ impl PathController {
             .clamp(2, cap)
     }
 
+    /// Additionally cap live traffic, including writes accepted by QUIC
+    /// that have not yet reached the far end of a constrained path.
+    pub fn send_limit(&self) -> u32 {
+        self.flight_limit().min(2)
+    }
     /// Only an unencoded capture can be replaced. A failed coded reference
     /// needs a refresh and is never silently skipped on the decode path.
     pub fn permits(&mut self, job: Capture, pacer: &mut Pacer, now: u64) -> bool {
-        if job.frame == 0
-            || job.newest == 0
-            || (job.reason != Reason::Capture && job.newest != job.frame)
-        {
+        if job.frame == 0 || job.newest == 0 || job.writing || job.newest != job.frame {
             return false;
         }
         if let Some(budget) = self.budget() {
-            if job.newest > job.frame
-                || job.writing
-                || job.pending >= self.flight_limit()
+            if job.pending >= self.send_limit()
                 || job.queue_ms >= 35.
                 || !self.can_send(job.in_flight)
                 || !pacer.available(budget, now, job.needs_sync)
@@ -396,7 +396,7 @@ impl PathController {
             {
                 return false;
             }
-        } else if job.pending >= 3 {
+        } else if job.pending >= self.send_limit() {
             return false;
         }
         job.reason != Reason::Refine
@@ -498,5 +498,59 @@ impl Pacer {
         }
         self.history.push_back((now, bytes));
         true
+    }
+}
+
+/// Only one smaller aspect-fit rung is legal. Motion never changes the
+/// authorized display mapping or raises the negotiated bandwidth ceiling.
+pub fn motion_size(
+    preset: crate::quality::Preset,
+    view: crate::wire::Geometry,
+) -> Option<crate::wire::Geometry> {
+    use crate::quality::Preset;
+    let limit = match preset {
+        Preset::SharpText => Preset::Balanced,
+        Preset::Balanced => Preset::DataSaver,
+        Preset::DataSaver => return None,
+    };
+    let (width, height) = limit.fitted(view.width, view.height).ok()?;
+    let scaled = crate::wire::Geometry::new(view.generation, width, height).ok()?;
+    (scaled != view).then_some(scaled)
+}
+
+impl Budget {
+    pub fn motion(self, preset: crate::quality::Preset, constrained: bool) -> Self {
+        if !constrained {
+            return self;
+        }
+        use crate::quality::Preset;
+        let percent = match preset {
+            Preset::SharpText => 85,
+            Preset::Balanced => 75,
+            Preset::DataSaver => 65,
+        };
+        Self::new(self.kbps() * percent / 100)
+    }
+}
+
+#[test]
+fn motion_budget_restores_full_still_ceiling_and_mapping() {
+    use crate::{quality::Preset, wire::Geometry};
+    let g = Geometry::new(31, 2476, 1600).unwrap();
+    let scaled = motion_size(Preset::SharpText, g).unwrap();
+    assert_eq!(
+        (scaled.generation, scaled.width, scaled.height),
+        (31, 1672, 1080)
+    );
+    assert!(motion_size(Preset::DataSaver, g).is_none());
+    let b = Budget::new(7000);
+    for (preset, rate) in [
+        (Preset::SharpText, 5950),
+        (Preset::Balanced, 5250),
+        (Preset::DataSaver, 4550),
+    ] {
+        assert_eq!(b.motion(preset, true).kbps(), rate);
+        assert!(b.motion(preset, true).picture_bytes() < b.picture_bytes());
+        assert_eq!(b.motion(preset, false).kbps(), 7000);
     }
 }

@@ -77,6 +77,24 @@ struct PhoneScene: View {
     var rendererReady: Bool { path != .metal || metalState == .ready }
     @Published var record = false
     @Published var interactive = false
+    @Published private(set) var canToggleInput = false
+    var inputLabel: String { interactive ? "Interactive" : canToggleInput ? "View Only" : "View Only (Approve on Mac)" }
+    func reflect(_ remote: RemoteController) {
+        controller = remote
+        canToggleInput = remote.canToggle
+        interactive = remote.viewerInputEnabled
+        policy.apply(interactive ? .localGrant : .revoke)
+        input.use(interactive ? remote : nil)
+        if interactive, let cursor = remote.cursor { input.reconcile(cursor) }
+    }
+    func toggleInput() {
+        guard canToggleInput, let controller else { return }
+        guard controller.setInputEnabled(!interactive) else {
+            if !controller.hostInteractiveAuthorized { reflect(controller) }
+            return
+        }
+        reflect(controller)
+    }
     let input = PhoneInput()
     let tools = SessionTools()
     @Published var viewport = ViewportState()
@@ -340,15 +358,18 @@ struct PhoneScene: View {
             stream?.send(p.kind, id: p.id, body: p.body) ?? false
         }
         controller = remote
+        input.pointerFPS = { [weak stream] in stream?.pointerFPS ?? 60 }
         stream.onControl = { [weak self, weak stream, weak remote] packet in
             guard let remote else { throw Fault.closed }
             try remote.receive(packet)
             guard packet.kind != .challenge else { return }
             DispatchQueue.main.async {
                 guard let self, let stream, self.receiver === stream, !self.veiled else { return }
-                self.interactive = remote.interactive
-                self.policy.apply(self.interactive ? .localGrant : .revoke)
-                self.input.use(self.interactive ? remote : nil)
+                if packet.kind == .cursor {
+                    if self.interactive, let sample = remote.cursor { self.input.reconcile(sample) }
+                } else if packet.kind != .pipeline || remote.hostInteractiveAuthorized {
+                    self.reflect(remote)
+                }
             }
         }
         stream.onQuality = { [weak self, weak stream] value in
@@ -384,6 +405,7 @@ struct PhoneScene: View {
                 self.reconnecting = false
                 self.policy.apply(.connected)
                 self.interactive = false
+                self.canToggleInput = false
                 self.input.use(nil)
                 self.viewport = ViewportState()
                 self.tools.attach(stream)
@@ -442,6 +464,7 @@ struct PhoneScene: View {
         controller = nil
         input.setOptionsVisible(false)
         interactive = false
+        canToggleInput = false
         policy.apply(.disconnected)
         timer?.invalidate()
         timer = nil
@@ -708,19 +731,31 @@ struct RemoteScreen: View {
     var body: some View {
         VStack(spacing: 0) {
             HStack(spacing: 6) {
-                let role = model.interactive ? "Interactive" : "View Only"
-                Group {
-                    if textSize.isAccessibilitySize && (model.displays?.displays.count ?? 0) > 1 {
-                        Text(role).font(.subheadline.bold()).fixedSize(horizontal: false, vertical: true)
-                    } else {
-                        Label {
-                            Text(role)
-                        } icon: {
-                            Image(systemName: model.interactive ? "cursorarrow" : "eye")
-                                .foregroundStyle(model.interactive ? Color.nearviewControl : Color.primary)
-                        }.font(.headline).fixedSize(horizontal: false, vertical: true)
+                Button(action: model.toggleInput) {
+                    VStack(alignment: .leading, spacing: 1) {
+                        HStack(spacing: 5) {
+                            if !textSize.isAccessibilitySize || model.displays == nil {
+                                Image(systemName: model.interactive ? "cursorarrow.rays" : "eye")
+                                    .foregroundStyle(model.interactive ? Color.nearviewControl : Color.primary)
+                            }
+                            Text(model.interactive ? "Interactive" : "View Only")
+                                .font(.subheadline.bold()).fixedSize(horizontal: false, vertical: true)
+                        }
+                        if !model.canToggleInput && !model.interactive {
+                            Text("Approve on Mac").font(.caption.weight(.medium)).fixedSize(horizontal: false, vertical: true)
+                        }
                     }
-                }.dynamicTypeSize(...DynamicTypeSize.xxxLarge).accessibilityShowsLargeContentViewer()
+                    .padding(.horizontal, 10).padding(.vertical, 5)
+                    .foregroundStyle(Color.primary)
+                    .background(Color(uiColor: .secondarySystemBackground), in: RoundedRectangle(cornerRadius: 13))
+                    .frame(minWidth: 44, minHeight: 44).contentShape(.rect)
+                }
+                .buttonStyle(.plain).disabled(!model.canToggleInput)
+                .dynamicTypeSize(...DynamicTypeSize.xxLarge).accessibilityShowsLargeContentViewer()
+                .accessibilityLabel(model.inputLabel)
+                .accessibilityHint(model.canToggleInput
+                    ? (model.interactive ? "Pause control and release held keys and buttons" : "Resume control")
+                    : "Control requires permission on the Mac")
                 Spacer(minLength: 0)
                 if let list = model.displays {
                     DisplaySwitcher(list) { id in

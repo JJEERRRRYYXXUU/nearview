@@ -33,6 +33,7 @@ kinds! {
     FeedbackJoin=28=>0..=0, Sharing=29=>8..=8, EndSharing=30=>0..=0, AudioStats=31=>55..=55,
     DisplayInventory=32=>16..=481, SelectDisplay=33=>4..=4, DisplaySwitched=34=>10..=10,
     SelectQuality=35=>1..=1, QualityStatus=36=>11..=11, PictureReady=37=>0..=0,
+    ViewerInput=38=>17..=17, Pipeline=39=>19..=19, Cursor=40=>16..=16, PausedGrant=41=>16..=16,
 }
 
 #[derive(Debug, Clone, Copy, Eq, PartialEq)]
@@ -49,7 +50,7 @@ pub enum Channel {
 
 impl Kind {
     pub fn feedback(self) -> bool {
-        matches!(self as u8, 6 | 7 | 10..=16 | 18 | 19 | 24 | 27 | 30..=35 | 37)
+        matches!(self as u8, 6 | 7 | 10..=16 | 18 | 19 | 24 | 27 | 30..=35 | 37..=41)
     }
     pub fn channel(self, separate_feedback: bool) -> Channel {
         if matches!(self, Self::AudioJoin | Self::Opus) {
@@ -62,8 +63,8 @@ impl Kind {
     }
     pub fn from(self, sender: Sender) -> bool {
         match self as u8 {
-            9 | 24..=29 | 31 => true,
-            1 | 5 | 6 | 8 | 12..=15 | 18 | 22 | 33 | 35 | 37 => sender == Sender::Viewer,
+            9 | 24..=29 | 31 | 39 => true,
+            1 | 5 | 6 | 8 | 12..=15 | 18 | 22 | 33 | 35 | 37 | 38 => sender == Sender::Viewer,
             _ => sender == Sender::Host,
         }
     }

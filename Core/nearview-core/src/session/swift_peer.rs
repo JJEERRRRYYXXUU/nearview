@@ -154,6 +154,8 @@ struct Playback {
     epoch: u64,
     held: Vec<Control>,
     last_frame: u64,
+    paused: bool,
+    toggle: bool,
 }
 impl Playback {
     fn until(&mut self, viewer: &Viewer, done: impl Fn(&Self) -> bool) {
@@ -177,7 +179,14 @@ impl Playback {
                     self.sharing = sharing;
                     self.flags = flags;
                 }
-                Some(Event::Access { epoch, held }) => {
+                Some(Event::Access {
+                    epoch,
+                    held,
+                    paused,
+                    can_toggle,
+                }) => {
+                    self.paused = paused;
+                    self.toggle = can_toggle;
                     self.epoch = epoch;
                     self.held = held;
                 }
@@ -201,7 +210,9 @@ impl Playback {
                     self.audio += 1;
                     viewer.audio_result(true, 0, 0).unwrap();
                 }
-                Some(Event::Path { .. }) => self.clock = true,
+                Some(Event::Path { .. } | Event::Pipeline(_) | Event::Cursor(_)) => {
+                    self.clock = true
+                }
                 Some(Event::Ended(why)) => {
                     panic!("session failed after {} pictures: {why}", self.frames)
                 }
@@ -289,8 +300,8 @@ fn swift_display_switch_keeps_video_audio_and_view_only() {
                     audio += 1;
                     viewer.audio_result(true, 0, 0).unwrap();
                 }
-                Some(Event::Access { epoch, held }) => assert!(epoch == 0 && held.is_empty()),
-                Some(Event::Path { .. }) | None => (),
+                Some(Event::Access { epoch, held, .. }) => assert!(epoch == 0 && held.is_empty()),
+                Some(Event::Path { .. } | Event::Pipeline(_) | Event::Cursor(_)) | None => (),
                 Some(Event::Ended(_) | Event::AudioOff) => panic!("media interrupted"),
             }
         }
@@ -319,6 +330,51 @@ fn swift_legacy_h264() {
     peer.finish();
 }
 
+#[test]
+fn swift_one_approval_five_local_pauses_and_host_revocation() {
+    let _serial = HARDWARE.lock().unwrap_or_else(|p| p.into_inner());
+    let id = Arc::new(Identity::generate().unwrap());
+    let mut peer = Peer::start("pause", &id);
+    let viewer = peer.viewer(id, false, None);
+    let mut state = Playback::default();
+    state.until(&viewer, |s| s.frames >= 20 && s.audio >= 8 && s.clock);
+    assert_eq!(viewer.set_input_enabled(1, true), Err(Error::ViewOnly));
+    peer.send("approve");
+    state.until(&viewer, |s| s.epoch != 0 && s.toggle);
+    for _ in 0..5 {
+        let epoch = state.epoch;
+        viewer
+            .input(
+                epoch,
+                Gesture::Actions(vec![
+                    Action::Change(Control::Key(224), true),
+                    Action::Change(Control::Button(1), true),
+                ]),
+            )
+            .unwrap();
+        state.until(&viewer, |s| s.held.len() == 2);
+        peer.send("holding");
+        peer.expect("held");
+        viewer.set_input_enabled(epoch, false).unwrap();
+        state.until(&viewer, |s| s.paused && s.held.is_empty());
+        assert_eq!(
+            viewer.input(state.epoch, Gesture::ReleaseHeld),
+            Err(Error::ViewOnly)
+        );
+        assert_eq!(viewer.set_input_enabled(epoch, true), Err(Error::ViewOnly));
+        peer.send("paused");
+        peer.expect("empty");
+        viewer.set_input_enabled(state.epoch, true).unwrap();
+        state.until(&viewer, |s| !s.paused && s.epoch != 0);
+    }
+    let prior = state.epoch;
+    peer.send("revoke");
+    state.until(&viewer, |s| s.epoch == 0);
+    assert_eq!(viewer.set_input_enabled(prior, true), Err(Error::ViewOnly));
+    peer.send("finish");
+    peer.finish();
+}
+
 fn session_test(hevc: bool) {
     let _serial = HARDWARE.lock().unwrap_or_else(|p| p.into_inner());
     let identity = Arc::new(Identity::generate().unwrap());
@@ -340,11 +396,18 @@ fn session_test(hevc: bool) {
     state.until(&viewer, |s| s.epoch != 0);
     let epoch = state.epoch;
     viewer.input(epoch, Gesture::Chord(vec![224, 6])).unwrap();
+    // The native stream-only transport exercises coalesced motion fallback
+    // as a standalone pointer gesture before the reliable button pair.
+    viewer
+        .input(
+            epoch,
+            Gesture::Actions(vec![Action::Absolute(250_000, 500_000)]),
+        )
+        .unwrap();
     viewer
         .input(
             epoch,
             Gesture::Actions(vec![
-                Action::Absolute(250_000, 500_000),
                 Action::Change(Control::Button(1), true),
                 Action::Change(Control::Button(1), false),
                 Action::Change(Control::Key(225), true),

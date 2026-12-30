@@ -235,6 +235,10 @@ public struct PathController {
         if probeDelay > 3 { clear = nil }
         return false
     }
+    /// Keep the bandwidth estimator separate from live frame admission.
+    /// Even if QUIC accepted a write before packetization, at most two
+    /// unacknowledged pictures can occupy the transport for this viewer.
+    public var sendLimit: Int { min(2, flightLimit) }
     public var flightLimit: Int {
         guard rtt.link == .wan else { return 3 }
         if inflation >= 35 { return 1 }

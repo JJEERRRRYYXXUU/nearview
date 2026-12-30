@@ -142,7 +142,9 @@ import TransportCore
         else { exit(19) }
         guard model.tools.hasAudio, model.tools.muted, model.tools.canSync, !model.tools.optedIn,
             receiver.audio?.buffer.depthMS == 0, s.features.decoded >= 60,
-            s.features.encoded > 0, !s.features.audioUnavailable, host.features.decoded > 0
+            s.features.encoded > 0, !s.features.audioUnavailable, host.features.decoded > 0,
+            (s.pipeline.host?.codecUS ?? 0) > 0, (host.pipeline.viewer?.codecUS ?? 0) > 0,
+            !s.pipeline.datagrams, !receiver.negotiated.contains(.feedbackStreamV1)
         else { exit(25) }
         if comparison {
             guard

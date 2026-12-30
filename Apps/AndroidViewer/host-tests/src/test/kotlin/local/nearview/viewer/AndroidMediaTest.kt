@@ -140,18 +140,19 @@ class AndroidMediaTest {
                     assertFalse(frame(1))
                     assertTrue(frame(2, true))
                     assertTrue(frame(3))
-                    assertTrue(frame(4))
+                    assertFalse(frame(4))
                     assertFalse(frame(5))
                     assertTrue(BufferedCodec.releases.isEmpty())
                     assertTrue(video.takeReady() == null)
                     BufferedCodec.blocked = false
                     video.drain()
-                    assertEquals(listOf(false, false, true), BufferedCodec.releases)
+                    assertEquals(listOf(false, true), BufferedCodec.releases)
+                    assertTrue(video.decodeUs > 0u && video.stale >= 2u)
                     assertEquals(31uL, video.takeReady())
                     assertFalse(frame(6))
                     assertTrue(frame(7, true))
                     assertTrue(video.takeReady() == null)
-                    assertEquals(listOf(false, false, true, true), BufferedCodec.releases)
+                    assertEquals(listOf(false, true, true), BufferedCodec.releases)
                 }
             }
         } finally {

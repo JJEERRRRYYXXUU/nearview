@@ -271,6 +271,9 @@ fn burst_headroom_refinements_and_newest_frame_priority() {
         ..Default::default()
     };
     assert!(p.permits(job, &mut pacer, 0));
+    let mut lan = PathController::new(20, false, 60, false);
+    assert_eq!(lan.send_limit(), 2);
+    assert!(!lan.permits(Capture { pending: 2, ..job }, &mut pacer, 0));
     for bad in [
         Capture { newest: 3, ..job },
         Capture {
@@ -278,6 +281,7 @@ fn burst_headroom_refinements_and_newest_frame_priority() {
             ..job
         },
         Capture { pending: 5, ..job },
+        Capture { pending: 2, ..job },
         Capture {
             queue_ms: 35.,
             ..job
@@ -485,4 +489,88 @@ fn opus_clock_tolerates_clock_skew_and_resets_after_silence() {
         opus_at(&mut clock, 5001, 50_250, 50_300_000_000),
         Some(true)
     );
+}
+
+#[test]
+fn one_approval_five_pauses_and_no_resurrection() {
+    use nearview_core::{approval::InteractiveLease, pairing::Pin};
+    let pin = Pin::certificate(b"approved viewer");
+    let mut lease = InteractiveLease::default();
+    let mut viewer = Sender::new(42, 2).unwrap();
+    assert!(!lease.set_paused(7, pin, false));
+    assert_eq!(viewer.set_input_enabled(true), Err(Error::ViewOnly));
+    assert!(lease.remember(7, pin));
+    viewer.receive(&grant(20)).unwrap();
+    for i in 1..=5 {
+        viewer
+            .batch(&[down(227), Action::Change(Control::Button(1), true)])
+            .unwrap();
+        assert_eq!(viewer.held().len(), 2);
+        let pause = viewer.set_input_enabled(false).unwrap();
+        assert!(lease.set_paused(7, pin, true));
+        assert!(lease.paused() && lease.permits(7, pin));
+        assert!(viewer.authorized() && !viewer.interactive() && viewer.held().is_empty());
+        assert_eq!(viewer.batch(&[down(4)]), Err(Error::ViewOnly));
+        assert_eq!(viewer.delta(1., 0., false), Err(Error::ViewOnly));
+        assert!(viewer
+            .receive(&Packet::new(Kind::Challenge, 42, i, 19u64.to_be_bytes()).unwrap())
+            .unwrap()
+            .is_some());
+        let resume = viewer.set_input_enabled(true).unwrap();
+        assert!(lease.set_paused(7, pin, false));
+        assert!(viewer.interactive() && lease.permits(7, pin) && !lease.paused());
+        assert!(resume.id > pause.id && pause.kind == Kind::ViewerInput);
+        assert_eq!(&pause.body[..16], &grant(20).body);
+        assert_eq!((pause.body[16], resume.body[16]), (0, 1));
+    }
+    viewer.set_input_enabled(false).unwrap();
+    viewer
+        .receive(&Packet::new(Kind::Revoke, 42, 9, 20u64.to_be_bytes()).unwrap())
+        .unwrap();
+    lease.forget();
+    assert!(!lease.set_paused(7, pin, false));
+    assert_eq!(viewer.set_input_enabled(true), Err(Error::ViewOnly));
+    assert!(lease.remember(7, pin));
+    let mut paused = grant(21);
+    paused.kind = Kind::PausedGrant;
+    viewer.receive(&paused).unwrap();
+    assert!(viewer.authorized() && !viewer.interactive());
+    viewer.cutoff(Cutoff::HostStop);
+    lease.finish();
+    assert!(!lease.remember(7, pin));
+    assert_eq!(viewer.set_input_enabled(true), Err(Error::ViewOnly));
+}
+
+#[test]
+fn move_wire_is_bounded_sequenced_and_falls_back_to_stream() {
+    use nearview_core::pipeline::{Movement, Newest, Sample};
+    let mut newest = Newest::default();
+    for (id, keep) in [(1, true), (3, true), (2, false), (3, false), (6, true)] {
+        let p = Action::Relative(-200, 310).packet(1, 5, 1, id).unwrap();
+        let m = Movement::from_motion(&p, 0).unwrap();
+        let bytes = m.wire();
+        assert!(bytes.len() < 32 && Movement::decode(&bytes).unwrap() == m);
+        assert_eq!(newest.accept(&bytes), keep);
+        for i in 0..bytes.len() {
+            assert!(Movement::decode(&bytes[..i]).is_err());
+        }
+    }
+    for action in [
+        Action::Scroll(12, 0),
+        down(4),
+        up(4),
+        Action::Relative(i64::from(i32::MAX) + 1, 0),
+    ] {
+        assert!(Movement::from_motion(&action.packet(1, 5, 1, 8).unwrap(), 5).is_none());
+    }
+    let report = Sample {
+        queue: 1,
+        stage_us: 4000,
+        pointer_hz: 60,
+        ..Sample::default()
+    };
+    assert_eq!(Sample::decode(&report.wire()).unwrap(), report);
+    let mut bad = report.wire();
+    bad[2] = 3;
+    assert!(Sample::decode(&bad).is_err());
 }

@@ -1,6 +1,8 @@
 package local.nearview.viewer
 
+import android.view.Choreographer
 import android.view.KeyEvent
+import local.nearview.core.SessionEvent
 import android.view.MotionEvent
 import local.nearview.core.MobileViewport
 import local.nearview.core.adjustViewport
@@ -77,10 +79,52 @@ internal class MobilePointer(
     private var moved = false
     private var pinching = false
     private var dragging = false
+    val frames = PointerFrames()
+    var paint: (Pair<Double, Double>?) -> Unit = {}
+    private var cursor = CursorProjection()
+    private var box: ((CursorProjection) -> Pair<Double, Double>?)? = null
+    private var scheduled = false
+    private var target: Controls? = null
+    private val clock = Choreographer.FrameCallback { now -> display(now) }
+    private fun display(now: Long) {
+        scheduled = false
+        frames.send(now, target)
+        if (cursor.correcting) {
+            cursor.step(!android.animation.ValueAnimator.areAnimatorsEnabled())
+            paintCursor()
+        }
+        if (frames.pending || cursor.correcting) schedule()
+    }
+    private fun schedule() {
+        if (!scheduled) {
+            scheduled = true
+            Choreographer.getInstance().postFrameCallback(clock)
+        }
+    }
+    private fun paintCursor() {
+        paint(if (mode == Mode.TRACKPAD) box?.invoke(cursor) else null)
+    }
+    fun flush(input: Controls?) = frames.send(System.nanoTime(), input, edge = true)
+    fun clear() {
+        if (scheduled) Choreographer.getInstance().removeFrameCallback(clock)
+        scheduled = false
+        frames.clear()
+        target = null
+        cursor = CursorProjection()
+        paint(null)
+    }
+    fun reconcile(sample: SessionEvent.Cursor) {
+        cursor.reconcile(sample, frames.pending)
+        if (mode == Mode.TRACKPAD) {
+            paintCursor()
+            if (cursor.correcting) schedule()
+        }
+    }
 
     fun mode(value: Mode, input: Controls?) {
         if (mode != value) cancel(input)
         mode = value
+        if (mode == Mode.INSPECT) clear() else paintCursor()
     }
 
     fun layout(width: Int, height: Int, video: Dimensions, reset: Boolean, input: Controls?) {
@@ -89,6 +133,7 @@ internal class MobilePointer(
         val w = width / density
         val h = height / density
         val resized = old?.width != w || old.height != h
+        if (reset) clear()
         if (reset || resized) cancel(input)
         view = MobileViewport(w, h, video.width.toDouble(), video.height.toDouble(),
             if (reset) 1.0 else old?.scale ?: 1.0,
@@ -101,6 +146,8 @@ internal class MobilePointer(
         val current = view ?: return
         val frame = adjustViewport(current, factor, x, y, dx, dy)
         view = current.copy(scale = frame.scale, panX = frame.panX, panY = frame.panY)
+        box = { it.local(frame.left * density, frame.top * density, frame.width * density, frame.height * density) }
+        paintCursor()
         draw(frame.scale, density * frame.panX, density * frame.panY, density * frame.width, density * frame.height)
     }
 
@@ -118,6 +165,7 @@ internal class MobilePointer(
     }
 
     fun activate(secondary: Boolean, input: Controls) {
+        flush(input)
         val current = view ?: return
         when (mode) {
             Mode.INSPECT -> Unit
@@ -136,6 +184,7 @@ internal class MobilePointer(
     }
 
     fun cancel(input: Controls?) {
+        flush(input)
         if (dragging) input?.drag(false)
         dragging = false
         fingers = 0
@@ -176,12 +225,23 @@ internal class MobilePointer(
                 when {
                     mode == Mode.INSPECT || (n == 2 && (mode == Mode.TOUCH || pinching)) ->
                         adjust(if (pinching && distance > 0 && span > 0) distance / span else 1.0, dx, dy)
-                    n == 2 -> input?.move(dx, dy, true)
-                    mode == Mode.TOUCH -> point(px, py)?.let { input?.position(it) }
+                    n == 2 -> {
+                        flush(input)
+                        input?.move(dx, dy, true)
+                    }
+                    mode == Mode.TOUCH -> point(px, py)?.let {
+                        target = input
+                        frames.position(it)
+                        schedule()
+                    }
                     else -> {
                         val width = if (logicalWidth > 0) logicalWidth.toDouble() else current.videoWidth
                         val delta = trackpadDelta(current, dx, dy, (t - last).coerceAtLeast(1).toDouble(), 1.0, width)
-                        input?.move(delta.x, delta.y, false)
+                        target = input
+                        frames.move(delta.x, delta.y)
+                        cursor.move(delta.x, delta.y, width, width * current.videoHeight / current.videoWidth)
+                        paintCursor()
+                        schedule()
                     }
                 }
             }

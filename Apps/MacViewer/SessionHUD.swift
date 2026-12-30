@@ -58,17 +58,20 @@ struct TelemetryHUD: View {
                                 "Estimated median software latency \(value(latency, unit: "milliseconds"))")
                     }
                 }
-                if let quality = report?.quality {
-                    Text(quality.resolutionReading)
+                if let report {
+                    ForEach(report.pipeline.lines, id: \.self) { Text($0) }
+                }
+                if let quality = report?.quality, !compact {
+                    Text(quality.resolutionReading(report?.spec))
                     Text(quality.detailReading).fontWeight(.semibold)
                 }
                 if let path {
                     Divider().overlay(.white.opacity(0.25)).padding(.vertical, 2)
                     HStack(spacing: 12) {
-                        Text(path.linkReading).fontWeight(.semibold)
+                        Text(report?.route?.rawValue ?? path.linkReading).fontWeight(.semibold)
                         readout("Target", path.targetReading)
                     }
-                    if path.highRTT {
+                    if path.highRTT && report?.route == nil {
                         Label(PathStatistics.relayHint, systemImage: "exclamationmark.triangle")
                             .fontWeight(.semibold).foregroundStyle(.yellow)
                     }
@@ -77,22 +80,8 @@ struct TelemetryHUD: View {
                         Text(path.delayReading)
                         Text(path.dropReading)
                     }
-                    if let rate = report?.videoKbps { Text("Recent video \(rate) kb/s") }
                 }
-                if let f = report?.features, compact {
-                    if let audio = report?.audio {
-                        Text(audio.connectionReading)
-                        Text(audio.engineReading)
-                            .help(audio.readings.joined(separator: "\n"))
-                            .accessibilityLabel(audio.readings.joined(separator: ", "))
-                    } else if f.hasAudio {
-                        Text("Opus · \(f.depthMS) ms buffer · \(f.audioDrops) drops")
-                    }
-                    if let rate = f.activeKbps, report?.quality == nil {
-                        let rateText = f.idle ? "Idle" : "Active · \(rate) kb/s"
-                        Text("\(rateText) · \(f.refinements) refined")
-                    }
-                } else if let f = report?.features {
+                if let f = report?.features, !compact {
                     if let audio = report?.audio {
                         ForEach(audio.readings, id: \.self) { Text($0) }
                         Text("\(f.depthMS) ms buffer · \(f.audioDropReading)")

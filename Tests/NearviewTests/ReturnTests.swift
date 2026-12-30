@@ -46,7 +46,7 @@ private final class TrackedCapture: AudioFrameSource, @unchecked Sendable {
 
 /// Real iroh QUIC, ephemeral credentials and private-interface hints only.
 /// No directory, system capture, pasteboard, audio output or OS injection.
-private struct PairedSockets: Sendable {
+struct PairedSockets: Sendable {
     let host, viewer: any PeerSecret
     let allowed, destination: PeerTarget
 
@@ -89,7 +89,7 @@ private struct PairedSockets: Sendable {
 }
 
 extension VerificationTests {
-    @MainActor private func until(_ label: String, _ predicate: () -> Bool) async throws {
+    @MainActor func until(_ label: String, _ predicate: () -> Bool) async throws {
         let timeout = Mono.ns + 6_000_000_000
         while !predicate() {
             guard Mono.ns < timeout else { throw CheckError("Reconnect timeout: \(label)") }
@@ -279,7 +279,7 @@ extension VerificationTests {
             viewer.onView = { remote.setGeometry($0.generation) }
             viewer.onControl = { packet in
                 try remote.receive(packet)
-                if packet.kind == .grant {
+                if packet.kind == .grant || packet.kind == .pausedGrant {
                     var bytes = Reader(packet.body)
                     let token = try bytes.read(UInt64.self)
                     #expect(grants.withLock { $0.insert(token).inserted })
@@ -292,7 +292,13 @@ extension VerificationTests {
             if cycle == 0 || cycle >= 7 {
                 try await Task.sleep(for: .milliseconds(140))
                 #expect(!remote.interactive && !bridge.interactive && !host.keepsInteractive)
+                #expect(!remote.setInputEnabled(true) && !remote.hostInteractiveAuthorized)
                 try bridge.enableFromLocalAction()
+            }
+            if cycle == 1 {
+                try await until("paused return") { remote.canToggle && bridge.hostInteractiveAuthorized }
+                #expect(!remote.interactive && !bridge.interactive && host.keepsInteractive)
+                try #require(remote.setInputEnabled(true))
             }
             try await until("grant \(cycle)") { remote.interactive && bridge.interactive }
             #expect(host.keepsInteractive)
@@ -304,19 +310,34 @@ extension VerificationTests {
                 try await until("down") { sink.events.snapshot == held }
             }
             if cycle == 0 {
+                try await until("toggle negotiation") { remote.canToggle }
+                #expect(rx.features.pipeline.datagrams == (direct != nil))
+                for _ in 1...5 {
+                    try await hold()
+                    try #require(remote.setInputEnabled(false))
+                    #expect(!remote.interactive && !remote.submit(.key(4, true)))
+                    try await until("reverse release") { !bridge.interactive && sink.events.snapshot == flushed }
+                    #expect(remote.hostInteractiveAuthorized && bridge.hostInteractiveAuthorized && host.keepsInteractive)
+                    try #require(remote.setInputEnabled(true))
+                    try await until("resume") { bridge.interactive && remote.interactive }
+                    #expect(grants.snapshot.count == 1)
+                }
                 try await hold()
+                try #require(remote.setInputEnabled(false))
+                try await until("pause before switching") { !bridge.interactive && sink.events.snapshot == flushed }
                 try #require(viewer.selectDisplay(2))
                 try await until("new mapping and fresh grant") {
-                    host.viewer?.controlDisplay == 2 && targets.snapshot.last == 2 && remote.interactive
+                    host.viewer?.controlDisplay == 2 && targets.snapshot.last == 2 && remote.canToggle && grants.snapshot.count == 2
                 }
                 #expect(sink.events.snapshot == flushed)
-                #expect(grants.snapshot.count == 2)
+                #expect(grants.snapshot.count == 2 && !bridge.interactive && !remote.interactive)
             }
-            try await hold()
+            if cycle > 0 { try await hold() }
             switch cycle {
             case 6: // Manual reconnect also restored the lease. End it locally.
                 bridge.revoke(.local)
-                try await until("View Only") { !remote.interactive && !host.keepsInteractive }
+                try await until("View Only") { !remote.hostInteractiveAuthorized && !host.keepsInteractive }
+                #expect(!remote.setInputEnabled(true) && !bridge.hostInteractiveAuthorized)
                 #expect(sink.events.snapshot == flushed)
             case 7:
                 try bridge.keepAcrossReconnects(false)

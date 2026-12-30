@@ -81,6 +81,7 @@ public struct FeatureStatistics: Equatable, Sendable {
 }
 
 public final class FeatureMeter: @unchecked Sendable {
+    public let pipeline = PipelineMeter()
     public let path = PathMeter()
     public let audio = AudioMeter()
     public let quality = Locked<QualityStatus?>(nil)
