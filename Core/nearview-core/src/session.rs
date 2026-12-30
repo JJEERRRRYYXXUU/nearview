@@ -7,6 +7,7 @@ use crate::{
     nonce,
     p2p::{Destination, Node, PathSample},
     pairing::{canonical, Pin},
+    quality::{Preset, Status},
     stats::Stats,
     transport::{Identity, Route},
     wire::{capability as cap, Geometry, Kind, Packet},
@@ -66,6 +67,7 @@ pub enum Event {
         wan: bool,
     },
     Geometry(Geometry),
+    Quality(Status),
     Displays(DisplayInventory),
     Switched(DisplaySwitched),
     Access {
@@ -80,6 +82,9 @@ pub enum Event {
         wan: bool,
         rtt_ms: u32,
         active: Option<PathSample>,
+        hevc: Option<bool>,
+        video_kbps: Option<u32>,
+        target_kbps: Option<u16>,
     },
     Ended(Error),
 }
@@ -93,6 +98,9 @@ pub enum Gesture {
 }
 enum Command {
     Select(u32),
+    Offer(Preset),
+    Quality(Preset),
+    PictureReady(u64),
     Input(u64, Gesture),
     Video {
         id: u64,
@@ -217,6 +225,18 @@ impl Viewer {
         }
         self.enqueue(Command::Input(epoch, gesture))
     }
+    pub fn offer_quality(&self, preset: u8) -> Result<()> {
+        self.enqueue(Command::Offer(Preset::try_from(preset)?))
+    }
+    pub fn select_quality(&self, preset: u8) -> Result<()> {
+        self.enqueue(Command::Quality(Preset::try_from(preset)?))
+    }
+    pub fn picture_ready(&self, generation: u64) -> Result<()> {
+        if generation == 0 {
+            return Err(Error::Malformed);
+        }
+        self.enqueue(Command::PictureReady(generation))
+    }
     pub fn select_display(&self, id: u32) -> Result<()> {
         if id == 0 {
             return Err(Error::Malformed);
@@ -265,6 +285,9 @@ struct Running {
     flags: u16,
     sharing: Option<u64>,
     displays: Option<(u64, DisplayInventory)>,
+    offered_quality: bool,
+    quality: Option<Status>,
+    ready: Option<u64>,
     input: Sender,
     epoch: u64,
     stats: Stats,
@@ -304,6 +327,9 @@ impl Driver {
             flags,
             sharing,
             displays: None,
+            offered_quality: false,
+            quality: None,
+            ready: None,
             input: Sender::new(id, view.generation)?,
             epoch: 0,
             stats: Stats::new(id, flags, overlay),
@@ -436,6 +462,45 @@ impl Running {
 
     async fn command(&mut self, command: Command) -> Result<()> {
         match command {
+            Command::Offer(preset) => {
+                if !self.offered_quality
+                    && self.flags & (cap::REFINE | cap::SESSION) == (cap::REFINE | cap::SESSION)
+                {
+                    self.offered_quality = true;
+                    self.links
+                        .send(&self.stats.feature_packet(preset.offer_id())?)
+                        .await?;
+                }
+            }
+            Command::Quality(preset) => {
+                if self
+                    .quality
+                    .is_some_and(|q| q.coded == self.view && q.preset != preset)
+                {
+                    self.links
+                        .send(&Packet::new(
+                            Kind::SelectQuality,
+                            self.id,
+                            self.view.generation,
+                            [preset as u8],
+                        )?)
+                        .await?;
+                }
+            }
+            Command::PictureReady(generation) => {
+                // A decoder input ACK is not a rendered picture. Only signal a
+                // native output for the current configuration, at most once.
+                if self.ready != Some(generation)
+                    && self.codec.is_some()
+                    && generation == self.view.generation
+                    && self.quality.is_some_and(|q| q.coded == self.view)
+                {
+                    self.links
+                        .send(&Packet::new(Kind::PictureReady, self.id, generation, [])?)
+                        .await?;
+                    self.ready = Some(generation);
+                }
+            }
             Command::Select(id) => {
                 // Selection is a viewing action. Only an approved display
                 // inventory can offer a target, independently of input grants.
@@ -530,7 +595,9 @@ impl Running {
             Kind::Grant | Kind::Revoke | Kind::Challenge if self.flags & cap::INPUT != 0 => {
                 // Independent media delivery may overtake an old grant and
                 // its revoke. Never activate a grant on another display.
-                if p.kind == Kind::Grant && self.flags & cap::MULTI_DISPLAY_V1 != 0 {
+                if p.kind == Kind::Grant
+                    && (self.flags & cap::MULTI_DISPLAY_V1 != 0 || self.quality.is_some())
+                {
                     let mut reader = crate::wire::Reader(&p.body);
                     reader.id()?;
                     let generation = reader.id()?;
@@ -561,12 +628,32 @@ impl Running {
                 let change = DisplaySwitched::decode(&p.body)?;
                 self.emit(Event::Switched(change))?;
             }
+            Kind::QualityStatus if self.offered_quality => {
+                let status = Status::decode(p.id, &p.body)?;
+                if status.coded.generation == self.view.generation && status.coded != self.view {
+                    return Err(Error::Malformed);
+                }
+                self.quality = Some(status);
+                self.emit(Event::Quality(status))?;
+            }
             Kind::Geometry => {
                 let view = Geometry::decode(&p.body)?;
-                if view.generation == self.view.generation {
+                if let Some(q) = self.quality {
+                    if q.coded != view {
+                        return Err(Error::Malformed);
+                    }
+                } else if view.width > 1920 || view.height > 1080 {
+                    return Err(Error::Unsupported);
+                }
+                if view.generation == self.view.generation || p.id != view.generation {
                     return Err(Error::State);
                 }
-                if self.input.interactive() {
+                // A live display switch already revoked the old host ledger.
+                // An unscoped Release racing a fresh grant would revoke it too.
+                if self.input.interactive()
+                    && self.flags & cap::MULTI_DISPLAY_V1 == 0
+                    && self.quality.is_none()
+                {
                     self.links
                         .send(&Packet::new(Kind::Release, self.id, nonce()?, [])?)
                         .await?;
@@ -576,11 +663,18 @@ impl Running {
                 self.access()?;
                 self.codec = None;
                 self.view = view;
+                self.ready = None;
                 self.continuity.invalidate();
                 self.emit(Event::Geometry(view))?;
             }
             Kind::Config => {
                 let config = Config::decode(&p.body, self.view, self.flags)?;
+                if self
+                    .quality
+                    .is_some_and(|q| q.coded != self.view || q.ceiling != config.mbps)
+                {
+                    return Err(Error::Malformed);
+                }
                 self.codec = Some(config.hevc());
                 self.continuity.invalidate();
                 self.emit(Event::Config(config))?;
@@ -591,6 +685,7 @@ impl Running {
                     return Err(Error::State);
                 }
                 self.last_frame = picture.id;
+                self.stats.count_video(now, picture.annex_b.len());
                 let decision = self.continuity.receive(picture.sequence, picture.sync, now);
                 if decision == Decision::Decode {
                     self.pending = Some((picture.id, now));
@@ -611,6 +706,9 @@ impl Running {
                         wan: self.stats.wan(),
                         rtt_ms: self.stats.path.smoothed.round() as u32,
                         active: self.stats.active,
+                        hevc: self.codec,
+                        video_kbps: self.stats.recent_kbps(now),
+                        target_kbps: self.stats.target_kbps,
                     })?;
                 }
             }

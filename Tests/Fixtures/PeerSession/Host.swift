@@ -1,14 +1,28 @@
 import Foundation
-import HostCore
+@testable import HostCore
+import InputCore
 import MediaCore
 import NativePeer
 import SharedProtocol
 import TransportCore
 
 /// Private pipes to the local test runner carry a synthetic offer and public
-/// fingerprints. Never publish an ID, capture the desktop or accept input.
+/// fingerprints. Never publish an ID, read a screen or inject a system event.
 private func emit(_ value: String) {
     FileHandle.standardOutput.write(Data((value + "\n").utf8))
+}
+private final class RecordedInput: InputInjector {
+    private let log = Locked([Injection]())
+    func apply(_ action: Injection) -> Bool {
+        log.withLock { $0.append(action) }
+        if action == .button(.primary, true) { emit("HELD") }
+        return true
+    }
+    var clean: Bool {
+        let events = log.snapshot
+        return events.count == 4 && events.prefix(2) == [.key(227, true), .button(.primary, true)]
+            && Set(events.suffix(2).map { $0 == .key(227, false) ? 1 : $0 == .button(.primary, false) ? 2 : 0 }) == [1, 2]
+    }
 }
 @main
 struct SyntheticHost {
@@ -41,6 +55,8 @@ struct SyntheticHost {
             let host = ArmedHost(direct: listener)
             defer { host.stop() }
             let spec = try VideoSpec(width: 960, height: 540)
+            let interactive = CommandLine.arguments.contains("--test-grant")
+            let active = Locked<HostControl?>(nil)
             host.onWaiting = { emit("WAIT") }
             host.onFailure = { _ in emit("STOPPED") }
             host.start { arm in
@@ -52,10 +68,29 @@ struct SyntheticHost {
                     source: source, spec: spec, lan: nil, identity: nil, peer: listener.peer, trace: trace, sharing: arm
                 )
                 pub.onViewing = { _ in emit("VIEW") }
-                pub.onStop = { _ in emit("END") }
+                if interactive {
+                    let sink = RecordedInput()
+                    let bridge = HostControl(
+                        publisher: pub, display: 1, trace: trace,
+                        environment: .init(local: { true }, console: { true }, capture: { true },
+                                           permitted: { true }, make: { _, _ in sink }))
+                    active.withLock { $0 = bridge }
+                    pub.onStop = { _ in
+                        bridge.shutdown(.disconnect)
+                        emit(sink.clean ? "END" : "FAILED-LEDGER")
+                    }
+                } else {
+                    pub.onStop = { _ in emit("END") }
+                }
                 return pub
             }
             emit("ARMED")
+            if interactive {
+                let line = await Task.detached { readLine() }.value
+                guard line == "APPROVE", let bridge = active.snapshot, !bridge.interactive,
+                    !host.keepsInteractive else { throw Fault.unauthorized }
+                try bridge.enableFromLocalAction()
+            }
             let command = await Task.detached { readLine() }.value
             guard command == "STOP" else { throw Fault.state }
             host.stop()

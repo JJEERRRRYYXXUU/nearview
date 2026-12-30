@@ -259,7 +259,7 @@ internal class PairPages(private val ui: Ui) {
     ): View {
         val soundCheck = ui.check("Play Mac audio", sound)
         val hevcCheck = ui.check("Allow HEVC when available", allowHevc)
-        return ui.page(heading("Paired Mac", "Choose Start Sharing on the Mac. You’ll connect in View Only.").apply {
+        return ui.page(heading("Paired Mac", "New shares start in View Only. Your Mac can restore Interactive for this share.").apply {
             message?.let { add(notice(it), top = 12) }
             if (peer.direct) {
                 add(ui.label("Direct P2P (No VPN)", 21, true), top = 20)
@@ -271,7 +271,7 @@ internal class PairPages(private val ui: Ui) {
             add(ui.fingerprint("Mac fingerprint", peer.fingerprint), top = 16)
             add(soundCheck, top = 14)
             add(hevcCheck, top = 2)
-            add(ui.button("Connect in View Only", Style.PRIMARY) {
+            add(ui.button("Connect to Mac", Style.PRIMARY) {
                 connect(soundCheck.isChecked, hevcCheck.isChecked)
             }, top = 18)
             add(ui.label("Control requires a separate approval on the Mac.", 15, color = c.quiet), top = 12)

@@ -137,7 +137,7 @@ extension VerificationTests {
         _ = balanced.activity(dirty: true, at: 1)
         _ = one.activity(dirty: true, at: 1)
         _ = qualityOnly.activity(dirty: true, at: 1)
-        #expect(balanced.due(at: 500_000_000) == .idle)
+        #expect(balanced.due(at: 500_000_000) == .refine)
         #expect(!one.caches && one.due(at: 500_000_000) == .wait)
         #expect(qualityOnly.due(at: 500_000_000) == .refine)
         qualityOnly.refined()

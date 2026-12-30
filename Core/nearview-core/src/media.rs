@@ -7,6 +7,7 @@ use crate::{
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct Config {
+    pub generation: u64,
     pub preset: u8,
     pub width: u16,
     pub height: u16,
@@ -80,6 +81,7 @@ impl Config {
         }
         r.finish()?;
         Ok(Self {
+            generation: view.generation,
             preset,
             width,
             height,

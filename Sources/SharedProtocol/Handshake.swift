@@ -19,6 +19,7 @@ public enum WireRevision: String, CaseIterable, Sendable {
     }
 
     public func reply(session: UInt64, geometry: Geometry, selected: Capabilities) throws -> Packet {
+        guard geometry.width <= 1920, geometry.height <= 1080 else { throw Fault.unsupported }
         switch self {
         case .legacy: return try Packet(.view, session: session, id: 1, body: geometry.wire)
         case .current:
@@ -27,12 +28,14 @@ public enum WireRevision: String, CaseIterable, Sendable {
     }
 
     public func parse(_ packet: Packet, offered: Capabilities) throws -> (Geometry, Capabilities) {
+        let geometry = try Geometry(wire: packet.body.prefix(12))
+        guard geometry.width <= 1920, geometry.height <= 1080 else { throw Fault.unsupported }
         switch (self, packet.kind) {
-        case (.legacy, .view): return try (Geometry(wire: packet.body), offer(offered))
+        case (.legacy, .view): return (geometry, offer(offered))
         case (.current, .accepted):
             let selected = try Capabilities(wire: packet.body.suffix(2))
             guard selected.isSubset(of: offer(offered)) else { throw Fault.unsupported }
-            return try (Geometry(wire: packet.body.prefix(12)), selected)
+            return (geometry, selected)
         default: throw Fault.malformed
         }
     }

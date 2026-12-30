@@ -131,7 +131,7 @@ final class CompanionControls: XCTestCase {
             picture.name = title
             picture.lifetime = .keepAlways
             add(picture)
-            for name in ["Disconnect", "Switch display", "Pointer mode", "Zoom in"] {
+            for name in ["Disconnect", "Switch display", "Pointer mode", "Zoom in", "Video quality"] {
                 let target = item(name)
                 XCTAssertGreaterThanOrEqual(target.frame.width, 43.9, name)
                 XCTAssertGreaterThanOrEqual(target.frame.height, 43.9, name)
@@ -147,6 +147,14 @@ final class CompanionControls: XCTestCase {
         XCTAssertFalse(app.buttons["Pointer mode"].exists)
         item("Zoom in").tap()
         XCTAssertTrue(item("1×").isHittable)
+        for preset in ["Data Saver", "Balanced", "Sharp Text"] {
+            item("Video quality").tap()
+            item(preset).tap()
+            XCTAssertEqual(item("Video quality").value as? String, preset)
+        }
+        item("Show Telemetry HUD").tap()
+        XCTAssertTrue(app.staticTexts["Sharp Text · Text refined"].waitForExistence(timeout: 3))
+        item("Hide Telemetry HUD").tap()
         item("Switch display").tap()
         item("Display 2").tap()
         XCTAssertTrue(item("Fit").isHittable)

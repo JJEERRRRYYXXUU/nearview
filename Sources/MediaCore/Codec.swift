@@ -32,7 +32,9 @@ public struct EncoderReadback: Codable {
     public let lowLatencyRequested: Bool
     public let delaySetStatus, speedSetStatus: OSStatus?
     public let maxDelay: Int?
-    public let windowBytes: Int?
+    public let windowBytes, averageBitRate, keyFrameInterval: Int?
+    public let profileMatches: Bool
+    public let quality: Double?
     public let completedForTimeout: Int
 }
 
@@ -81,6 +83,16 @@ public final class VideoEncoder {
                 session, key: kVTCompressionPropertyKey_MaxFrameDelayCount,
                 allocator: nil, valueOut: $0)
         }
+        func read(_ key: CFString) -> CFTypeRef? {
+            var value: CFTypeRef?
+            let status = withUnsafeMutablePointer(to: &value) {
+                VTSessionCopyProperty(session, key: key, allocator: nil, valueOut: $0)
+            }
+            guard status == noErr else { return nil }
+            return value
+        }
+        let profile = read(kVTCompressionPropertyKey_ProfileLevel) as? String
+        let prefix = spec.preset.hevc ? "HEVC_Main_" : "H264_High_"
         return EncoderReadback(
             hardwareProperty: sessionHardware, hardware: hardware,
             realTime: flag(session, kVTCompressionPropertyKey_RealTime),
@@ -88,6 +100,10 @@ public final class VideoEncoder {
             prioritizeSpeed: flag(session, kVTCompressionPropertyKey_PrioritizeEncodingSpeedOverQuality),
             lowLatencyRequested: spec.preset.lowLatency, delaySetStatus: delayStatus, speedSetStatus: speedStatus,
             maxDelay: result == noErr ? (delay as? NSNumber)?.intValue : nil, windowBytes: windowBytes,
+            averageBitRate: (read(kVTCompressionPropertyKey_AverageBitRate) as? NSNumber)?.intValue,
+            keyFrameInterval: (read(kVTCompressionPropertyKey_MaxKeyFrameInterval) as? NSNumber)?.intValue,
+            profileMatches: profile?.hasPrefix(prefix) == true,
+            quality: (read(kVTCompressionPropertyKey_Quality) as? NSNumber)?.doubleValue,
             completedForTimeout: completions)
     }
     public init(_ spec: VideoSpec, hardwareRequired: Bool = true, tuning: EncoderTuning = .standard) throws {
@@ -112,7 +128,7 @@ public final class VideoEncoder {
             kVTCompressionPropertyKey_MaxKeyFrameInterval: spec.fps * (tuning.wanBudget == nil ? 2 : 6),
             kVTCompressionPropertyKey_AverageBitRate: (tuning.wanBudget?.kbps ?? spec.mbps * 1000) * 1000,
             kVTCompressionPropertyKey_ProfileLevel: spec.preset.hevc
-                ? kVTProfileLevel_HEVC_Main_AutoLevel : kVTProfileLevel_H264_High_4_2,
+                ? kVTProfileLevel_HEVC_Main_AutoLevel : kVTProfileLevel_H264_High_AutoLevel,
             kVTCompressionPropertyKey_YCbCrMatrix: kCVImageBufferYCbCrMatrix_ITU_R_709_2,
             kVTCompressionPropertyKey_ColorPrimaries: kCVImageBufferColorPrimaries_ITU_R_709_2,
             kVTCompressionPropertyKey_TransferFunction: kCVImageBufferTransferFunction_ITU_R_709_2,
@@ -178,20 +194,40 @@ public final class VideoEncoder {
         guard (1...30).contains(mbps) else { throw Fault.bounds }
         try setTarget(kbps: mbps * 1000, wan: false)
     }
-    /// Spend extra bits on the residual of the stationary picture. Throwing
-    /// away the reference with a forced IDR can blur already sharp text.
-    /// The network burst cap, GOP and active-motion rate stay in force.
+    // A session-wide Quality or base QP would bypass normal rate control.
+    // Bound only this attempt, then restore the active motion settings.
+    public func retrySync(_ frame: RawFrame, minimumQP: Int) throws -> AccessUnit {
+        guard let budget = wanBudget, (1...51).contains(minimumQP) else { throw Fault.state }
+        let ratio = minimumQP < 40 ? 60 : (minimumQP < 46 ? 30 : 10)
+        setWindow(budget.pictureBytes * ratio / 100)
+        let key = kVTCompressionPropertyKey_MinAllowedFrameQP
+        let bounded = VTSessionSetProperty(session, key: key, value: NSNumber(value: minimumQP)) == noErr
+        defer {
+            if bounded { VTSessionSetProperty(session, key: key, value: NSNumber(value: 0)) }
+            setWindow(budget.windowBytes)
+        }
+        let unit = try withRate(max(200, budget.kbps * ratio / 100), restore: budget.kbps) {
+            try encode(frame, forceIDR: true)
+        }
+        return unit
+    }
     public func refine(_ frame: RawFrame, activeRate: Int) throws -> AccessUnit {
         guard (1...30).contains(activeRate) else { throw Fault.bounds }
         let original = wanBudget?.kbps ?? activeRate * 1000
-        try applyKbps(wanBudget == nil ? min(60_000, original * 4) : original * 11 / 10)
-        let unit: AccessUnit
-        do { unit = try encode(frame) } catch {
-            try? applyKbps(original)
-            throw error
+        let peak = min(60_000, original * (original < 2500 ? 1 : 6))
+        let key = kVTCompressionPropertyKey_MaxAllowedFrameQP
+        let highDetail = original >= 6000 && VTSessionSetProperty(
+            session, key: key, value: NSNumber(value: 28)) == noErr
+        defer {
+            if highDetail { VTSessionSetProperty(session, key: key, value: NSNumber(value: 51)) }
         }
-        try applyKbps(original)
-        return unit
+        return try withRate(peak, restore: original) { try encode(frame) }
+    }
+    private func withRate(_ rate: Int, restore: Int, action: () throws -> AccessUnit) throws -> AccessUnit {
+        try applyKbps(rate)
+        let result = Result(catching: action)
+        try applyKbps(restore)
+        return try result.get()
     }
     private func applyKbps(_ kbps: Int) throws {
         try check(

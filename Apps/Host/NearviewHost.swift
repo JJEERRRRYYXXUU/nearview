@@ -27,15 +27,41 @@ enum SourceMode: String, CaseIterable {
     @Published var viewing = false
     @Published var interactive = false
     @Published var canControl = false
+    @Published var keepInteractive = true
+    @Published var remembered = false
+    @Published var supportsReturn = false
+    var canRevoke: Bool { interactive || remembered }
+    var keepBinding: Binding<Bool> {
+        Binding(get: { self.keepInteractive }, set: { value in
+            guard self.active else { return }
+            do {
+                if value {
+                    guard let control = self.control, self.interactive else { return }
+                    try control.keepAcrossReconnects(true)
+                } else {
+                    try self.control?.keepAcrossReconnects(false)
+                    self.sharing?.forgetInteractive()
+                }
+                self.keepInteractive = value
+                self.remembered = self.sharing?.keepsInteractive == true
+            } catch { self.error = "Use this Mac to change Interactive approval." }
+        })
+    }
+    func viewOnly() {
+        sharing?.forgetInteractive()
+        control?.revoke(.local)
+        remembered = false
+        interactive = false
+        if viewing { status = "View Only" }
+    }
     private var control: HostControl?
     @Published var preset: MediaPreset?
-    @Published var mbps = 15
+    @Published var mbps = 20
     @Published var depth = 3
     @Published var bgra = false
     @Published var full = false
     @Published var record = false
     @Published var audioEnabled = true
-    @Published var profile = QualityProfile.balanced
     @Published var error = ""
     @Published var status = "Sharing is off"
     @Published var details = ""
@@ -153,7 +179,7 @@ enum SourceMode: String, CaseIterable {
                         selection: target, spec: spec, depth: self.depth, bgra: self.bgra, trace: trace, allowDisplaySwitching: multiple)
                     let pub = try Publisher(
                         source: source, spec: spec, lan: route, identity: identity, peer: peer, trace: trace,
-                        audioEnabled: self.audioEnabled, profile: self.profile, preferHEVC: self.preset == nil,
+                        audioEnabled: self.audioEnabled, profile: .textPriority, preferHEVC: self.preset == nil,
                         sharing: listener)
                     self.attach(pub, display: target.displayID, trace: trace)
                     return pub
@@ -170,11 +196,12 @@ enum SourceMode: String, CaseIterable {
         publisher = pub
         let bridge = HostControl(publisher: pub, display: !peerMode && lan.loopback ? nil : display, trace: trace)
         control = bridge
-        bridge.onPermission = { [weak self, weak pub] enabled in
+        bridge.onPermission = { [weak self, weak pub, weak bridge] _ in
             DispatchQueue.main.async {
                 guard let self, let pub, self.publisher === pub, self.viewing else { return }
-                self.interactive = enabled
-                self.status = enabled ? "Control enabled" : "View only"
+                self.interactive = bridge?.interactive == true
+                self.remembered = self.sharing?.keepsInteractive == true
+                self.status = self.interactive ? "Interactive" : "View Only"
             }
         }
         bridge.onCriticalCutoff = { [weak self, weak pub] reason in
@@ -195,7 +222,9 @@ enum SourceMode: String, CaseIterable {
                 self.tools.attach(pub.clipboard)
                 self.viewing = true
                 self.returning = true
-                self.status = "View only"
+                self.interactive = self.control?.interactive == true
+                self.status = self.interactive ? "Interactive" : "View Only"
+                self.supportsReturn = pub.negotiated.contains(.sessionStateV1)
                 self.canControl = pub.acceptsInput && self.mode == .display && (self.peerMode || !self.lan.loopback)
             }
         }
@@ -221,6 +250,8 @@ enum SourceMode: String, CaseIterable {
         activeDisplay = nil
         interactive = false
         canControl = false
+        supportsReturn = false
+        remembered = sharing?.keepsInteractive == true
         viewing = false
         details = ""
         reports.finish(trace?.failed == true ? .trace : nil)
@@ -235,6 +266,8 @@ enum SourceMode: String, CaseIterable {
             stop(.permission)
             return
         }
+        if sharing?.keepsInteractive == true && !HostControl.permitted { viewOnly() }
+        remembered = sharing?.keepsInteractive == true
         guard let publisher, let trace else { return }
         let hw = publisher.hardware.map { $0 ? "Hardware" : "Software" } ?? "Encoder unconfirmed"
         details =
@@ -269,15 +302,12 @@ enum SourceMode: String, CaseIterable {
     func toggleControl() {
         guard active, viewing, canControl, let control else { return }
         error = ""
-        if interactive {
-            control.revoke(.local)
-            return
-        }
+        if canRevoke { viewOnly(); return }
         if publisher?.waitingForPicture == true {
             error = "Wait for the viewer to receive the new display, then allow control."
             return
         }
-        do { try control.enableFromLocalAction() } catch {
+        do { try control.enableFromLocalAction(remember: keepInteractive) } catch {
             trace?.metrics?.issue(.fault(error as? Fault ?? .unauthorized))
             self.error =
                 "Control remains off. Allow Nearview Host in Privacy & Security → Accessibility, then use this Mac to try again."
@@ -293,6 +323,8 @@ enum SourceMode: String, CaseIterable {
         old?.stop()
         clearViewer()
         returning = false
+        keepInteractive = true
+        remembered = false
         timer?.invalidate()
         timer = nil
         active = false
@@ -310,13 +342,21 @@ enum SourceMode: String, CaseIterable {
     func keepIndicatorOnScreen() {
         // macOS can move an unplugged panel partly off screen. Keep the
         // whole local Stop button reachable, including while waiting.
-        guard let panel, panel.isVisible, !NSScreen.screens.contains(where: { $0.visibleFrame.contains(panel.frame) }),
-              let bounds = (NSScreen.main ?? NSScreen.screens.first)?.visibleFrame else { return }
-        panel.setFrameTopLeftPoint(NSPoint(x: max(bounds.minX, bounds.maxX - 336), y: bounds.maxY - 12))
+        guard let panel, panel.isVisible, !NSScreen.screens.contains(where: { $0.visibleFrame.contains(panel.frame) })
+        else { return }
+        positionIndicator(panel)
+    }
+    private func positionIndicator(_ badge: NSPanel) {
+        guard let bounds = (NSScreen.main ?? NSScreen.screens.first)?.visibleFrame else { return }
+        // Anchor the actual window's trailing edge so Stop is reachable on
+        // the very first frame, even when the approval row changes size.
+        let right = min(24, max(0, bounds.width - badge.frame.width))
+        let top = min(12, max(0, bounds.height - badge.frame.height))
+        badge.setFrameTopLeftPoint(NSPoint(x: bounds.maxX - badge.frame.width - right, y: bounds.maxY - top))
     }
     func showIndicator() {
         let badge = NSPanel(
-            contentRect: NSRect(x: 0, y: 0, width: 310, height: 54),
+            contentRect: NSRect(x: 0, y: 0, width: 402, height: 78),
             styleMask: [.nonactivatingPanel, .titled, .fullSizeContentView], backing: .buffered, defer: false)
         badge.isReleasedWhenClosed = false
         badge.titleVisibility = .hidden
@@ -326,9 +366,7 @@ enum SourceMode: String, CaseIterable {
         badge.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .stationary]
         badge.isMovable = false
         badge.contentView = IndicatorView(rootView: StopBar(owner: self))
-        if let screen = NSScreen.main?.visibleFrame {
-            badge.setFrameTopLeftPoint(NSPoint(x: screen.maxX - 336, y: screen.maxY - 12))
-        }
+        positionIndicator(badge)
         badge.orderFrontRegardless()
         panel = badge
     }
@@ -353,36 +391,51 @@ private final class IndicatorView: NSHostingView<StopBar> {
 struct StopBar: View {
     @ObservedObject var owner: HostModel
     var body: some View {
-        HStack {
-            Image(systemName: owner.interactive ? "cursorarrow.rays" : "display")
-                .foregroundStyle(owner.interactive ? Color.orange : Color.accentColor)
-                .font(.title3).accessibilityHidden(true)
-            VStack(alignment: .leading, spacing: 2) {
-                Text(owner.status).font(.headline).lineLimit(1).minimumScaleFactor(0.86)
-                if let display = owner.activeDisplay {
-                    Text(display).font(.callout).lineLimit(1).minimumScaleFactor(0.86)
+        VStack(alignment: .leading, spacing: 4) {
+            HStack {
+                Image(systemName: owner.interactive ? "cursorarrow.rays" : "display")
+                    .foregroundStyle(owner.canRevoke ? Color.orange : Color.accentColor)
+                    .font(.title3).accessibilityHidden(true)
+                VStack(alignment: .leading, spacing: 1) {
+                    Text(owner.status).font(.headline).lineLimit(1).minimumScaleFactor(0.86)
+                    if let display = owner.activeDisplay { Text(display).font(.callout).lineLimit(1) }
                 }
+                Spacer()
+                if owner.canRevoke {
+                    Button("View Only", action: owner.viewOnly).accessibilityLabel("Switch to View Only")
+                }
+                Button("Stop") { owner.stop() }.buttonStyle(StopStyle()).accessibilityHint("Ends viewing and control")
             }
-            Spacer()
-            Button("Stop") { owner.stop() }.buttonStyle(StopStyle()).accessibilityHint("Ends viewing and control")
-        }.padding(.horizontal, 16).frame(width: 310, height: 54).background(Color(nsColor: .windowBackgroundColor))
+            if owner.canRevoke && (owner.supportsReturn || owner.remembered) {
+                Toggle("Keep Interactive across reconnects", isOn: owner.keepBinding)
+                    .toggleStyle(.checkbox)
+            } else {
+                Text("New connections start in View Only").font(.callout).foregroundStyle(.secondary)
+            }
+        }.padding(.horizontal, 16).frame(width: 402, height: 78).background(Color(nsColor: .windowBackgroundColor))
     }
 }
 private struct HostSession: View {
     @ObservedObject var model: HostModel
     @ObservedObject var pairing: Pairing
     var body: some View {
-        if model.canControl {
-            VStack(alignment: .leading, spacing: 12) {
-                Label(
-                    model.interactive ? "Control is active" : "Allow control from this viewer?",
-                    systemImage: "cursorarrow.rays"
-                ).font(.headline)
-                Text(
-                    "Keyboard and pointer input can affect any app on this Mac. Approval lasts up to five minutes and ends on disconnect or lock."
-                ).fixedSize(horizontal: false, vertical: true)
-                Button(model.interactive ? "Return to view only" : "Allow control", action: model.toggleControl)
-                    .buttonStyle(.borderedProminent).controlSize(.large).tint(model.interactive ? .orange : .blue)
+        if model.canControl || model.canRevoke {
+            VStack(alignment: .leading, spacing: 10) {
+                Label(model.interactive ? "Interactive" :
+                        (model.remembered ? "Interactive approved for this viewer" : "Allow control from this viewer?"),
+                      systemImage: "cursorarrow.rays").font(.headline)
+                if model.canRevoke && (model.supportsReturn || model.remembered) {
+                    Toggle("Keep Interactive across reconnects", isOn: model.keepBinding)
+                }
+                Text(model.remembered
+                     ? "This viewer can return and control this Mac until you choose View Only or Stop. All held inputs are released on each switch."
+                     : (model.supportsReturn && model.keepInteractive
+                        ? "This viewer can use the keyboard and pointer in any app, including after reconnecting to this share."
+                        : "Keyboard and pointer access lasts up to five minutes and ends on disconnect or display change."))
+                    .fixedSize(horizontal: false, vertical: true)
+                Button(model.canRevoke ? "Switch to View Only" : "Allow Interactive") {
+                    if model.canRevoke { model.viewOnly() } else { model.toggleControl() }
+                }.buttonStyle(.borderedProminent).controlSize(.large).tint(model.canRevoke ? .orange : .blue)
             }
             Divider()
         }
@@ -422,7 +475,8 @@ struct HostView: View {
             ? (model.viewing
                 ? "Stop ends the session and releases held input."
                 : (model.returning
-                    ? "Capture is paused. Your paired viewer can return in View Only."
+                    ? (model.remembered ? "Capture is paused. Interactive will resume for this paired viewer."
+                        : "Capture is paused. Your paired viewer can return in View Only.")
                     : (model.peerMode
                         ? "Connect from your paired phone." : "Connect from your paired viewer using the host address.")))
             : "One source, one paired viewer. Sessions start view only."
@@ -518,19 +572,13 @@ struct HostView: View {
                     if model.mode == .display {
                         Toggle("Allow switching between all displays", isOn: $model.allowDisplaySwitching)
                         Text(model.allowDisplaySwitching
-                            ? "Includes displays you connect later. Switching returns to View Only."
+                            ? "Includes displays you connect later. Switching releases held keys and buttons."
                             : "Only this display is shared.").foregroundStyle(.secondary)
                     } else {
                         Text("Windows are always view only.").foregroundStyle(.secondary)
                     }
-                    Picker("Quality", selection: $model.profile) {
-                        Text("Balanced").tag(QualityProfile.balanced)
-                        Text("Text Priority").tag(QualityProfile.textPriority)
-                    }.pickerStyle(.segmented)
-                    if model.profile == .textPriority {
-                        Text("Sharpen small text when scrolling stops. Requires a v0.2 viewer.")
-                            .font(.callout).foregroundStyle(.secondary)
-                    }
+                    Text("Viewers can switch video quality within your bitrate ceiling. Sharp Text refines still images.")
+                        .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
                     Toggle("Share system audio", isOn: $model.audioEnabled)
                     Text("System audio can include other windows. The microphone stays off.")
                         .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
@@ -568,6 +616,9 @@ struct HostView: View {
                 model.interactive ? Color.orange : (model.active ? Color.green : Color.secondary))
             Spacer()
             if model.active {
+                if model.canRevoke {
+                    Button("View Only", action: model.viewOnly).accessibilityLabel("Switch to View Only")
+                }
                 Button("Stop") { model.stop() }.keyboardShortcut(.cancelAction).buttonStyle(StopStyle())
             } else {
                 Button("Start sharing") { model.start(pairing) }.buttonStyle(.borderedProminent)

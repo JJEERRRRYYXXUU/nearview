@@ -19,6 +19,8 @@ pub(crate) struct Stats {
     pub(crate) depth: u8,
     pub(crate) video_drops: u32,
     pub(crate) remote_wan: bool,
+    pub(crate) target_kbps: Option<u16>,
+    video: VecDeque<(u64, u64)>,
 }
 
 impl Stats {
@@ -35,6 +37,8 @@ impl Stats {
             depth: 0,
             video_drops: 0,
             remote_wan: false,
+            target_kbps: None,
+            video: VecDeque::with_capacity(10),
         }
     }
     pub(crate) fn observe_active(&mut self, path: PathSample, now: u64) {
@@ -73,13 +77,40 @@ impl Stats {
         }
         self.probes.push_back(now);
         if self.features() {
-            let mut bytes = vec![1];
-            append(&mut bytes, &[0, 0, self.decoded_audio, self.audio_drops]);
-            bytes.extend_from_slice(&[self.depth.min(60), u8::from(self.audio_off), 0]);
-            append(&mut bytes, &[0, 0, u32::MAX, u32::MAX]);
-            packets.push(Packet::new(Kind::FeatureStats, self.session, now, bytes)?);
+            packets.push(self.feature_packet(now)?);
         }
         Ok(packets)
+    }
+
+    pub(crate) fn feature_packet(&self, id: u64) -> Result<Packet> {
+        let mut bytes = vec![1];
+        append(&mut bytes, &[0, 0, self.decoded_audio, self.audio_drops]);
+        bytes.extend_from_slice(&[self.depth.min(60), u8::from(self.audio_off), 0]);
+        append(&mut bytes, &[0, 0, u32::MAX, u32::MAX]);
+        Packet::new(Kind::FeatureStats, self.session, id, bytes)
+    }
+
+    pub(crate) fn count_video(&mut self, now: u64, bytes: usize) {
+        let tick = now / 100_000_000;
+        if let Some((last, total)) = self.video.back_mut() {
+            if *last == tick {
+                *total = total.saturating_add(bytes as u64);
+                return;
+            }
+        }
+        if self.video.len() == 10 {
+            self.video.pop_front();
+        }
+        self.video.push_back((tick, bytes as u64));
+    }
+    pub(crate) fn recent_kbps(&self, now: u64) -> Option<u32> {
+        let tick = now / 100_000_000;
+        let bytes = self
+            .video
+            .iter()
+            .filter(|(t, _)| tick.saturating_sub(*t) < 10)
+            .fold(0u64, |sum, (_, n)| sum.saturating_add(*n));
+        (!self.video.is_empty()).then_some((bytes / 125).min(u32::MAX as u64) as u32)
     }
 
     pub(crate) fn receive(&mut self, p: &Packet, now: u64) -> Result<Option<Packet>> {
@@ -141,6 +172,7 @@ impl Stats {
                     return Err(Error::Malformed);
                 }
                 self.remote_wan = wan;
+                self.target_kbps = Some(kbps);
             }
             Kind::FeatureStats if self.features() => {
                 version(&mut r)?;
@@ -192,6 +224,23 @@ fn append(v: &mut Vec<u8>, counters: &[u32]) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn recent_video_decays_and_offer_only_changes_the_id() {
+        let mut stats = Stats::new(9, cap::CURRENT, false);
+        assert_eq!(stats.recent_kbps(0), None);
+        for i in 0..10 {
+            stats.count_video(i * 100_000_000, 87_500);
+        }
+        assert_eq!(stats.recent_kbps(999_999_999), Some(7000));
+        assert_eq!(stats.recent_kbps(1_000_000_000), Some(6300));
+        assert_eq!(stats.recent_kbps(2_000_000_000), Some(0));
+        let id = crate::quality::Preset::Balanced.offer_id();
+        let offer = stats.feature_packet(id).unwrap();
+        let ordinary = stats.probe(1).unwrap().remove(1);
+        assert_eq!(offer.id, id);
+        assert_eq!(offer.body, ordinary.body);
+        assert_eq!(offer.kind, Kind::FeatureStats);
+    }
     #[test]
     fn echo_matches_an_outstanding_probe_and_excludes_host_processing() {
         let mut s = Stats::new(1, cap::CURRENT, false);

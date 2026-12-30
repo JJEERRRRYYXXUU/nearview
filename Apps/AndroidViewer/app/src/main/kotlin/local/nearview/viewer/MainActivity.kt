@@ -66,6 +66,8 @@ class MainActivity : Activity() {
     private var worker: ViewerWorker? = null
     private var sound = false
     private var hevc = true
+    private var preferredQuality: UByte = 1u
+    private var layout = SessionLayout()
     private var audioAvailable = false
     private var mute = false
     private var volume = 80
@@ -427,6 +429,7 @@ class MainActivity : Activity() {
         val page = SessionScreen(ui, { disconnect() }, ::openSound, { panels?.list() }) {
             Toast.makeText(this, it, Toast.LENGTH_SHORT).show()
         }
+        if (share != null) page.restoreLayout(layout)
         stage = page
         panels = Panels(page, { macros }) { values, done ->
             background({ vault.update(values) }) {
@@ -445,7 +448,7 @@ class MainActivity : Activity() {
                     if (token == generation && active && unlocked() && stage === page &&
                         worker == null && holder.surface.isValid) {
                         val job = ViewerWorker(applicationContext, id, target, identity, policy,
-                            holder.surface, share, hevc, sound, ::event)
+                            holder.surface, share, hevc, sound, preferredQuality, ::event)
                         job.muted = mute
                         job.volume = volume
                         worker = job
@@ -480,6 +483,7 @@ class MainActivity : Activity() {
         val current = stage
         stage = null
         panels = null
+        if (current != null) layout = current.layout()
         current?.release()
         worker?.stop(reason)
         worker = null
@@ -507,11 +511,18 @@ class MainActivity : Activity() {
                 audioAvailable = value.audio
                 page.soundStatus(value.audio, mute)
             }
+            is SessionEvent.Quality -> {
+                preferredQuality = value.preset
+                page.quality(value, job.canSharpen)
+            }
             is SessionEvent.Displays -> page.displays(value.monitors)
             is SessionEvent.Switched -> page.switched(value.monitor)
             is SessionEvent.Resize -> page.resize(value.width, value.height)
             is SessionEvent.Access -> page.reflect(value)
-            is SessionEvent.Path -> page.path(value.wan, value.rttMs, value.active)
+            is SessionEvent.Path -> {
+                page.path(value.wan, value.rttMs, value.active)
+                page.rates(value.hevc, value.videoKbps, value.targetKbps)
+            }
             SessionEvent.AudioOff -> {
                 audioAvailable = false
                 page.soundStatus(false, mute)

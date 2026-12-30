@@ -162,6 +162,9 @@ internal class Controls(private val session: SessionInterface) {
     fun position(point: Pair<UInt, UInt>) = perform { session.pointerPosition(epoch, point.first, point.second) }
 
     // Switching only changes an already authorized view. It never requests control.
+    fun selectQuality(preset: Int): Boolean = preset in 1..3 &&
+        runCatching { session.selectQuality(preset.toUByte()) }.isSuccess
+
     fun select(id: UInt): Boolean = runCatching { session.selectDisplay(id) }.isSuccess
 
     fun release() {

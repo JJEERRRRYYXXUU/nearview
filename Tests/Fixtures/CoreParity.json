@@ -407,6 +407,42 @@
       "host": true,
       "viewer": false,
       "feedback": true
+    },
+    {
+      "kind": 35,
+      "session": 7,
+      "id": 9,
+      "body": "01",
+      "hex": "4e56573101230000000000000000000700000000000000090000000101",
+      "min": 1,
+      "max": 1,
+      "host": false,
+      "viewer": true,
+      "feedback": true
+    },
+    {
+      "kind": 36,
+      "session": 7,
+      "id": 9,
+      "body": "010b4007080a0006401401",
+      "hex": "4e56573101240000000000000000000700000000000000090000000b010b4007080a0006401401",
+      "min": 11,
+      "max": 11,
+      "host": true,
+      "viewer": false,
+      "feedback": false
+    },
+    {
+      "kind": 37,
+      "session": 7,
+      "id": 9,
+      "body": "",
+      "hex": "4e565731012500000000000000000007000000000000000900000000",
+      "min": 0,
+      "max": 0,
+      "host": false,
+      "viewer": true,
+      "feedback": true
     }
   ],
   "peerV4": {
@@ -554,16 +590,16 @@
     {
       "kbps": 1200,
       "window": 18000,
-      "picture": 18000,
-      "refine": 2400,
+      "picture": 48000,
+      "refine": 18000,
       "quantum": 1200,
       "duration": 8000000
     },
     {
       "kbps": 1525,
       "window": 22800,
-      "picture": 22800,
-      "refine": 3600,
+      "picture": 48000,
+      "refine": 18000,
       "quantum": 1200,
       "duration": 6295081
     },
@@ -571,7 +607,7 @@
       "kbps": 3450,
       "window": 51600,
       "picture": 51600,
-      "refine": 8400,
+      "refine": 25200,
       "quantum": 2400,
       "duration": 2782608
     },
@@ -579,25 +615,41 @@
       "kbps": 4800,
       "window": 72000,
       "picture": 72000,
-      "refine": 12000,
+      "refine": 36000,
       "quantum": 3600,
       "duration": 2000000
     },
     {
+      "kbps": 7000,
+      "window": 104400,
+      "picture": 104400,
+      "refine": 51600,
+      "quantum": 4800,
+      "duration": 1371428
+    },
+    {
       "kbps": 10000,
       "window": 150000,
-      "picture": 96000,
-      "refine": 16800,
+      "picture": 150000,
+      "refine": 74400,
       "quantum": 7200,
       "duration": 960000
     },
     {
       "kbps": 14000,
       "window": 210000,
-      "picture": 96000,
-      "refine": 16800,
+      "picture": 192000,
+      "refine": 96000,
       "quantum": 8400,
       "duration": 685714
+    },
+    {
+      "kbps": 20000,
+      "window": 300000,
+      "picture": 192000,
+      "refine": 96000,
+      "quantum": 8400,
+      "duration": 480000
     }
   ],
   "abr": [
@@ -608,7 +660,7 @@
       "srtt": 40000,
       "queue": 0,
       "jitter": 0,
-      "kbps": 4800
+      "kbps": 7000
     },
     {
       "t": 400,
@@ -617,7 +669,7 @@
       "srtt": 40000,
       "queue": 0,
       "jitter": 0,
-      "kbps": 5200
+      "kbps": 7575
     },
     {
       "t": 500,
@@ -626,7 +678,7 @@
       "srtt": 60000,
       "queue": 20000,
       "jitter": 12500,
-      "kbps": 3725
+      "kbps": 7575
     },
     {
       "t": 510,
@@ -635,7 +687,7 @@
       "srtt": 96000,
       "queue": 56000,
       "jitter": 23438,
-      "kbps": 3725
+      "kbps": 7575
     },
     {
       "t": 720,
@@ -644,7 +696,7 @@
       "srtt": 108800,
       "queue": 68800,
       "jitter": 30508,
-      "kbps": 2025
+      "kbps": 4825
     },
     {
       "t": 850,
@@ -653,7 +705,7 @@
       "srtt": 111040,
       "queue": 71040,
       "jitter": 31694,
-      "kbps": 1200
+      "kbps": 3075
     },
     {
       "t": 22000,
@@ -662,7 +714,7 @@
       "srtt": 40000,
       "queue": 0,
       "jitter": 0,
-      "kbps": 1200
+      "kbps": 3075
     },
     {
       "t": 22400,
@@ -671,7 +723,7 @@
       "srtt": 40000,
       "queue": 0,
       "jitter": 0,
-      "kbps": 1325
+      "kbps": 3325
     }
   ],
   "reject": {
@@ -767,18 +819,18 @@
     {"t":5750,"ms":5,"age":0,"loss":0,"heat":0,"active":true,"wan":false,"rate":6000,"limit":3,"refine":true,"backlogUS":87000},
     {"t":6000,"ms":108,"age":0,"loss":0,"heat":0,"active":true,"wan":false,"rate":2000,"limit":3,"refine":true,"backlogUS":87000},
     {"t":6119,"ms":100,"age":0,"loss":0,"heat":0,"active":true,"wan":false,"rate":2000,"limit":3,"refine":true,"backlogUS":87000},
-    {"t":6120,"ms":96,"age":0,"loss":0,"heat":0,"active":true,"wan":true,"rate":2625,"limit":1,"refine":false,"backlogUS":90000},
-    {"t":6250,"ms":212,"age":0,"loss":0,"heat":0,"active":true,"wan":true,"rate":1425,"limit":1,"refine":false,"backlogUS":78600},
-    {"t":6600,"ms":55,"age":0,"loss":0,"heat":0,"active":false,"wan":true,"rate":1425,"limit":1,"refine":false,"backlogUS":78600},
-    {"t":6950,"ms":43,"age":0,"loss":0.09,"heat":0,"active":true,"wan":true,"rate":1200,"limit":1,"refine":false,"backlogUS":78600},
-    {"t":7350,"ms":37,"age":0,"loss":0,"heat":3,"active":true,"wan":true,"rate":1200,"limit":1,"refine":false,"backlogUS":78600},
-    {"t":28000,"ms":41,"age":0,"loss":0,"heat":0,"active":true,"wan":true,"rate":1200,"limit":4,"refine":true,"backlogUS":42657},
-    {"t":28399,"ms":41,"age":0,"loss":0,"heat":0,"active":true,"wan":true,"rate":1200,"limit":4,"refine":true,"backlogUS":42714},
-    {"t":28400,"ms":41,"age":0,"loss":0,"heat":0,"active":true,"wan":true,"rate":1325,"limit":4,"refine":true,"backlogUS":42770},
-    {"t":28800,"ms":41,"age":0,"loss":0,"heat":0,"active":true,"wan":true,"rate":1450,"limit":4,"refine":true,"backlogUS":42826},
-    {"t":29200,"ms":41,"age":0,"loss":0,"heat":0,"active":true,"wan":true,"rate":1575,"limit":4,"refine":true,"backlogUS":42882},
-    {"t":50000,"ms":6,"age":0,"loss":0,"heat":0,"active":true,"wan":true,"rate":1700,"limit":2,"refine":true,"backlogUS":77938},
-    {"t":51999,"ms":4,"age":0,"loss":0,"heat":0,"active":true,"wan":true,"rate":1825,"limit":2,"refine":true,"backlogUS":79993},
+    {"t":6120,"ms":96,"age":0,"loss":0,"heat":0,"active":true,"wan":true,"rate":7000,"limit":1,"refine":true,"backlogUS":90000},
+    {"t":6250,"ms":212,"age":0,"loss":0,"heat":0,"active":true,"wan":true,"rate":3500,"limit":1,"refine":false,"backlogUS":40000},
+    {"t":6600,"ms":55,"age":0,"loss":0,"heat":0,"active":false,"wan":true,"rate":3500,"limit":1,"refine":true,"backlogUS":40000},
+    {"t":6950,"ms":43,"age":0,"loss":0.09,"heat":0,"active":true,"wan":true,"rate":1750,"limit":2,"refine":true,"backlogUS":40000},
+    {"t":7350,"ms":37,"age":0,"loss":0,"heat":3,"active":true,"wan":true,"rate":1200,"limit":2,"refine":true,"backlogUS":40000},
+    {"t":28000,"ms":41,"age":0,"loss":0,"heat":0,"active":true,"wan":true,"rate":1200,"limit":5,"refine":true,"backlogUS":4000},
+    {"t":28399,"ms":41,"age":0,"loss":0,"heat":0,"active":true,"wan":true,"rate":1200,"limit":5,"refine":true,"backlogUS":4000},
+    {"t":28400,"ms":41,"age":0,"loss":0,"heat":0,"active":true,"wan":true,"rate":1450,"limit":5,"refine":true,"backlogUS":4000},
+    {"t":28800,"ms":41,"age":0,"loss":0,"heat":0,"active":true,"wan":true,"rate":1700,"limit":5,"refine":true,"backlogUS":4000},
+    {"t":29200,"ms":41,"age":0,"loss":0,"heat":0,"active":true,"wan":true,"rate":1950,"limit":5,"refine":true,"backlogUS":4000},
+    {"t":50000,"ms":6,"age":0,"loss":0,"heat":0,"active":true,"wan":true,"rate":2200,"limit":3,"refine":true,"backlogUS":39000},
+    {"t":51999,"ms":4,"age":0,"loss":0,"heat":0,"active":true,"wan":true,"rate":2450,"limit":3,"refine":true,"backlogUS":41906},
     {"t":52000,"ms":5,"age":0,"loss":0,"heat":0,"active":true,"wan":false,"rate":15000,"limit":3,"refine":true,"backlogUS":87000},
     {"t":52500,"ms":4,"age":0,"loss":0.12,"heat":0,"active":true,"wan":false,"rate":6000,"limit":3,"refine":true,"backlogUS":87000}
   ],

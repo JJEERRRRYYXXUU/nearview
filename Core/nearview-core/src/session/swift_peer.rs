@@ -206,7 +206,11 @@ impl Playback {
                     panic!("session failed after {} pictures: {why}", self.frames)
                 }
                 Some(
-                    Event::Geometry(_) | Event::AudioOff | Event::Displays(_) | Event::Switched(_),
+                    Event::Quality(_)
+                    | Event::Geometry(_)
+                    | Event::AudioOff
+                    | Event::Displays(_)
+                    | Event::Switched(_),
                 ) => panic!("unexpected media change"),
                 None => {}
             }
@@ -221,6 +225,9 @@ fn swift_display_switch_keeps_video_audio_and_view_only() {
     let mut peer = Peer::start("displays", &identity);
     let viewer = peer.viewer(identity, false, None);
     let required = cap::AUDIO | cap::FEEDBACK | cap::SESSION | cap::MULTI_DISPLAY_V1;
+    viewer.offer_quality(1).unwrap();
+    assert!(viewer.select_quality(4).is_err());
+    let mut quality = None;
     let mut audio = 0;
     let mut active = 0;
     let mut switched = 0;
@@ -247,6 +254,10 @@ fn swift_display_switch_keeps_video_audio_and_view_only() {
                     assert_eq!(flags & required, required);
                     generation = view.generation;
                 }
+                Some(Event::Quality(status)) => {
+                    assert_eq!(status.preset, crate::quality::Preset::SharpText);
+                    quality = Some(status.coded);
+                }
                 Some(Event::Displays(list)) => {
                     assert_eq!(list.0.len(), 2);
                     active = list.0.iter().find(|d| d.active).unwrap().id;
@@ -268,6 +279,8 @@ fn swift_display_switch_keeps_video_audio_and_view_only() {
                     if !pictured && generation != prior {
                         assert_eq!(width, expected_width);
                         assert!(p.sync);
+                        assert_eq!(quality.unwrap().generation, generation);
+                        viewer.picture_ready(generation).unwrap();
                         pictured = true;
                     }
                     viewer.video_result(p.id, true, 0).unwrap();

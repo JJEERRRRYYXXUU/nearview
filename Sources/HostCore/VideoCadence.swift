@@ -2,21 +2,21 @@
 import SharedProtocol
 
 public enum QualityProfile: Sendable {
-    case balanced, textPriority
+    case balanced, textPriority, dataSaver
 }
 
 /// Monotonic host time only. Dirty frames arm a single refinement. Input can
 /// end an idle interval, but cannot authorize re-encoding unchanged pixels.
 struct VideoCadence {
     enum Action { case wait, refine, idle }
-    static let dwellNS: UInt64 = 300_000_000
+    static let dwellNS: UInt64 = 180_000_000
     private var latest: UInt64?
     private var needsRefinement = false
     private(set) var idle = false
     private let refines: Bool, savesPower: Bool
     var caches: Bool { refines || savesPower }
     init(profile: QualityProfile = .balanced, features: Capabilities = []) {
-        refines = profile == .textPriority && features.contains(.staticTextRefineV1)
+        refines = profile != .dataSaver && features.contains(.staticTextRefineV1)
         savesPower = features.contains(.idlePowerSaveV1)
     }
     /// True only for the start of a new active interval.

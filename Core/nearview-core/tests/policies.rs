@@ -170,6 +170,54 @@ fn rolling_minimum_route_hysteresis_and_immutable_overlay() {
     assert_eq!(loopback.link, Link::Lan);
 }
 #[test]
+fn cellular_jitter_preserves_detail_but_a_queue_cuts_promptly() {
+    let mut state: u64 = 731;
+    let mut path = PathController::new(20, true, 60, false);
+    for i in 0..300 {
+        state = state
+            .wrapping_mul(6_364_136_223_846_793_005)
+            .wrapping_add(1_442_695_040_888_963_407);
+        let ms = 20. + ((state >> 32) % 51) as f64;
+        let now = i * 100_000_000;
+        path.sample(ms, now, true);
+        assert!(path.kbps() >= 7000 && path.allows_refinement());
+        // Two frames still awaiting ACK must not permanently veto probing.
+        assert!(path.can_send(path.kbps() * 2_000 / (8 * 60)));
+        let budget = path.budget().unwrap();
+        let mut pacer = Pacer::default();
+        let job = Capture {
+            reason: Reason::Refine,
+            frame: i + 1,
+            newest: i + 1,
+            applied_wan: true,
+            ..Default::default()
+        };
+        let still = now + 180_000_000;
+        assert!(path.permits(job, &mut pacer, still));
+        assert!(pacer.charge(budget.refinement_bytes(), budget, still, false));
+        assert!(budget.duration_ns(budget.refinement_bytes()) <= 60_000_000);
+    }
+    assert_eq!(path.kbps(), 20_000);
+    let before = path.kbps();
+    path.sample(220., 30_000_000_000, true);
+    for i in 0..10 {
+        path.pressure(Feedback::default(), 30_000_000_000 + i * 1_000_000);
+    }
+    assert_eq!(path.kbps(), before);
+    for i in 1..=8 {
+        path.sample(220., 30_000_000_000 + i * 100_000_000, true);
+        if i == 1 {
+            assert!(path.kbps() < before && !path.allows_refinement());
+        }
+    }
+    assert!(path.kbps() <= 2500 && path.flight_limit() == 1);
+    for i in 1..=100 {
+        path.sample(24., 31_000_000_000 + i * 100_000_000, true);
+    }
+    assert!(path.kbps() >= 7000 && path.allows_refinement());
+}
+
+#[test]
 fn pressure_changes_rate_without_reusing_a_stale_rtt() {
     let mut p = PathController::new(20, true, 60, false);
     p.sample(80., 0, true);
@@ -180,7 +228,7 @@ fn pressure_changes_rate_without_reusing_a_stale_rtt() {
         },
         100_000_000,
     );
-    assert_eq!(p.kbps(), 2625);
+    assert_eq!(p.kbps(), 3500);
     p.pressure(
         Feedback {
             thermal: 3,
@@ -188,14 +236,14 @@ fn pressure_changes_rate_without_reusing_a_stale_rtt() {
         },
         101_000_000,
     );
-    assert_eq!(p.kbps(), 2625);
+    assert_eq!(p.kbps(), 3500);
     for i in 2..30 {
         p.sample(80., i * 100_000_000, false);
     }
-    assert_eq!(p.kbps(), 2625);
+    assert_eq!(p.kbps(), 3500);
     p.sample(80., 4_000_000_000, true);
     p.sample(80., 4_500_000_000, true);
-    assert!(p.kbps() > 2625);
+    assert!(p.kbps() > 3500);
     assert_eq!(p.backlog(100., 10., 15.), 20.);
     let mut lan = PathController::new(20, false, 60, false);
     lan.pressure(
@@ -215,7 +263,7 @@ fn burst_headroom_refinements_and_newest_frame_priority() {
     let mut p = PathController::new(15, true, 60, false);
     let mut pacer = Pacer::default();
     let b = p.budget().unwrap();
-    assert!(!b.admits(0, 0) && !b.admits(54_000, 1) && b.admits(54_000, 0));
+    assert!(!b.admits(0, 0) && !b.admits(62_000, 1) && b.admits(62_000, 0));
     let job = Capture {
         frame: 2,
         newest: 2,
@@ -254,10 +302,12 @@ fn burst_headroom_refinements_and_newest_frame_priority() {
     assert!(pacer.available(b, 120_000_000, true));
     p.sample(20., 1, true);
     p.sample(240., 100_000_000, true);
+    assert!(p.allows_refinement());
+    p.sample(240., 200_000_000, true);
     assert!(!p.allows_refinement());
     assert_eq!(p.flight_limit(), 1);
     assert_eq!(Budget::new(20).kbps(), 1200);
-    assert_eq!(Budget::new(u32::MAX).kbps(), 14000);
+    assert_eq!(Budget::new(u32::MAX).kbps(), 20_000);
 }
 
 #[test]

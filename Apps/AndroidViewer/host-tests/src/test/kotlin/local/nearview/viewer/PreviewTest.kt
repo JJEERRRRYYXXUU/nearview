@@ -138,6 +138,47 @@ class PreviewTest {
         }
     }
 
+    @Test fun videoReportAndFiveFreshGrantsNeverRestoreHeldInputs() {
+        Robolectric.buildActivity(Activity::class.java).setup().use { controller ->
+            val calls = mutableListOf<String>()
+            val wire = Proxy.newProxyInstance(javaClass.classLoader, arrayOf(SessionInterface::class.java)) { _, method, _ ->
+                calls += method.name.substringBefore('-')
+                null
+            } as SessionInterface
+            var prefs = SessionLayout(trackpad = true, dev = true)
+            repeat(5) { i ->
+                val page = SessionScreen(Ui(controller.get()), {}, {}, {}, {})
+                val input = Controls(wire)
+                page.restoreLayout(prefs)
+                page.pending(true)
+                page.attached(input, SessionEvent.Connected(1728u, 1080u, 7u, true, true))
+                assertFalse(input.interactive)
+                assertTrue(page.root.button("Quality").visibility == View.GONE)
+                page.quality(SessionEvent.Quality(1u, 2880u, 1800u, 2560u, 1600u, 20u, 3u), true)
+                page.rates(true, 7500u, 12000u)
+                page.reflect(SessionEvent.Access(i.toULong() + 1uL, emptyList()))
+                assertTrue(input.interactive && input.held.isEmpty())
+                assertTrue(page.root.button("Trackpad").contentDescription.contains("Touch"))
+                assertTrue(page.root.button("Hide").isEnabled)
+                page.reflect(SessionEvent.Access(i.toULong() + 1uL, listOf(227u)))
+                if (i == 0) {
+                    capture(page.root, 390, 820, "quality")
+                    assertTrue(page.root.button("Quality").contentDescription.contains("Sharp Text"))
+                    page.showReport()
+                    val reading = page.root.nodes().filterIsInstance<TextView>().single { it.text.contains("Capture 2880") && it.text.contains("Ceiling") }
+                    assertTrue(listOf("HEVC", "7500 kb/s", "Decode 2560×1600", "Text refined").all { reading.text.contains(it) })
+                    capture(page.root, 390, 820, "report")
+                    page.dismiss()
+                }
+                prefs = page.layout()
+                page.release()
+                page.reflect(SessionEvent.Access(0u, emptyList()))
+                assertTrue(input.held.isEmpty() && !input.interactive)
+            }
+            assertTrue(calls.count { it == "releaseHeld" } >= 5)
+        }
+    }
+
     @Test fun nativeControlsKeepDisconnectAccessibleAndReleaseOnCollapse() {
         Robolectric.buildActivity(Activity::class.java).setup().use { controller ->
             val activity = controller.get()

@@ -83,6 +83,29 @@ public struct FeatureStatistics: Equatable, Sendable {
 public final class FeatureMeter: @unchecked Sendable {
     public let path = PathMeter()
     public let audio = AudioMeter()
+    public let quality = Locked<QualityStatus?>(nil)
+    /// Ten short buckets, shared by the HUD and the local report. No packet
+    /// identifiers or contents are retained. Quiet desktop traffic decays to 0.
+    private let video = Locked([(tick: UInt64, bytes: Int)]())
+    public func countVideo(bytes: Int, at now: UInt64 = Mono.ns) {
+        guard (1...AccessUnit.maxSize).contains(bytes) else { return }
+        let tick = now / 100_000_000
+        video.withLock { samples in
+            if samples.last?.tick == tick { samples[samples.count - 1].bytes += bytes }
+            else {
+                if samples.count == 10 { samples.removeFirst() }
+                samples.append((tick, bytes))
+            }
+        }
+    }
+    public func videoKbps(at now: UInt64 = Mono.ns) -> Int? {
+        let tick = now / 100_000_000
+        let samples = video.snapshot
+        guard !samples.isEmpty else { return nil }
+        return samples.reduce(0) { sum, sample in
+            sum + (tick >= sample.tick && tick - sample.tick < 10 ? sample.bytes : 0)
+        } * 8 / 1000
+    }
     private struct Interval {
         var duration: UInt64 = 0, bytes: UInt64 = 0
         var kbps: UInt32? {
@@ -107,6 +130,7 @@ public final class FeatureMeter: @unchecked Sendable {
     private let state = Locked(State())
     public init() {}
     func observe(_ stage: Stage, count: Int?, time: UInt64) {
+        if stage == .videoBytes { countVideo(bytes: count ?? 0, at: time) }
         switch stage {
         case .audioCapture, .audioEncode, .audioDecode, .audioDepth, .audioDrop, .audioUnavailable,
             .refined, .videoActive, .videoIdle, .videoBytes, .videoEnd, .textSent, .textReceived:

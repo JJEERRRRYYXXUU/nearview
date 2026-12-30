@@ -33,12 +33,17 @@ enum TextMode: String, CaseIterable {
     private var physical = Set<UInt16>()
     private var inferred = Set<UInt16>()
     private weak var remote: RemoteController?
+    // Remember only the layout inside this connection attempt. Input,
+    // editing, text entry and clipboard consent are never restored.
+    private var layout: (dev: Bool, mode: TouchMode)?
+    func forgetLayout() { layout = nil }
     func use(_ control: RemoteController?) {
+        if remote != nil { layout = (showDev, mode) }
         releaseLocal()
         remote = control
-        showDev = false
+        showDev = control == nil ? false : layout?.dev ?? false
         managing = false
-        mode = .trackpad
+        mode = control == nil ? .trackpad : layout?.mode ?? .trackpad
         textMode = .host
     }
     func releaseLocal() {

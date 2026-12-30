@@ -12,7 +12,7 @@ public final class PresentationPump: @unchecked Sendable {
     public typealias Submit = (RawFrame, @escaping (Bool) -> Void) throws -> Bool
     public typealias Acquire = () -> Submit?
     private struct State {
-        var visible = false, stopped = false, scheduled = false
+        var visible = false, stopped = false, scheduled = false, layoutQueued = false
         #if os(macOS)
         var pendingSync: Bool?
         #endif
@@ -22,6 +22,7 @@ public final class PresentationPump: @unchecked Sendable {
     private let queue = DispatchQueue(label: "nearview.drawable", qos: .userInteractive)
     private let inbox: FrameMailbox, trace: Trace, acquire: Acquire, paced: Bool
     private let arm: () -> Void, failure: () -> Void
+    private let redraw: Acquire?
     // The serial queue owns the following fields. Earlier presentation callbacks
     // retain only the frame ID, not a queue of decoded pixel buffers.
     private var submitted: RawFrame?
@@ -32,7 +33,8 @@ public final class PresentationPump: @unchecked Sendable {
 
     public init(
         inbox: FrameMailbox, trace: Trace, paced: Bool = false,
-        arm: @escaping () -> Void = {}, failure: @escaping () -> Void = {}, acquire: @escaping Acquire
+        arm: @escaping () -> Void = {}, failure: @escaping () -> Void = {}, redraw: Acquire? = nil,
+        acquire: @escaping Acquire
     ) {
         self.inbox = inbox
         self.trace = trace
@@ -40,6 +42,7 @@ public final class PresentationPump: @unchecked Sendable {
         self.arm = arm
         self.failure = failure
         self.acquire = acquire
+        self.redraw = redraw
         let token = inbox.bind { [weak self] in self?.wake() }
         state.withLock { $0.subscriber = token }
     }
@@ -69,6 +72,33 @@ public final class PresentationPump: @unchecked Sendable {
         }
     }
     #endif
+    /// Coalesce layout changes with the same serial drawable consumer.
+    /// Repainting an idle desktop never increments video/presentation metrics.
+    public func layoutChanged() { repaint(after: 0) }
+    private func repaint(after attempts: Int) {
+        guard let redraw else { return }
+        let queued = state.withLock { s -> Bool in
+            guard !s.stopped, s.visible, !s.layoutQueued else { return false }
+            s.layoutQueued = true
+            return true
+        }
+        guard queued else { return }
+        queue.asyncAfter(deadline: .now() + .milliseconds(attempts * 8)) { [weak self] in
+            guard let self else { return }
+            let before = self.state.withLock { s in
+                s.layoutQueued = false
+                return s
+            }
+            guard before.visible, !before.stopped, self.inbox.still(for: before.subscriber) != nil else { return }
+            let draw = redraw()
+            let current = self.state.snapshot
+            guard current.visible, !current.stopped, current.generation == before.generation,
+                let frame = self.inbox.still(for: current.subscriber) else { return }
+            do {
+                if try draw?(frame, { _ in }) != true, attempts < 3 { self.repaint(after: attempts + 1) }
+            } catch { self.failure() }
+        }
+    }
     public func setVisible(_ value: Bool) {
         let changed = state.withLock { s -> Bool in
             guard !s.stopped, value != s.visible else { return false }
@@ -154,6 +184,7 @@ public final class PresentationPump: @unchecked Sendable {
                         self?.queue.async { [weak self] in self?.completed(id: id, shown: shown) }
                     }
                     if didSubmit {
+                        if redraw != nil { inbox.retainForLayout(frame, consumer: before.subscriber) }
                         #if !targetEnvironment(simulator)
                         submitted = frame
                         if trace.features.path.snapshot?.link == .wan {

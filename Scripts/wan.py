@@ -37,6 +37,11 @@ def validate_model(rows):
         "captures", "sent", "freshnessDrops", "waiting", "maxInFlight", "startKbps", "queueP50US",
         "queueP95US", "queuePeakUS", "bottleneckP95US", "bottleneckPeakUS",
     }
+    # Accept the two recorded controller generations separately. Mixed
+    # starting policies would make a single comparison misleading.
+    startup = rows[0].get("startKbps") if type(rows[0]) is dict else None
+    check(startup in (4800, 7000), "Unknown startup policy")
+    ceiling = 14_000 if startup == 4800 else 15_000
     for row, label in zip(rows, PROFILES):
         required = counts | ({"firstCutMS"} if label == "step" else set())
         check(type(row) is dict and set(row) == required | {"profile", "targetKbps", "deliveredKbps"}
@@ -44,13 +49,13 @@ def validate_model(rows):
         check(all(type(row[k]) is int and 0 <= row[k] <= 30_000_000 for k in required), "Bad count")
         check(row["captures"] == 1800 == row["sent"] + row["freshnessDrops"] + row["waiting"]
               and 0 < row["sent"] < 1800 and row["waiting"] <= 1, "Capture accounting")
-        check(1 <= row["maxInFlight"] <= 5 and row["startKbps"] == 4800, "Flight or startup policy")
+        check(1 <= row["maxInFlight"] <= 5 and row["startKbps"] == startup, "Flight or startup policy")
         check(row["queueP50US"] <= row["queueP95US"] <= row["queuePeakUS"]
               and row["bottleneckP95US"] <= row["bottleneckPeakUS"], "Delay ordering")
         for name, floor in (("targetKbps", 1200), ("deliveredKbps", 0)):
             series = row[name]
             check(type(series) is list and len(series) == 30
-                  and all(type(x) is int and floor <= x <= 14_000 for x in series), "Rate sequence")
+                  and all(type(x) is int and floor <= x <= ceiling for x in series), "Rate sequence")
         if label == "step":
             check(row["firstCutMS"] < 8000 and row["targetKbps"][8] < row["targetKbps"][7]
                   and row["targetKbps"][22] > row["targetKbps"][15], "Missing backoff or recovery")
@@ -137,7 +142,8 @@ def report(data):
         "### Modeled cellular links",
         "",
         "The [30-second replays](Sources/Verification/WANChecks.swift) run the production classifier, "
-        "delay controller and admission policy at a 1 ms clock. Each starts at 4.8 Mb/s with 1,800 captures. "
+        "delay controller and admission policy at a 1 ms clock. "
+        f"Each starts at {data['modeled'][0]['startKbps']/1000:g} Mb/s with 1,800 captures. "
         "Generated motion sizes vary by ±15% around the 60 Hz target. The link reserves 96 kb/s for audio, "
         "adds 6% framing overhead and drains paced writes in order. Seed 731 is fixed. The relay-like run "
         "also coalesces ACKs into 25 ms batches during the first 100 ms of each 500 ms interval.",

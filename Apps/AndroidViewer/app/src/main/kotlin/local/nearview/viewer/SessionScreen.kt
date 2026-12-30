@@ -21,6 +21,9 @@ import local.nearview.core.PeerPath
 import local.nearview.core.PeerRoute
 import kotlin.math.roundToInt
 
+/** Presentation preferences only. No grant, modifier or queued action. */
+internal data class SessionLayout(val trackpad: Boolean = false, val dev: Boolean = false)
+
 /** A secure display slot that never extends into the controls or system bars.
  * The only pointer target is the aspect-fitted video rectangle. */
 internal class SessionScreen(
@@ -79,12 +82,27 @@ internal class SessionScreen(
     private val shortcuts = ui.row()
     private var panel: View? = null
     private var expanded = false
+    private var preferDev = false
     private var compact = false
     private var size = Dimensions(16, 9)
     private var connected = false
     private val mode = ui.button("Touch", Style.KEY) { toggleMode() }
     private val zoom = ui.button("Zoom in", Style.PLAIN) { zoomAction() }
     private val displayButton = ui.button("Display", Style.KEY) { showDisplays() }.apply { visibility = View.GONE }
+    private val presets = listOf("Sharp Text", "Balanced", "Data Saver")
+    private val details = listOf("Refinement off", "Waiting for stillness", "Refinement delayed", "Text refined", "Refinement skipped")
+    private var quality: SessionEvent.Quality? = null
+    private var canSharpen = false
+    private var rates = ""
+    private val qualityButton = ui.button("Quality", Style.KEY, "Video quality") { showQuality() }.apply {
+        visibility = View.GONE
+    }
+    private val hud = ui.label("", 13, color = Color.WHITE).apply {
+        setPadding(ui.dp(10), ui.dp(6), ui.dp(10), ui.dp(6))
+        background = ui.shape(Color.argb(215, 0, 0, 0), 10)
+        visibility = View.GONE
+    }
+    private var report: TextView? = null
     private var inventory = emptyList<Monitor>()
     private var menu: PopupMenu? = null
     private var zoomed = false
@@ -120,6 +138,9 @@ internal class SessionScreen(
         }
         column.add(header)
         stage.addView(screen, FrameLayout.LayoutParams(MATCH, MATCH, Gravity.CENTER))
+        stage.addView(hud, FrameLayout.LayoutParams(WRAP, WRAP, Gravity.START or Gravity.TOP).apply {
+            setMargins(ui.dp(8), ui.dp(8), ui.dp(8), ui.dp(8))
+        })
         stage.addView(veil, FrameLayout.LayoutParams(MATCH, MATCH))
         stage.addOnLayoutChangeListener { _, _, _, _, _, _, _, _, _ -> fit() }
         column.add(stage, MATCH, 0, 1f)
@@ -187,13 +208,24 @@ internal class SessionScreen(
         return true
     }
 
+    fun layout() = SessionLayout(trackpad, preferDev)
+    fun restoreLayout(previous: SessionLayout) {
+        trackpad = previous.trackpad
+        preferDev = previous.dev
+        describeMode()
+    }
+
     private fun toggleMode() {
         if (input?.interactive != true || editing) return
         release()
         trackpad = !trackpad
+        describeMode()
+        pointer.mode(if (trackpad) MobilePointer.Mode.TRACKPAD else MobilePointer.Mode.TOUCH, input)
+    }
+
+    private fun describeMode() {
         mode.text = if (trackpad) "Trackpad" else "Touch"
         mode.contentDescription = if (trackpad) "Trackpad. Switch to Touch" else "Touch. Switch to Trackpad"
-        pointer.mode(if (trackpad) MobilePointer.Mode.TRACKPAD else MobilePointer.Mode.TOUCH, input)
     }
 
     private fun zoomAction() {
@@ -221,6 +253,68 @@ internal class SessionScreen(
         // Geometry on the media stream owns decoder dimensions.
         fit(reset = true)
         displayButton.announceForAccessibility("Switched to " + displayButton.text)
+    }
+
+    fun quality(status: SessionEvent.Quality, sharp: Boolean) {
+        val name = presets.getOrNull(status.preset.toInt() - 1) ?: return
+        if (status.detail.toInt() !in details.indices) return
+        canSharpen = sharp
+        quality = status
+        qualityButton.visibility = View.VISIBLE
+        qualityButton.contentDescription = "Video quality. $name"
+        updateVideo()
+    }
+
+    fun rates(hevc: Boolean?, recent: UInt?, target: UShort?) {
+        val codec = when (hevc) { true -> "HEVC"; false -> "H.264"; null -> "Video" }
+        rates = listOfNotNull(codec, recent?.let { "$it kb/s" }, target?.let { "Target $it kb/s" }).joinToString(" · ")
+        updateVideo()
+    }
+
+    private fun updateVideo() {
+        val q = quality ?: return
+        val size = "Capture ${q.captureWidth}×${q.captureHeight} · Decode ${q.width}×${q.height}"
+        val state = presets[q.preset.toInt() - 1] + " · " + details[q.detail.toInt()]
+        val lines = listOf(rates, size, state).filter { it.isNotEmpty() }.joinToString("\n")
+        hud.text = lines
+        report?.text = lines + "\nCeiling ${q.ceiling} Mb/s\n" + detail.text
+    }
+
+    private fun showQuality() {
+        val current = quality ?: return
+        if (!connected || editing) return
+        release()
+        val popup = PopupMenu(context, qualityButton)
+        for ((index, name) in presets.withIndex()) {
+            popup.menu.add(0, index + 1, index, name).apply {
+                isEnabled = index != 0 || canSharpen
+                isCheckable = true
+                isChecked = current.preset.toInt() == index + 1
+            }
+        }
+        popup.menu.add(1, 4, 3, if (hud.visibility == View.VISIBLE) "Hide telemetry" else "Show telemetry")
+        popup.menu.add(1, 5, 4, "Session Report")
+        menu = popup
+        popup.setOnDismissListener { if (menu === it) menu = null }
+        popup.setOnMenuItemClickListener {
+            when (val id = it.itemId) {
+                4 -> hud.visibility = if (hud.visibility == View.VISIBLE) View.GONE else View.VISIBLE
+                5 -> showReport()
+                else -> if (quality?.preset?.toInt() != id && input?.selectQuality(id) != true) {
+                    explain("Video quality unavailable. Check sharing on the Mac.")
+                }
+            }
+            true
+        }
+        popup.show()
+    }
+
+    fun showReport() {
+        if (quality == null || editing || !connected) return
+        val values = ui.label("", 16).apply { setTextIsSelectable(true) }
+        sheet("Session Report", ui.page(ui.body().apply { add(values) }), ::dismiss)
+        report = values
+        updateVideo()
     }
 
     private fun showDisplays() {
@@ -268,8 +362,12 @@ internal class SessionScreen(
     fun pending(resuming: Boolean) {
         connected = false
         displays(emptyList())
+        quality = null
+        rates = ""
+        qualityButton.visibility = View.GONE
+        hud.visibility = View.GONE
         veil.visibility = View.VISIBLE
-        veil.text = if (resuming) "Reconnecting in View Only…" else "Connecting…"
+        veil.text = if (resuming) "Reconnecting…" else "Connecting…"
         detail.text = if (resuming) "Reconnecting" else "Connecting"
         audio.isEnabled = false
         access(null, 0u, emptyList())
@@ -328,12 +426,12 @@ internal class SessionScreen(
         input = changed
         input?.reflect(epoch, held)
         val approved = input?.interactive == true
-        role.text = if (approved) "Control" else "View Only"
+        role.text = if (approved) "Interactive" else "View Only"
         role.setTextColor(if (approved) colors.warning else colors.ink)
         screen.isClickable = approved
         screen.isLongClickable = approved
         screen.isFocusable = approved
-        if (!approved) expanded = false
+        if (previous != approved) expanded = approved && preferDev
         pointer.mode(when {
             !approved -> MobilePointer.Mode.INSPECT
             trackpad -> MobilePointer.Mode.TRACKPAD
@@ -378,18 +476,20 @@ internal class SessionScreen(
     fun expand(open: Boolean) {
         if (!open) release()
         expanded = open && input?.interactive == true
+        preferDev = expanded
         rebuildBar()
     }
 
     private fun rebuildBar() {
         bar.removeAllViews()
-        listOf(displayButton, zoom, mode, dev, keys, shortcuts, editButton).forEach {
+        listOf(displayButton, qualityButton, zoom, mode, dev, keys, shortcuts, editButton).forEach {
             (it.parent as? android.view.ViewGroup)?.removeView(it)
         }
         val approved = input?.interactive == true
         val navigation = ui.row().apply {
             setPadding(ui.dp(6), ui.dp(4), ui.dp(6), ui.dp(4))
             add(displayButton, WRAP)
+            add(qualityButton, WRAP, start = 4)
             if (approved) add(mode, WRAP, start = 4)
             add(zoom, WRAP, start = 4)
             if (!approved) add(ui.label("Mac approval required", 14, color = colors.quiet).apply {
@@ -445,6 +545,7 @@ internal class SessionScreen(
         context.getSystemService(InputMethodManager::class.java)?.hideSoftInputFromWindow(old.windowToken, 0)
         root.removeView(old)
         panel = null
+        report = null
         column.importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_AUTO
         column.descendantFocusability = LinearLayout.FOCUS_AFTER_DESCENDANTS
     }

@@ -75,9 +75,15 @@ public enum Kind: UInt8, CaseIterable {
     case displayInventory = 32
     case selectDisplay = 33
     case displaySwitched = 34
+    case selectQuality = 35
+    case qualityStatus = 36
+    case pictureReady = 37
     public var range: ClosedRange<Int> {
         switch self {
         case .displayInventory: return 16...481
+        case .selectQuality: return 1...1
+        case .qualityStatus: return 11...11
+        case .pictureReady: return 0...0
         case .selectDisplay: return 4...4
         case .displaySwitched: return 10...10
         case .hello: return 2...2
@@ -107,7 +113,7 @@ public enum Kind: UInt8, CaseIterable {
     }
     public var usesFeedback: Bool {
         switch self {
-        case .displayInventory, .selectDisplay, .displaySwitched, .grant, .challenge, .heartbeat, .input, .motion, .release, .revoke,
+        case .selectQuality, .pictureReady, .displayInventory, .selectDisplay, .displaySwitched, .grant, .challenge, .heartbeat, .input, .motion, .release, .revoke,
             .probe, .echo, .metricsProbe, .metricsEcho, .pathStats, .featureStats, .audioStats, .endSharing:
             return true
         default: return false
@@ -115,7 +121,7 @@ public enum Kind: UInt8, CaseIterable {
     }
     public var fromClient: Bool {
         switch self {
-        case .selectDisplay, .sharing, .audioStats, .pathStats, .feedbackJoin, .textConsent, .textPayload, .hello, .audioJoin,
+        case .selectQuality, .pictureReady, .selectDisplay, .sharing, .audioStats, .pathStats, .feedbackJoin, .textConsent, .textPayload, .hello, .audioJoin,
             .featureStats, .ack, .probe,
             .metricsProbe, .refresh,
             .close, .heartbeat, .input, .motion, .release:
@@ -258,7 +264,7 @@ public struct Capabilities: OptionSet, Sendable {
 public struct Geometry: Equatable {
     public let generation: UInt64, width: Int, height: Int
     public init(_ generation: UInt64, width: Int, height: Int) throws {
-        guard generation > 0, (64...1920).contains(width), (64...1080).contains(height), width % 2 == 0, height % 2 == 0
+        guard generation > 0, PixelSize.validVideo(width, height)
         else { throw Fault.bounds }
         self.generation = generation
         self.width = width

@@ -10,17 +10,54 @@ import TransportCore
 import Verification
 
 extension VerificationTests {
+    @Test func cellularJitterAndSustainedQueue() throws {
+        var path = PathController(ceilingMbps: 20, overlay: true)
+        var seed: UInt64 = 731
+        for i in UInt64(0)..<300 {
+            seed = seed &* 6_364_136_223_846_793_005 &+ 1_442_695_040_888_963_407
+            let ms = 20 + Double((seed >> 32) % 51), now = i * 100_000_000
+            path.sample(ms, at: now)
+            #expect(path.targetKbps >= 7000 && path.allowsRefinement)
+            var pacer = VideoPacer()
+            let budget = try #require(path.budget)
+            let permitted = pacer.charge(budget.refinementBytes, budget: budget, at: now + 180_000_000)
+            #expect(permitted && budget.durationNS(bytes: budget.refinementBytes) <= 60_000_000)
+        }
+        #expect(path.targetKbps == 20_000)
+        path.sample(220, at: 30_000_000_000)
+        for i in 0..<10 {
+            path.pressure(Feedback(rttMS: 220, ageMS: 0, loss: 0, thermal: 0),
+                          at: 30_000_000_000 + UInt64(i) * 1_000_000)
+        }
+        #expect(path.targetKbps == 20_000)
+        for i in UInt64(1)...8 {
+            path.sample(220, at: 30_000_000_000 + i * 100_000_000)
+            if i == 1 { #expect(path.targetKbps < 20_000 && !path.allowsRefinement) }
+        }
+        #expect(path.targetKbps <= 2500 && path.flightLimit == 1)
+        for i in UInt64(1)...100 { path.sample(24, at: 31_000_000_000 + i * 100_000_000) }
+        #expect(path.targetKbps >= 7000 && path.allowsRefinement)
+    }
+
+    @Test func cellularProbeWithOutstandingFrames() {
+        // 60 Hz motion and in-flight ACKs exercise canSend as well as sample.
+        let r = WANChecks.replay(.cellular)
+        #expect(r.startKbps == 7000 && r.targetKbps.allSatisfy { $0 >= 7000 })
+        #expect(r.targetKbps[9] >= 18_000 && r.targetKbps.last == 20_000)
+        #expect(r.deliveredKbps.suffix(5).reduce(0, +) / 5 > 10_000)
+        #expect(r.sent >= 1200 && r.maxInFlight <= 5 && r.bottleneckPeakUS < 10_000)
+    }
     @Test func wanDirectCellular() {
         let result = WANChecks.replay(.direct)
         #expect(result == WANChecks.replay(.direct))
-        #expect(result.startKbps == 4800 && result.sent >= 1200 && result.maxInFlight <= 5)
+        #expect(result.startKbps == 7000 && result.sent >= 1200 && result.maxInFlight <= 5)
         #expect(result.queueP95US < 25_000 && result.bottleneckP95US < 18_000)
         #expect(result.targetKbps.suffix(5).allSatisfy { (5000...8500).contains($0) })
         #expect(result.deliveredKbps.suffix(5).reduce(0, +) / 5 > 4000)
     }
     @Test func wanBurstyRelay() {
         let result = WANChecks.replay(.congested)
-        #expect(result.startKbps == 4800 && result.sent > 900 && result.freshnessDrops > 0)
+        #expect(result.startKbps == 7000 && result.sent > 900 && result.freshnessDrops > 0)
         #expect(result.bottleneckPeakUS < 95_000 && result.bottleneckP95US < 25_000)
         #expect(result.queueP95US < 55_000 && result.maxInFlight <= 5)
         #expect(result.targetKbps[1] <= 3200 && result.targetKbps.suffix(5).allSatisfy { (1700...3800).contains($0) })
@@ -41,7 +78,7 @@ extension VerificationTests {
                 #expect(r.sent + r.waiting + r.freshnessDrops == r.captures)
                 #expect(r.maxInFlight <= 5 && r.sent >= 800)
                 #expect(r.bottleneckP95US <= 30_000 && r.bottleneckPeakUS < 150_000)
-                #expect(r.targetKbps.allSatisfy { (1200...14_000).contains($0) })
+                #expect(r.targetKbps.allSatisfy { (1200...20_000).contains($0) })
                 if profile == .step {
                     #expect((r.firstCutMS ?? 1000) <= 200)
                     #expect((r.targetKbps.last ?? 0) >= 5000)
@@ -90,7 +127,7 @@ extension VerificationTests {
         policy.sample(45, at: 10_000_000)
         #expect(policy.budget == nil)
         for n in 1...12 { policy.sample(44, at: UInt64(n) * 25_000_000) }
-        #expect(policy.budget != nil && policy.targetKbps <= 4800)
+        #expect(policy.budget != nil && policy.targetKbps <= 7000)
         for n in 13...160 { policy.sample(3, at: UInt64(n) * 25_000_000) }
         #expect(policy.budget == nil && policy.targetKbps == 15_000)
         var rolling = PathEstimator(overlay: true)
@@ -107,17 +144,17 @@ extension VerificationTests {
     @Test func wanDelaySignal() {
         var abr = PathController(ceilingMbps: 15, overlay: true)
         abr.sample(40, at: 0)
-        #expect(abr.targetKbps == 4800 && abr.allowsRefinement)
+        #expect(abr.targetKbps == 7000 && abr.allowsRefinement)
         abr.sample(130, at: 40_000_000)
-        #expect(abr.rtt.queueDelay == 18 && abr.targetKbps == 3450 && !abr.allowsRefinement)
+        #expect(abr.rtt.queueDelay == 18 && abr.targetKbps == 7000 && abr.allowsRefinement)
         let blocked = Feedback(rttMS: 40, ageMS: 35, loss: 0, thermal: 0)
         for n in 1...20 { abr.pressure(blocked, at: UInt64(n) * 100_000_000) }
         #expect(abr.targetKbps == 1200)
         for n in 21...60 { abr.sample(40, at: UInt64(n) * 100_000_000, active: false) }
         #expect(abr.targetKbps == 1200)
         for n in 61...240 { abr.sample(40, at: UInt64(n) * 100_000_000) }
-        #expect(abr.targetKbps == 14_000 && abr.allowsRefinement)
-        let windowFull = abr.canSend(inFlightBytes: 48_000)
+        #expect(abr.targetKbps == 15_000 && abr.allowsRefinement)
+        let windowFull = abr.canSend(inFlightBytes: 120_000)
         #expect(!windowFull)
         let next = Feedback(rttMS: 40, ageMS: 16, loss: 0, thermal: 0)
         abr.pressure(next, at: 25_000_000_000)
@@ -134,23 +171,24 @@ extension VerificationTests {
         #expect(idr && !tooSoon && next && restored && clear)
     }
     @Test func wanSharpTextThenMotion() {
-        for rate in stride(from: 1200, through: 14_000, by: 25) {
+        for rate in stride(from: 1200, through: 20_000, by: 25) {
             let b = WANBudget(kbps: rate)
-            #expect(b.refinementBytes <= 16_800 && b.refinementBytes % 1200 == 0)
-            #expect(b.quantum >= 1200 && b.durationNS(bytes: b.refinementBytes) <= 20_000_000)
+            #expect(b.refinementBytes <= 96_000 && b.refinementBytes % 1200 == 0)
+            #expect(b.quantum >= 1200 && b.durationNS(bytes: b.refinementBytes) <= (rate < 2400 ? 120_000_000 : 60_000_000))
             var pacer = VideoPacer()
             let oversize = pacer.charge(b.pictureBytes + 1, budget: b, at: 0)
             #expect(!oversize)
             let refined = pacer.charge(b.refinementBytes, budget: b, at: 0)
             #expect(refined)
-            let ready = pacer.available(b, at: 20_000_000)
+            let resume = max(60_000_000, b.durationNS(bytes: b.refinementBytes))
+            let ready = pacer.available(b, at: resume)
             #expect(ready)
-            let motion = pacer.charge(rate * 1000 / 480, budget: b, at: 20_000_000)
+            let motion = pacer.charge(rate * 1000 / 480, budget: b, at: resume)
             #expect(motion)
-            let room = pacer.remaining(b, at: 50_000_000)
-            let overflow = pacer.charge(room + 1, budget: b, at: 50_000_000)
+            let room = pacer.remaining(b, at: resume + 10_000_000)
+            let overflow = pacer.charge(room + 1, budget: b, at: resume + 10_000_000)
             #expect(!overflow)
-            #expect(pacer.remaining(b, at: 120_000_000) == b.windowBytes)
+            #expect(pacer.remaining(b, at: resume + 105_000_000) == b.windowBytes)
         }
     }
     @Test func irohRouteDelayLossAndTelemetry() throws {
@@ -165,9 +203,11 @@ extension VerificationTests {
         let startup = policy.targetKbps
         #expect(policy.budget != nil && policy.allowsRefinement)
         policy.sample(try sample(.direct, 112, queue: 26), at: 200_000_000)
+        #expect(policy.targetKbps == startup && policy.allowsRefinement)
+        policy.sample(try sample(.direct, 112, queue: 26), at: 300_000_000)
         let lowered = policy.targetKbps
         #expect(lowered < startup && !policy.allowsRefinement && policy.statistics.queueUS == 26_000)
-        policy.sample(try sample(.direct, 112, queue: 30, loss: 0.1), at: 201_000_000)
+        policy.sample(try sample(.direct, 112, queue: 30, loss: 0.1), at: 301_000_000)
         #expect(policy.targetKbps == lowered)
         policy.sample(try sample(.relay, 43), at: 400_000_000)
         #expect(policy.statistics.minimumUS == 43_000 && policy.statistics.queueUS == 0 && policy.targetKbps == startup)
@@ -436,7 +476,7 @@ extension VerificationTests {
         try wait("warmup", seconds: 8) { ready.snapshot && rx.total(.decoded) >= 10 && rx.total(.audioDecode) >= 15 }
         #expect(host.negotiated.isSuperset(of: [.pathStatsV1, .viaOverlay, .feedbackStreamV1, .audioOpusV1]))
         #expect(host.spec.preset.hevc == preferHEVC && viewer.hardware == true)
-        #expect(host.path.link == .wan && host.targetKbps <= 14_000)
+        #expect(host.path.link == .wan && host.targetKbps <= 20_000)
         #expect(!remote.submit(.key(224, true)) && authority.held == 0)
         pause.withLock { $0 = true }
         try wait("video held") { holding.snapshot }

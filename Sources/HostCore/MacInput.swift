@@ -200,18 +200,39 @@ public final class HostControl: @unchecked Sendable {
     private struct State {
         var authority: InputAuthority?
         var consent = false, token: UInt64 = 0, stopped = false
+        var moving = false, draining = 0
+        var requireProbeAfter: UInt64?
     }
+    struct Environment {
+        let local: @MainActor () -> Bool
+        let console, capture, permitted: () -> Bool
+        let make: (CGDirectDisplayID, @escaping () -> Bool) throws -> InputInjector
+    }
+    private let environment: Environment
+    public static var permitted: Bool { MacInputInjector.permitted }
+    public var interactive: Bool { state.snapshot.consent }
     private let state = Locked(State())
     private weak var publisher: Publisher?
     private let display: CGDirectDisplayID?, trace: Trace
     private var guardToken: SessionGuard?
     public var onPermission: ((Bool) -> Void)?
     public var onCriticalCutoff: ((Cutoff) -> Void)?
-    @MainActor public init(publisher: Publisher, display: CGDirectDisplayID?, trace: Trace) {
+    @MainActor public convenience init(publisher: Publisher, display: CGDirectDisplayID?, trace: Trace) {
+        self.init(publisher: publisher, display: display, trace: trace, environment: Environment(
+            local: { Self.localApproval }, console: { SessionGuard.onConsole },
+            capture: { CGPreflightScreenCaptureAccess() }, permitted: { Self.permitted },
+            make: { try MacInputInjector(display: $0, consent: $1) }))
+    }
+    @MainActor init(publisher: Publisher, display: CGDirectDisplayID?, trace: Trace, environment: Environment) {
+        self.environment = environment
         self.publisher = publisher
         self.display = display
         self.trace = trace
-        publisher.onDisplayChange = { [weak self] in self?.revoke(.geometry) }
+        publisher.onDisplayChange = { [weak self] in
+            self?.state.withLock { $0.moving = true }
+            self?.revoke(.geometry)
+        }
+        publisher.onDisplayReady = { [weak self] in self?.state.withLock { $0.moving = false } }
         guardToken = SessionGuard(watchesDisplays: !publisher.offersDisplaySwitching) { [weak self] reason in self?.shutdown(reason) }
         publisher.onControl = { [weak self] p in self?.receive(p) }
         publisher.onTick = { [weak self] time in self?.tick(time) }
@@ -225,77 +246,123 @@ public final class HostControl: @unchecked Sendable {
         else { return false }
         return SessionGuard.onConsole
     }
-    @MainActor public func enableFromLocalAction() throws {
-        guard Self.localApproval, let publisher, let initial = display, publisher.acceptsInput, publisher.session != 0,
-            let display = publisher.negotiated.contains(.multiDisplay) ? publisher.controlDisplay : initial
-        else { throw Fault.unauthorized }
-        if !MacInputInjector.permitted {
+    @MainActor public func enableFromLocalAction(remember: Bool = true) throws {
+        guard environment.local() else { throw Fault.unauthorized }
+        guard environment.permitted() else {
             _ = CGRequestPostEventAccess()
             throw Fault.unauthorized
         }
+        try grant(local: true, remember: remember)
+    }
+    @MainActor public func keepAcrossReconnects(_ keep: Bool) throws {
+        try state.withLock { s in
+            guard keep else { publisher?.approval?.forget(); return }
+            guard environment.local(), !s.stopped, s.consent, environment.permitted(),
+                let publisher, let scope = publisher.approvalScope,
+                publisher.approval?.remember(scope.generation, peer: scope.peer) == true
+            else { throw Fault.unauthorized }
+        }
+    }
+    private func target(_ publisher: Publisher) -> CGDirectDisplayID? {
+        guard let display, publisher.acceptsInput, publisher.session != 0, !publisher.waitingForPicture else {
+            return nil
+        }
+        return publisher.negotiated.contains(.multiDisplay) ? publisher.controlDisplay : display
+    }
+    private func grant(local: Bool, remember: Bool) throws {
+        guard let publisher, let screen = target(publisher),
+            environment.console(), environment.capture(), environment.permitted() else { throw Fault.unauthorized }
         let generation = publisher.geometry.generation
-        let adapter = try MacInputInjector(display: display) { [weak self] in
-            self?.state.withLock { $0.consent && !$0.stopped } ?? false
+        // Even a same-size switch needs a new injector with fresh CGDisplayBounds.
+        let adapter = try environment.make(screen) { [weak self] in
+            self?.state.withLock { $0.consent && !$0.stopped && !$0.moving } ?? false
         }
         let authority = try InputAuthority(
             session: publisher.session, geometry: generation, injector: adapter, trace: trace)
         try state.withLock { s in
-            guard !s.stopped, !s.consent, publisher.geometry.generation == generation,
-                !publisher.negotiated.contains(.multiDisplay) || publisher.controlDisplay == display
-            else { throw Fault.state }
-            let p = try authority.enableLocally(now: Mono.ns, permitted: MacInputInjector.permitted)
+            guard !s.stopped, !s.moving, s.draining == 0, !s.consent, publisher.geometry.generation == generation,
+                target(publisher) == screen, environment.permitted() else { throw Fault.state }
+            if !local {
+                guard publisher.keepsInteractive, s.requireProbeAfter.map({ publisher.lastProbe > $0 }) ?? true
+                else { throw Fault.unauthorized }
+            }
+            let p = try authority.enableLocally(now: Mono.ns, permitted: true)
             var reader = Reader(p.body)
-            s.token = try reader.read(UInt64.self)
+            let token = try reader.read(UInt64.self)
             try publisher.send(.grant, id: p.id, body: p.body)
+            if local {
+                if remember, let scope = publisher.approvalScope {
+                    publisher.approval?.remember(scope.generation, peer: scope.peer)
+                } else {
+                    publisher.approval?.forget()
+                }
+            }
+            s.token = token
             s.authority = authority
+            s.requireProbeAfter = nil
             s.consent = true
         }
         onPermission?(true)
     }
     private func tick(_ time: UInt64) {
-        guard SessionGuard.onConsole else {
-            shutdown(.userSwitch)
-            return
-        }
-        if !CGPreflightScreenCaptureAccess() {
-            shutdown(.permission)
-            return
-        }
+        guard environment.console() else { shutdown(.userSwitch); return }
+        guard environment.capture() else { shutdown(.permission); return }
         let s = state.snapshot
-        guard !s.stopped, s.consent, let authority = s.authority else { return }
-        guard MacInputInjector.permitted else {
-            shutdown(.permission)
+        guard !s.stopped, let publisher else { return }
+        let keep = publisher.keepsInteractive
+        guard s.consent || keep else { return }
+        guard environment.permitted() else { shutdown(.permission); return }
+        guard let authority = s.authority else {
+            guard keep, !s.moving, s.draining == 0, target(publisher) != nil,
+                s.requireProbeAfter.map({ publisher.lastProbe > $0 }) ?? true else { return }
+            do { try grant(local: false, remember: true) }
+            catch Fault.state, Fault.unauthorized { return }
+            catch { shutdown(.disconnect) }
             return
         }
-        if let p = authority.tick(now: time, localConsent: s.consent, permitted: true) {
-            do { try publisher?.send(p.kind, id: p.id, body: p.body) } catch { shutdown(.disconnect) }
+        if let p = authority.tick(now: time, localConsent: s.consent, permitted: true, continuingApproval: keep) {
+            do { try publisher.send(p.kind, id: p.id, body: p.body) } catch { shutdown(.disconnect) }
         }
-        if authority.permission == .viewOnly { revoke(authority.lastCutoff ?? .expired) }
+        if authority.permission == .viewOnly { revoke(authority.lastCutoff ?? .expired, matching: authority) }
     }
     private func receive(_ packet: Packet) {
         let s = state.snapshot
         guard !s.stopped, s.consent, let authority = s.authority else { return }
         if packet.kind == .release {
-            revoke(.background)
+            revoke(.background, matching: authority)
             return
         }
-        if authority.receive(packet, now: Mono.ns, permitted: MacInputInjector.permitted && SessionGuard.onConsole),
+        if authority.receive(packet, now: Mono.ns, permitted: environment.permitted() && environment.console()),
             packet.kind == .input || packet.kind == .motion
         {
             publisher?.noteInput()
         }
-        if authority.permission == .viewOnly { revoke(authority.lastCutoff ?? .expired) }
+        if authority.permission == .viewOnly { revoke(authority.lastCutoff ?? .expired, matching: authority) }
     }
-    public func revoke(_ reason: Cutoff) {
-        let old = state.withLock { s -> State in
-            defer {
-                s.consent = false
-                s.token = 0
-                s.authority = nil
+    public func revoke(_ reason: Cutoff) { revoke(reason, matching: nil) }
+
+    private func revoke(_ reason: Cutoff, matching: InputAuthority?) {
+        // Never hold the control lock while emptying the injection ledger.
+        // An old heartbeat task must not revoke a replacement authority.
+        let old = state.withLock { s -> State? in
+            if let matching, matching !== s.authority { return nil }
+            switch reason {
+            case .disconnect, .geometry: break
+            case .background: s.requireProbeAfter = .max
+            case .expired: s.requireProbeAfter = Mono.ns
+            default: publisher?.approval?.forget()
             }
-            return s
+            let old = s
+            s.draining += 1
+            s.consent = false
+            s.token = 0
+            s.authority = nil
+            return old
         }
+        guard let old else { return }
+        defer { state.withLock { $0.draining -= 1 } }
         old.authority?.revoke(reason, terminal: true)
+        if old.authority?.releaseFailures ?? 0 > 0 { publisher?.approval?.forget() }
         if old.token != 0 {
             try? publisher?.send(.revoke, id: nonce(), body: words(old.token))
             onPermission?(false)

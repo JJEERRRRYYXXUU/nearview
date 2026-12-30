@@ -55,7 +55,8 @@ import UIKit
         pauses += 1
         send(
             "covered-\(pauses)",
-            (phone.veiled && phone.receiver == nil && phone.geometry == nil && !phone.interactive) ? "ok" : "failed")
+            (phone.veiled && phone.receiver == nil && phone.geometry == nil && !phone.interactive
+                && phone.input.sticky.isEmpty && !phone.input.dragging) ? "ok" : "failed")
     }
     func run() async {
         guard !once else { return }
@@ -95,6 +96,17 @@ import UIKit
                     return path.route != .relay && rx.trace.total(.gpuDone) > 20 && rx.trace.total(.audioDecode) > 15
                         && self.phone.info.contains(path.route.rawValue)
                 }
+                if cycle == 0 {
+                    guard !phone.interactive else { throw Fault.unauthorized }
+                    send("view-only")
+                }
+                try await wait("grant-\(cycle)") { self.phone.interactive && self.phone.quality?.preset == .sharpText }
+                guard !phone.input.dragging && phone.input.sticky.isEmpty else { throw Fault.validation }
+                if cycle == 0 {
+                    phone.input.mode = .direct
+                    phone.input.toggleDev()
+                }
+                guard phone.input.mode == .direct && phone.input.showDev else { throw Fault.validation }
                 if cycle == 0 || cycle == 5 {
                     try await wait("displays-\(cycle)") { self.phone.displays?.displays.count == 2 }
                     for (id, width) in [(UInt32(2), 1024), (UInt32(1), 960)] {
@@ -110,12 +122,28 @@ import UIKit
                         let rendered = rx.trace.total(.gpuDone)
                         try await wait("picture-\(cycle)-\(id)") {
                             rx.trace.total(.gpuDone) > rendered && rx.trace.total(.audioDecode) > audio + 3
+                                && self.phone.interactive
                         }
-                        guard phone.receiver === rx, rx.sharingGeneration == sharing, !phone.interactive,
+                        if id == 2 {
+                            for choice in [ViewingQuality.dataSaver, .balanced, .sharpText] {
+                                let old = phone.geometry?.generation
+                                guard rx.selectQuality(choice) else { throw Fault.state }
+                                try await wait("quality-\(cycle)-\(choice.label)") {
+                                    self.phone.geometry?.generation != old && self.phone.interactive
+                                        && self.phone.quality?.preset == choice
+                                        && rx.videoSpec?.width == (choice == .dataSaver ? 960 : 1024)
+                                        && rx.videoSpec?.height == (choice == .dataSaver ? 720 : 768)
+                                }
+                            }
+                        }
+                        guard phone.receiver === rx, rx.sharingGeneration == sharing, phone.interactive,
                             rx.trace.total(.audioUnavailable) == 0 else { throw Fault.validation }
                     }
                 }
-                guard !phone.interactive && rx.trace.total(.failure) == 0 && phone.receiver === rx && !phone.veiled
+                phone.input.toggle(227)
+                phone.input.toggleDrag()
+                guard phone.input.sticky.contains(227), phone.input.dragging, phone.interactive,
+                    rx.trace.total(.failure) == 0 && phone.receiver === rx && !phone.veiled
                 else { throw Fault.state }
                 send(
                     "view-\(cycle)",

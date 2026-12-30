@@ -19,14 +19,46 @@ public final class MetalRenderer {
         #include <metal_stdlib>
         using namespace metal;
         struct Vertex { float4 position [[position]]; float2 uv; };
-        vertex Vertex cover(uint i [[vertex_id]]) {
-            float2 uv=float2((i<<1)&2,i&2);
-            return {float4(uv.x*2-1,1-uv.y*2,0,1),uv};
+        vertex Vertex cover(uint i [[vertex_id]], constant float4 &crop [[buffer(0)]]) {
+            float2 uv = float2((i<<1)&2, i&2);
+            return {float4(uv.x*2-1, 1-uv.y*2, 0, 1), crop.xy + uv*crop.zw};
+        }
+        constexpr sampler smp(coord::normalized,address::clamp_to_edge,filter::linear);
+        float luma(texture2d<float> y, float2 uv) {
+            float2 size = float2(y.get_width(), y.get_height());
+            float2 footprint = fwidth(uv);
+            float scale = max(footprint.x * size.x, footprint.y * size.y);
+            // Integrate a reduced pixel's footprint instead of aliasing a
+            // single row of text. Keep chroma linear on its own NV12 plane.
+            if (scale > 1.05) {
+                float2 d = 0.25 * footprint;
+                return 0.25 * (y.sample(smp, uv-d).r + y.sample(smp, uv+d).r
+                    + y.sample(smp, uv+float2(d.x,-d.y)).r + y.sample(smp, uv+float2(-d.x,d.y)).r);
+            }
+            if (scale >= 0.9999) return y.sample(smp, uv).r;
+            // Separable Catmull-Rom. Combine the two positive centre taps
+            // in hardware, for nine samples instead of sixteen.
+            float2 p = uv * size - 0.5;
+            float2 f = fract(p), c = floor(p) + 0.5;
+            float2 a = -0.5 * f * (1-f) * (1-f);
+            float2 b = f * (0.5 + f * (2 - 1.5*f));
+            float2 d = -0.5 * f * f * (1-f);
+            float2 m = 1 - a - d;
+            float2 w[3] = { a, m, d };
+            float2 t[3] = { (c-1)/size, (c+b/m)/size, (c+1)/size };
+            float result = 0, centre = 0;
+            for (int i=0; i<3; ++i) {
+                for (int j=0; j<3; ++j) {
+                    float tap = y.sample(smp, float2(t[i].x,t[j].y)).r;
+                    if (i == 1 && j == 1) centre = tap;
+                    result += w[i].x * w[j].y * tap;
+                }
+            }
+            return clamp(result, centre - 0.08, centre + 0.08);
         }
         fragment float4 bt709(Vertex v [[stage_in]],texture2d<float> y [[texture(0)]],
                              texture2d<float> cbcr [[texture(1)]],constant uint &full [[buffer(0)]]) {
-            constexpr sampler smp(coord::normalized,address::clamp_to_edge,filter::linear);
-            float Y=y.sample(smp,v.uv).r;
+            float Y = luma(y, v.uv);
             float2 C=cbcr.sample(smp,v.uv).rg-float2(128.0/255.0);
             if (!full) { Y=(Y*255.0-16.0)/219.0; C*=255.0/224.0; }
             return float4(saturate(float3(Y+1.5748*C.y,Y-0.187324*C.x-0.468124*C.y,Y+1.8556*C.x)),1);
@@ -77,7 +109,8 @@ public final class MetalRenderer {
     @discardableResult
     public func draw(
         _ frame: RawFrame, to output: MTLTexture, drawable: CAMetalDrawable? = nil, trace: Trace?, event: UInt64? = nil,
-        wait: Bool = false, onPresentation: ((Bool) -> Void)? = nil
+        wait: Bool = false, source: CGRect = CGRect(x: 0, y: 0, width: 1, height: 1),
+        onPresentation: ((Bool) -> Void)? = nil
     ) throws -> Bool {
         guard slots.wait(timeout: .now()) == .success else { return false }
         var committed = false
@@ -100,6 +133,8 @@ public final class MetalRenderer {
         pass.colorAttachments[0].storeAction = .store
         guard let encoder = command.makeRenderCommandEncoder(descriptor: pass) else { throw Fault.hardware }
         encoder.setRenderPipelineState(pipeline)
+        var crop = SIMD4<Float>(Float(source.minX), Float(source.minY), Float(source.width), Float(source.height))
+        encoder.setVertexBytes(&crop, length: MemoryLayout.size(ofValue: crop), index: 0)
         encoder.setFragmentTexture(yt, index: 0)
         encoder.setFragmentTexture(ct, index: 1)
         var full: UInt32 = type == kCVPixelFormatType_420YpCbCr8BiPlanarFullRange ? 1 : 0
@@ -177,7 +212,7 @@ public final class SampleRenderer {
 /// One waiting decoded frame. Dispatch at most one wake-up per burst.
 public final class FrameMailbox: @unchecked Sendable {
     private struct State {
-        var frame: RawFrame?
+        var frame: RawFrame?, lastDrawn: RawFrame?
         var last: UInt64 = 0
         var dropped = 0
         var wake: (() -> Void)?
@@ -202,7 +237,20 @@ public final class FrameMailbox: @unchecked Sendable {
             if s.subscriber == token {
                 s.subscriber = 0
                 s.wake = nil
+                s.lastDrawn = nil
             }
+        }
+    }
+    func retainForLayout(_ frame: RawFrame, consumer: UInt64) {
+        state.withLock { s in
+            if consumer != 0, !s.closed, s.subscriber == consumer, frame.id == s.last { s.lastDrawn = frame }
+        }
+    }
+    func still(for consumer: UInt64) -> RawFrame? {
+        state.withLock { s in
+            guard consumer != 0, !s.closed, s.subscriber == consumer, s.frame == nil,
+                s.lastDrawn?.id == s.last else { return nil }
+            return s.lastDrawn
         }
     }
     public var pendingID: UInt64? { state.withLock { $0.frame?.id } }

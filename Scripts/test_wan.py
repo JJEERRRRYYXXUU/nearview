@@ -23,6 +23,20 @@ class WANTests(unittest.TestCase):
         for codec in CODECS:
             self.assertTrue(compare(self.data["loopback"], codec)["passes"])
 
+    def test_current_startup_and_historical_evidence(self):
+        self.assertIn("starts at 4.8 Mb/s", report(self.data))
+        rows = self.data["modeled"]
+        rows[0]["startKbps"] = 7000
+        with self.assertRaises(ValueError):
+            report(self.data)
+        for row in rows:
+            row["startKbps"] = 7000
+        rows[0]["targetKbps"][0] = 15_000
+        self.assertIn("starts at 7 Mb/s", report(self.data))
+        rows[0]["targetKbps"][0] += 1
+        with self.assertRaises(ValueError):
+            verify(self.data)
+
     def test_regression_is_reported(self):
         rows = self.data["loopback"]
         for row in rows:

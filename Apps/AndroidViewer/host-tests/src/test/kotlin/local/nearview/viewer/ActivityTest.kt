@@ -161,7 +161,7 @@ class ActivityTest {
             assertTrue(app.text().isEmpty())
             controller.restart().start().resume().visible()
             app.awaitPage("Paired Mac")
-            assertTrue(app.text().any { it.text.toString() == "Connect in View Only" })
+            assertTrue(app.text().any { it.text.toString() == "Connect to Mac" })
             app.tap("Forget Mac")
             app.tap("Cancel")
             assertTrue(peerFile.exists())

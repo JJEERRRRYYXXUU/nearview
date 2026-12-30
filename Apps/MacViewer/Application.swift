@@ -14,8 +14,14 @@ import TransportCore
                 .onReceive(NotificationCenter.default.publisher(for: NSApplication.willResignActiveNotification)) { _ in
                     viewer.leaveForeground()
                 }
-                .onReceive(NotificationCenter.default.publisher(for: NSWindow.didMiniaturizeNotification)) { _ in
-                    viewer.leaveForeground()
+                .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
+                    viewer.foreground()
+                }
+                .onReceive(NotificationCenter.default.publisher(for: NSWindow.didMiniaturizeNotification)) { event in
+                    if (event.object as? NSWindow)?.canBecomeMain == true { viewer.leaveForeground(minimizing: true) }
+                }
+                .onReceive(NotificationCenter.default.publisher(for: NSWindow.didDeminiaturizeNotification)) { event in
+                    if (event.object as? NSWindow)?.canBecomeMain == true { viewer.foreground(restoring: true) }
                 }
                 .onDisappear {
                     pairing.cancelInvitation()

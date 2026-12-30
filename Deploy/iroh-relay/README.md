@@ -65,7 +65,7 @@ Give each server a distinct name and independent certificate cache. Replicate po
 
 Configure the same ordered list on both sides. Nearview preserves the order for review, pairing and storage. iroh chooses a reachable home relay and can move between relays using path measurements. List position is not a strict priority. Both endpoints can still establish a direct path. With two or more origins, use v0.4 peers. A single origin retains the v0.3 invitation format.
 
-For a planned failure drill, use test endpoints, an alternate healthy relay and a generated desktop. Stop one relay during an attended test. Check reachability, route recovery and fresh video, then restore it. Nearview temporarily removes a failed home for 30 seconds when there is another choice. A working direct path can continue. A stalled relay-only connection can pause while Nearview reconnects in View Only with the same pairing. Interactive control requires fresh approval. Keep the host’s Stop control visible throughout.
+For a planned failure drill, use test endpoints, an alternate healthy relay and a generated desktop. Stop one relay during an attended test. Check reachability, route recovery and fresh video, then restore it. Nearview temporarily removes a failed home for 30 seconds when there is another choice. A working direct path can continue. If a relay-only connection stalls, held inputs are released. The [same viewer on the same armed share](../../HUMAN_CHECKPOINTS.md#one-approval-and-five-returns) can receive a fresh Interactive grant after video resumes when **Keep Interactive across reconnects** is on. Otherwise the viewer returns in View Only. Keep the host’s Stop control visible throughout.
 
 ## Trust and capacity
 

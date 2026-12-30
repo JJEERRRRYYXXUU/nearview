@@ -166,6 +166,15 @@ pub enum EndReason {
 }
 #[derive(uniffi::Enum)]
 pub enum SessionEvent {
+    Quality {
+        preset: u8,
+        capture_width: u16,
+        capture_height: u16,
+        width: u16,
+        height: u16,
+        ceiling: u8,
+        detail: u8,
+    },
     Displays {
         monitors: Vec<Monitor>,
     },
@@ -188,6 +197,7 @@ pub enum SessionEvent {
         held: Vec<u16>,
     },
     Configure {
+        generation: u64,
         hevc: bool,
         width: u16,
         height: u16,
@@ -211,6 +221,9 @@ pub enum SessionEvent {
         wan: bool,
         rtt_ms: u32,
         active: Option<PeerPath>,
+        hevc: Option<bool>,
+        video_kbps: Option<u32>,
+        target_kbps: Option<u16>,
     },
     Ended {
         retryable: bool,
@@ -220,6 +233,15 @@ pub enum SessionEvent {
 impl From<Event> for SessionEvent {
     fn from(event: Event) -> Self {
         match event {
+            Event::Quality(q) => Self::Quality {
+                preset: q.preset as u8,
+                capture_width: q.capture.0,
+                capture_height: q.capture.1,
+                width: q.coded.width,
+                height: q.coded.height,
+                ceiling: q.ceiling,
+                detail: q.detail,
+            },
             Event::Displays(list) => Self::Displays {
                 monitors: mobile::monitors(list),
             },
@@ -255,6 +277,7 @@ impl From<Event> for SessionEvent {
             Event::Config(c) => {
                 let (csd0, csd1) = c.codec_data();
                 Self::Configure {
+                    generation: c.generation,
                     hevc: c.hevc(),
                     width: c.width,
                     height: c.height,
@@ -279,7 +302,13 @@ impl From<Event> for SessionEvent {
                 wan,
                 rtt_ms,
                 active,
+                hevc,
+                video_kbps,
+                target_kbps,
             } => Self::Path {
+                hevc,
+                video_kbps,
+                target_kbps,
                 wan,
                 rtt_ms,
                 active: active.map(Into::into),
@@ -300,6 +329,15 @@ pub struct Session {
 impl Session {
     pub fn poll(&self, timeout_ms: u32) -> Result<Option<SessionEvent>, ViewerError> {
         Ok(self.inner.poll(timeout_ms)?.map(SessionEvent::from))
+    }
+    pub fn offer_quality(&self, preset: u8) -> Result<(), ViewerError> {
+        Ok(self.inner.offer_quality(preset)?)
+    }
+    pub fn select_quality(&self, preset: u8) -> Result<(), ViewerError> {
+        Ok(self.inner.select_quality(preset)?)
+    }
+    pub fn picture_ready(&self, generation: u64) -> Result<(), ViewerError> {
+        Ok(self.inner.picture_ready(generation)?)
     }
     pub fn select_display(&self, display_id: u32) -> Result<(), ViewerError> {
         Ok(self.inner.select_display(display_id)?)

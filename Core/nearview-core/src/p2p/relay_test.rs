@@ -2,6 +2,8 @@
 //! loopback CA exists only in this test. No DNS publication or system trust edits.
 use super::*;
 use crate::{
+    approval::InteractiveLease,
+    input::{Action, Control},
     session::{Event, Gesture, Options, Viewer},
     wire::{capability as cap, Geometry, Kind, Packet, Revision},
 };
@@ -205,6 +207,10 @@ async fn armed_host_can_reconnect_after_home_relay_loss() {
                 ..
             }
         ));
+        // One local decision. Node::accept has checked the full endpoint
+        // against the armed listener's pin before either admission.
+        let mut approval = InteractiveLease::default();
+        assert!(approval.remember(7, phone.fingerprint()));
         let grant = [2u64.to_be_bytes(), 3u64.to_be_bytes()].concat();
         link.send(&Packet::new(Kind::Grant, id, 1, grant).unwrap())
             .await
@@ -213,6 +219,16 @@ async fn armed_host_can_reconnect_after_home_relay_loss() {
             panic!("expected grant")
         };
         assert_ne!(epoch, 0);
+        let modifier = Control::Key(225);
+        original
+            .input(
+                epoch,
+                Gesture::Actions(vec![Action::Change(modifier, true)]),
+            )
+            .unwrap();
+        assert!(
+            matches!(next_event(&original).await, Event::Access { held, .. } if held == [modifier])
+        );
         let route = relays
             .keys()
             .find(|key| link.carries(&key.parse().unwrap()))
@@ -254,10 +270,37 @@ async fn armed_host_can_reconnect_after_home_relay_loss() {
             returning.input(epoch, Gesture::ReleaseHeld),
             Err(Error::ViewOnly)
         );
+        // A new connection starts in View Only even with a live approval.
+        // The approval lets the host issue a new grant, never replay the old one.
+        assert!(approval.permits(7, Destination::pin_only(viewer.id()).fingerprint()));
+        let fresh = [4u64.to_be_bytes(), 3u64.to_be_bytes()].concat();
+        link.send(&Packet::new(Kind::Grant, new_id, 1, fresh).unwrap())
+            .await
+            .unwrap();
+        let Event::Access {
+            epoch: replacement,
+            held,
+        } = next_event(&returning).await
+        else {
+            panic!("expected a new grant over the surviving relay")
+        };
+        assert!(held.is_empty() && replacement != 0 && replacement != epoch);
+        assert_eq!(
+            returning.input(epoch, Gesture::ReleaseHeld),
+            Err(Error::ViewOnly)
+        );
+        returning
+            .input(replacement, Gesture::Chord(vec![224, 6]))
+            .unwrap();
+        assert!(
+            matches!(next_event(&returning).await, Event::Access { held, .. } if held.is_empty())
+        );
         link.send(&Packet::new(Kind::Opus, new_id, 1, vec![7; 22]).unwrap())
             .await
             .unwrap();
         assert!(matches!(next_event(&returning).await, Event::Audio(_)));
+        approval.finish();
+        assert!(!approval.permits(7, phone.fingerprint()));
         link.send(&Packet::new(Kind::EndSharing, new_id, 1, []).unwrap())
             .await
             .unwrap();

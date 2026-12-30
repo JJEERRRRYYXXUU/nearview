@@ -212,7 +212,7 @@ public final class InputAuthority: @unchecked Sendable {
         return true
     }
     /// A heartbeat proves reachability only. Only this independent local tick can extend a live lease.
-    public func tick(now: UInt64, localConsent: Bool, permitted: Bool) -> Packet? {
+    public func tick(now: UInt64, localConsent: Bool, permitted: Bool, continuingApproval: Bool = false) -> Packet? {
         state.withLock { s in
             guard localConsent else {
                 if s.grant != 0 { cutoff(.local, &s) }
@@ -220,6 +220,9 @@ public final class InputAuthority: @unchecked Sendable {
             }
             guard canAct(&s, now, permitted) else { return nil }
             if s.acknowledged > 0, now >= s.acknowledged, now - s.acknowledged < Self.ttl {
+                // A continuing attended approval removes only the five-minute
+                // local cap. Each one-second grant still needs a fresh echo.
+                if continuingApproval { s.limit = now &+ 300_000_000_000 }
                 s.expires = min(s.limit, s.acknowledged + Self.ttl)
                 s.acknowledged = 0
             }

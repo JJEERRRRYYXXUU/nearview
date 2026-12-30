@@ -54,7 +54,8 @@ public enum ReadinessChecks {
             "Apps/Host/NearviewHost.swift",
             [
                 "ScreenCaptureKitSource(", "Publisher(", "HostControl(", "ArmedHost(direct:listener)",
-                "enableFromLocalAction()", "showIndicator()", "ArmedHost(", "arm.start{", "old?.stop()",
+                "enableFromLocalAction(remember:keepInteractive)", "KeepInteractiveacrossreconnects",
+                "control?.revoke(.local)", "showIndicator()", "ArmedHost(", "arm.start{", "old?.stop()",
                 "Button(\"Stop\")",
             ])
         try expect(
@@ -68,6 +69,7 @@ public enum ReadinessChecks {
             "Sources/HostCore/ArmedHost.swift",
             [
                 ".idleSystemSleepDisabled", "beginActivity(", "endActivity(", "next.onDrained=", "old?.endSharing()",
+                "approval=InteractiveApproval()", "approval.finish()",
             ])
         try expect(
             "Sources/ClientCore/AudioPlayback.swift",
@@ -81,6 +83,7 @@ public enum ReadinessChecks {
             "Sources/HostCore/MacInput.swift",
             [
                 "AXIsProcessTrusted()", "CGPreflightPostEventAccess()",
+                "publisher.approval?.remember(", "publisher.keepsInteractive", "revoke(.geometry)",
                 "event.post(tap:.cghidEventTap)", "SessionGuard.onConsole", "NSApp.currentEvent",
             ])
         try expect("Sources/HostCore/Publisher.swift", ["VideoEncoder(", "QUICHost(", "self.source.start("])
@@ -92,12 +95,13 @@ public enum ReadinessChecks {
                 "sec_protocol_options_set_peer_authentication_required(tls,true)",
             ])
         for file in ["Apps/MacViewer/NearviewMac.swift", "Apps/PhoneViewer/NearviewPhone.swift"] {
-            try expect(file, ["Receiver(", "VideoSurface(", "RenderPath.allCases", "stream.start()"])
+            try expect(file, ["Receiver(", "VideoSurface(", "RenderPath.allCases", "stream.start()",
+                              "QualitySwitcher(", "stream.onQuality=", "returning.suspend()", "returning.resume()"])
         }
         try expect(
             "Sources/ClientCore/Receiver.swift",
             [
-                "QUICLink.client(", "VideoDecoder(", "mailbox.submit(",
+                "QUICLink.client(", "VideoDecoder(", "mailbox.submit(", "send(.pictureReady,", "send(.selectQuality,",
                 "#iftargetEnvironment(simulator)decoder=tryVideoDecoder(config,hardwareRequired:false)"
                     + "#elsedecoder=tryVideoDecoder(config)#endif",
             ])
@@ -133,7 +137,7 @@ public enum ReadinessChecks {
             "Sources/ClientCore/Surface.swift",
             [
                 "view.setDisplaySync(", "pump?.setDisplaySync(", "phonePipeline=tryawaitTask.detached",
-                "MetalRenderer(prepared:prepared)",
+                "MetalRenderer(prepared:prepared)", "contentScaleFactor=scale", "layer.drawableSize=layout.pixels",
             ]
         )
         try expect("Sources/ClientCore/PresentationPump.swift", ["layer.displaySyncEnabled=value", "queue.async"])

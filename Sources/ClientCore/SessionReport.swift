@@ -100,6 +100,10 @@ public enum SessionReport {
         ]
         let f = session.features
         var details = [String]()
+        if let quality = session.quality {
+            details.append("- \(quality.resolutionReading) · \(quality.detailReading) · Ceiling \(quality.ceilingMbps) Mb/s")
+        }
+        if let rate = session.videoKbps { details.append("- Recent video \(rate) kb/s") }
         if let path = session.path {
             details.append(
                 "- \(session.route?.rawValue ?? path.linkReading) · RTT \(path.rttReading) · Target \(path.targetReading) · \(path.dropReading)"

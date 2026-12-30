@@ -97,6 +97,8 @@ public final class QUICLink: @unchecked Sendable {
     public var activePath: TransportSample? { direct?.sample() }
     private let companionConnection: (() throws -> NWConnection)?
     private let lan: LAN?, peer: Fingerprint, server: Bool, audioOnly: Bool, feedbackOnly: Bool
+    /// Session traffic is admitted only after TLS pin or full EndpointId validation.
+    public var pinnedPeer: Fingerprint { peer }
     private var pacing = false
     public var overlay: Bool { lan?.overlay ?? false }
     public var feedbackReady: Bool { state.withLock { !$0.expectsFeedback || $0.joined } }

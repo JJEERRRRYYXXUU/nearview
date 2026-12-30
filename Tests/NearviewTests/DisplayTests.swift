@@ -13,7 +13,7 @@ import Verification
 
 /// Only the screen source and OS input sink are synthetic. Each activation
 /// offers exactly one static surface, so a missed IDR cannot hide behind motion.
-private final class TestPanels: LiveDisplaySource, AudioFrameSource {
+final class TestPanels: LiveDisplaySource, AudioFrameSource {
     final class Canvas: FrameSource {
         let cursor = FrameCursor()
         let deliver = Locked<((RawFrame) -> Void)?>(nil)
@@ -70,7 +70,7 @@ private final class TestPanels: LiveDisplaySource, AudioFrameSource {
     }
 }
 
-private final class PanelSink: InputInjector {
+final class PanelSink: InputInjector {
     let events = Locked([Injection]())
     func apply(_ event: Injection) -> Bool {
         events.withLock { $0.append(event) }

@@ -2,12 +2,14 @@
 #![forbid(unsafe_code)]
 
 pub mod abr;
+pub mod approval;
 pub mod display;
 pub mod input;
 pub mod media;
 mod network;
 pub mod p2p;
 pub mod pairing;
+pub mod quality;
 pub mod session;
 mod stats;
 pub mod transport;

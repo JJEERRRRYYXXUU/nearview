@@ -29,6 +29,7 @@ internal class ViewerWorker(
     private val returning: ULong?,
     private val allowHevc: Boolean,
     private val wantSound: Boolean,
+    private val preferredQuality: UByte,
     private val notify: (ViewerWorker, SessionEvent) -> Unit,
 ) {
     private val app = context.applicationContext
@@ -40,6 +41,8 @@ internal class ViewerWorker(
     @Volatile var volume = 80
     private var sound: OpusOutput? = null
     private var wan = false
+    @Volatile var canSharpen = false
+        private set
 
     fun controls(): Controls? = active?.let { Controls(it) }
     fun start() { thread(name = "nearview-media", isDaemon = true) { work() } }
@@ -80,6 +83,8 @@ internal class ViewerWorker(
                 return
             }
             val hevc = allowHevc && HardwareVideo.supports(true)
+            // The host can fall back to H.264 even if HEVC was offered.
+            canSharpen = HardwareVideo.supportsSharp(false) && (!hevc || HardwareVideo.supportsSharp(true))
             if (end.get() != null || !surface.isValid) return
             val session = if (peer.direct) {
                 val endpoint = key.viewer(policy)
@@ -95,6 +100,7 @@ internal class ViewerWorker(
                 if (end.get() != null) break
                 when (event) {
                     is SessionEvent.Connected -> {
+                        session.offerQuality(if (!canSharpen && preferredQuality.toInt() == 1) 2u else preferredQuality)
                         wan = event.wan
                         report(event)
                         if (event.audio) handleAudio(session) { sound = OpusOutput(app, wan) }
@@ -122,10 +128,12 @@ internal class ViewerWorker(
                         video.close()
                         report(event)
                     }
-                    is SessionEvent.Access, is SessionEvent.Displays, is SessionEvent.Switched -> report(event)
+                    is SessionEvent.Access, is SessionEvent.Displays, is SessionEvent.Switched,
+                    is SessionEvent.Quality -> report(event)
                     null -> Unit
                 }
                 video.drain()
+                video.takeReady()?.let { session.pictureReady(it) }
                 if (sound != null) handleAudio(session) {
                     sound?.preferences(muted, volume, wan)
                     sound?.drain()
@@ -138,7 +146,7 @@ internal class ViewerWorker(
         } catch (_: ViewerException.Offline) {
             failure = SessionEvent.Ended(true, "Mac unreachable. Check sharing and the network.")
         } catch (_: ViewerException) {
-            failure = SessionEvent.Ended(false, "Session ended. Connect again from View Only.")
+            failure = SessionEvent.Ended(false, "Session ended. Check sharing and connect again.")
         } catch (_: Exception) {
             // Do not surface native exceptions, decoder buffers or endpoint strings.
         } finally {

@@ -75,11 +75,16 @@ public struct RefreshDemand: Sendable {
     private var link: CADisplayLink?
     private var idleTicks = 0
     private var pump: PresentationPump?
+    private let crop = Locked(CGRect(x: 0, y: 0, width: 1, height: 1))
+    private var lastLayout: RetinaLayout?
     private var subscriber: UInt64 = 0
     #if os(iOS)
-    // SwiftUI scales the layer as the user zooms. Keep the original source
-    // resolution even when a static desktop is fitted into a narrow phone.
-    private let sourcePixels: CGSize?
+    private var contentFrame: CGRect?
+    fileprivate func updateContent(_ rect: CGRect?) {
+        guard contentFrame != rect else { return }
+        contentFrame = rect
+        setNeedsLayout()
+    }
     #if !targetEnvironment(simulator) && !targetEnvironment(macCatalyst)
     private let demand = Locked<RefreshDemand?>(nil)
     private var lastDisplayTick: CFTimeInterval?
@@ -112,7 +117,6 @@ public struct RefreshDemand: Sendable {
         self.failure = failure
         self.paced = paced
         #if os(iOS)
-        sourcePixels = coded.map { CGSize(width: $0.width, height: $0.height) }
         let prepared = Self.phonePipeline
         #else
         let prepared: MTLRenderPipelineState? = nil
@@ -165,17 +169,24 @@ public struct RefreshDemand: Sendable {
             #if os(iOS) && !targetEnvironment(simulator) && !targetEnvironment(macCatalyst)
             let activity = demand
             #endif
+            let crop = self.crop
             pump = PresentationPump(
                 inbox: inbox, trace: trace, paced: paced, arm: arm,
                 failure: { [weak self] in
                     DispatchQueue.main.async { self?.failure?() }
+                },
+                redraw: {
+                    guard let drawable = layer.nextDrawable() else { return nil }
+                    return { frame, _ in
+                        try metal.draw(frame, to: drawable.texture, drawable: drawable, trace: nil, source: crop.snapshot)
+                    }
                 },
                 acquire: {
                     guard let drawable = layer.nextDrawable() else { return nil }
                     return { frame, completion in
                         let sent = try metal.draw(
                             frame, to: drawable.texture, drawable: drawable, trace: trace,
-                            event: frame.eventID, onPresentation: completion)
+                            event: frame.eventID, source: crop.snapshot, onPresentation: completion)
                         #if os(iOS) && !targetEnvironment(simulator) && !targetEnvironment(macCatalyst)
                         if sent, activity.withLock({ $0?.submitted(at: Mono.ns) == true }) { arm() }
                         #endif
@@ -223,7 +234,7 @@ public struct RefreshDemand: Sendable {
     #else
     public override func layoutSubviews() {
         super.layoutSubviews()
-        fit(scale: traitCollection.displayScale)
+        fit(scale: window?.windowScene?.screen.scale ?? traitCollection.displayScale)
     }
     public override func didMoveToWindow() {
         super.didMoveToWindow()
@@ -239,7 +250,7 @@ public struct RefreshDemand: Sendable {
         #endif
         if window != nil {
             if needsLink { install(CADisplayLink(target: tick, selector: #selector(Tick.draw))) }
-            fit(scale: traitCollection.displayScale)
+            fit(scale: window?.windowScene?.screen.scale ?? traitCollection.displayScale)
         }
     }
     #endif
@@ -257,18 +268,27 @@ public struct RefreshDemand: Sendable {
     private func fit(scale: CGFloat) {
         CATransaction.begin()
         CATransaction.setDisableActions(true)
-        surface.frame = bounds
+        #if os(iOS)
+        if scale > 0, contentScaleFactor != scale { contentScaleFactor = scale }
+        let desktop = contentFrame ?? bounds
+        #else
+        let desktop = bounds
+        #endif
         surface.contentsScale = scale
-        if let layer = surface as? CAMetalLayer, bounds.width > 0, bounds.height > 0 {
-            #if os(iOS)
-            if let sourcePixels, layer.drawableSize != sourcePixels { layer.drawableSize = sourcePixels }
-            #else
-            let size = CGSize(width: min(3840, bounds.width * scale), height: min(3840, bounds.height * scale))
-            if layer.drawableSize != size { layer.drawableSize = size }
-            #endif
+        var changed = false
+        if let layer = surface as? CAMetalLayer,
+            let layout = RetinaLayout(bounds: bounds, content: desktop, scale: scale) {
+            changed = lastLayout != layout
+            lastLayout = layout
+            crop.withLock { $0 = layout.source }
+            layer.frame = layout.frame
+            if layer.drawableSize != layout.pixels { layer.drawableSize = layout.pixels }
+        } else {
+            surface.frame = desktop
         }
         CATransaction.commit()
         refreshVisibility()
+        if changed { pump?.layoutChanged() }
     }
     private var ready: Bool {
         guard !cleared, window != nil, bounds.width > 0, bounds.height > 0 else { return false }
@@ -365,16 +385,18 @@ public struct VideoSurface {
     public let mailbox: FrameMailbox, path: RenderPath, trace: Trace
     let onFailure: () -> Void
     let coded: Geometry?
+    let contentFrame: CGRect?
     let settings: PresentationSettings
     public init(
         mailbox: FrameMailbox, path: RenderPath, trace: Trace, settings: PresentationSettings = .standard,
-        coded: Geometry? = nil, onFailure: @escaping () -> Void
+        coded: Geometry? = nil, contentFrame: CGRect? = nil, onFailure: @escaping () -> Void
     ) {
         self.mailbox = mailbox
         self.path = path
         self.trace = trace
         self.onFailure = onFailure
         self.coded = coded
+        self.contentFrame = contentFrame
         self.settings = settings
     }
 }
@@ -395,6 +417,7 @@ extension VideoSurface: UIViewRepresentable {
         VideoCanvas(mailbox: mailbox, path: path, trace: trace, settings: settings, coded: coded, failure: onFailure)
     }
     public func updateUIView(_ view: VideoCanvas, context: Context) {
+        view.updateContent(contentFrame)
         view.refreshFailureAction(onFailure)
     }
     public static func dismantleUIView(_ view: VideoCanvas, coordinator: ()) { view.clear() }

@@ -37,6 +37,13 @@ private final class TouchSink: InputInjector {
                         scaleFactor: 1, isPrimary: false, isActive: id == 2, isBuiltIn: false),
         ])
     }
+    func selectQuality(_ preset: ViewingQuality, in model: PhoneModel) {
+        let capture = try! PixelSize(1920, 1080)
+        model.quality = try! QualityStatus(
+            preset: preset, capture: capture, coded: capture.fitted(preset),
+            ceilingMbps: preset.ceilingMbps, detail: preset == .dataSaver ? .off : .refined)
+        trace.features.quality.withLock { $0 = model.quality }
+    }
     @Published var loaded = false
     @Published var proof = ""
 
@@ -76,7 +83,10 @@ private final class TouchSink: InputInjector {
         model.tools.attach(
             clipboard, audio: try AudioPlayback(trace: trace, useDevice: false),
             statistics: trace.features)
-        if precision { select(1, in: model) }
+        if precision {
+            select(1, in: model)
+            selectQuality(.sharpText, in: model)
+        }
         loaded = true
     }
     func grant(_ model: PhoneModel) {
@@ -142,7 +152,8 @@ private final class TouchSink: InputInjector {
                     RemoteScreen(
                         model: model, input: model.input, mailbox: session.inbox,
                         trace: session.trace, geometry: session.geometry,
-                        selectDisplay: { session.select($0, in: model) }
+                        selectDisplay: { session.select($0, in: model) },
+                        selectQuality: { session.selectQuality($0, in: model) }
                     )
                     .overlay {
                         if !model.interactive {

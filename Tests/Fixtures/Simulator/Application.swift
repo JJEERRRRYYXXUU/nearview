@@ -83,16 +83,30 @@ import UIKit
         guard let stream, let window else { throw Fault.state }
         let start = stream.trace.total(.f10)
         try await wait(name) { stream.trace.total(.gpuDone) >= start + 15 }
-        guard let view = canvas(in: window),
+        guard let view = canvas(in: window), let geometry = model.geometry, let scene = window.windowScene,
             let layer = view.layer.sublayers?.compactMap({ $0 as? CAMetalLayer }).first
         else { throw Fault.hardware }
+        let viewport = try model.viewport.resolve(size: view.bounds.size, geometry: geometry)
+        let scale = scene.screen.scale
+        guard let layout = RetinaLayout(bounds: view.bounds, content: viewport.frame, scale: scale) else {
+            throw Fault.validation
+        }
+        // CALayer recomputes frame from position and anchor point. A
+        // fractional point may round off at 3x. Keep drawable pixels exact.
+        let delta = [layer.frame.minX - layout.frame.minX, layer.frame.minY - layout.frame.minY,
+                     layer.frame.maxX - layout.frame.maxX, layer.frame.maxY - layout.frame.maxY]
+        let aligned = delta.allSatisfy { abs($0 * scale) < 0.01 }
+        checkpoint = "\(name) viewport · \(scale)x · \(layer.drawableSize) expected \(layout.pixels) · aligned \(aligned)"
         try require(
-            model.receiver === stream && stream.active && !model.veiled && !model.interactive && stream.clock != nil
-                && layer.device != nil && layer.drawableSize == CGSize(width: 1920, height: 1080)
+            view.contentScaleFactor == scale && layer.contentsScale == scale && aligned
+                && model.receiver === stream && stream.active && !model.veiled && !model.interactive && stream.clock != nil
+                && layer.device != nil && layer.drawableSize == layout.pixels
                 && stream.trace.total(.failure) == 0 && checked.snapshot.errors == 0)
         var data = frameStats()
         data["appearance"] = window.traitCollection.userInterfaceStyle == .dark ? "dark" : "light"
-        let frame = view.convert(view.bounds, to: window)
+        // Report the full projected desktop, including the clipped portion.
+        // The external screenshot probe independently checks its pixel markers.
+        let frame = view.convert(viewport.frame, to: window)
         data["frame"] = [frame.minX, frame.minY, frame.width, frame.height]
         data["window"] = [window.bounds.width, window.bounds.height]
         data["zoom"] = model.viewport.zoom

@@ -92,7 +92,7 @@ def exercise(device, app, binary, *, switches=True):
     check(read("ready") == "ok", "Renderer not ready")
     # Keep one-time codes and ephemeral public keys in private pipes and
     # the disposable app container. Never print raw records on failure.
-    with subprocess.Popen([binary], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+    with subprocess.Popen([binary] + (["--test-grant"] if switches else []), stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                           stderr=subprocess.DEVNULL, bufsize=0) as host:
         def receive(label):
             check(select.select([host.stdout], [], [], 38)[0], "Timeout waiting for host " + label)
@@ -112,9 +112,15 @@ def exercise(device, app, binary, *, switches=True):
             write("armed", "ok")
             for index in range(6):
                 receive("VIEW")
+                if switches:
+                    if index == 0:
+                        check(read("view-only") == "ok", "New share must start in View Only")
+                        host.stdin.write(b"APPROVE\n")
+                    receive("HELD")
                 video, audio, route = read("view-" + str(index)).split()
                 check(int(video) > 20 and int(audio) > 15 and route in ("LAN", "direct"), "Media or path failure")
-                print(f"View Only {index + 1} · {route} · {int(video)} Metal completions · {int(audio)} Opus blocks",
+                role = "Interactive" if switches else "View Only"
+                print(f"{role} {index + 1} · {route} · {int(video)} Metal completions · {int(audio)} Opus blocks",
                       flush=True)
                 if index < 5:
                     launch(device, "com.apple.Preferences")
@@ -128,8 +134,8 @@ def exercise(device, app, binary, *, switches=True):
             check(read("stopped") == "ok", "Stop was not terminal")
             host.stdin.close()
             check(host.wait(timeout=8) == 0 and launch(device, BUNDLE) == pid, "Unclean shutdown")
-            actions = "four live display switches" if switches else "single-source compatibility"
-            print(f"Authenticated v3 session, {actions}, five foreground returns and Stop passed")
+            actions = "four display switches, six quality changes, one approval and six clean ledgers" if switches else "single-source compatibility"
+            print(f"Authenticated peer session, {actions}, five foreground returns and Stop passed")
         finally:
             if host.poll() is None:
                 host.terminate()

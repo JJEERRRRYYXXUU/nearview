@@ -31,6 +31,12 @@ internal object DecoderPolicy {
  * protected Surface. No image reader, bitmap, or CPU YUV conversion. */
 internal class HardwareVideo(private val surface: Surface) : AutoCloseable {
     private var decoder: MediaCodec? = null
+    private var generation: ULong? = null
+    private var width = 0
+    private var height = 0
+    private var ready: ULong? = null
+
+    fun takeReady(): ULong? = ready.also { ready = null }
     private var lastPts = 0L
     private var lastPresented = -1L
     private var waitingForKey = true
@@ -47,6 +53,17 @@ internal class HardwareVideo(private val surface: Surface) : AutoCloseable {
                 Build.VERSION.SDK_INT >= 30 && info.getCapabilitiesForType(mime)
                     .isFeatureSupported(MediaCodecInfo.CodecCapabilities.FEATURE_LowLatency)
             }
+
+        fun supportsSharp(hevc: Boolean): Boolean {
+            val mime = if (hevc) MediaFormat.MIMETYPE_VIDEO_HEVC else MediaFormat.MIMETYPE_VIDEO_AVC
+            return candidates(mime).any {
+                runCatching {
+                    val caps = it.getCapabilitiesForType(mime).videoCapabilities
+                    caps != null && caps.areSizeAndRateSupported(2560, 1600, 60.0) &&
+                        caps.areSizeAndRateSupported(1600, 2560, 60.0)
+                }.getOrDefault(false)
+            }
+        }
 
         fun supports(hevc: Boolean): Boolean = candidates(
             if (hevc) MediaFormat.MIMETYPE_VIDEO_HEVC else MediaFormat.MIMETYPE_VIDEO_AVC,
@@ -92,6 +109,9 @@ internal class HardwareVideo(private val surface: Surface) : AutoCloseable {
                 codec.configure(format, surface, null, 0)
                 codec.start()
                 decoder = codec
+                generation = event.generation
+                this.width = width
+                this.height = height
                 return
             } catch (_: Exception) {
                 runCatching { candidate?.release() }
@@ -138,8 +158,10 @@ internal class HardwareVideo(private val surface: Surface) : AutoCloseable {
                 index == MediaCodec.INFO_TRY_AGAIN_LATER -> break
                 index == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED -> {
                     val output = codec.outputFormat
-                    require(output.getInteger(MediaFormat.KEY_WIDTH) in 1..1920 &&
-                        output.getInteger(MediaFormat.KEY_HEIGHT) in 1..1088)
+                    // A hardware codec can pad its coded allocation to a
+                    // macroblock boundary. The negotiated crop remains fixed.
+                    fun fits(key: String, pixels: Int) = output.getInteger(key) in pixels..((pixels + 63) / 64 * 64)
+                    require(fits(MediaFormat.KEY_WIDTH, width) && fits(MediaFormat.KEY_HEIGHT, height))
                 }
                 index >= 0 -> {
                     if (info.flags and (MediaCodec.BUFFER_FLAG_CODEC_CONFIG or MediaCodec.BUFFER_FLAG_END_OF_STREAM) != 0 ||
@@ -156,6 +178,7 @@ internal class HardwareVideo(private val surface: Surface) : AutoCloseable {
         if (latest >= 0) {
             check(surface.isValid)
             codec.releaseOutputBuffer(latest, true)
+            if (lastPresented < 0) ready = generation
             lastPresented = pts
             while (pending.isNotEmpty() && pending.first().first <= pts) pending.removeFirst()
         }
@@ -172,6 +195,8 @@ internal class HardwareVideo(private val surface: Surface) : AutoCloseable {
             runCatching { codec.release() }
         }
         decoder = null
+        generation = null
+        ready = null
         lastPts = 0
         lastPresented = -1
         waitingForKey = true

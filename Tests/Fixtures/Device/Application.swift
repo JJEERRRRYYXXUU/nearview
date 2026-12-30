@@ -156,12 +156,27 @@ private struct Integrity {
         guard let window, let geometry = model.geometry, let view = canvas(window),
             let layer = view.layer.sublayers?.compactMap({ $0 as? CAMetalLayer }).first
         else { throw Fault.state }
+        try checkPixels(window, view, geometry)
         try require(
             geometry.width == 1920 && geometry.height == 1080 && model.interactive == input
-                && layer.device != nil && layer.drawableSize == CGSize(width: 1920, height: 1080)
+                && layer.device != nil
                 && trace.total(.f11) > 0 && trace.total(.gpuDone) > 0)
         hz = window.windowScene?.screen.maximumFramesPerSecond ?? 0
         try write("connected", status())
+    }
+    private func checkPixels(_ window: UIWindow, _ view: VideoCanvas, _ geometry: Geometry) throws {
+        let viewport = try model.viewport.resolve(size: view.bounds.size, geometry: geometry)
+        guard let scale = window.windowScene?.screen.scale,
+            let layout = RetinaLayout(bounds: view.bounds, content: viewport.frame, scale: scale),
+            let layer = view.layer.sublayers?.compactMap({ $0 as? CAMetalLayer }).first
+        else { throw Fault.hardware }
+        // CALayer recomputes frame from position and anchor point. A
+        // fractional point may round off at 3x. Keep drawable pixels exact.
+        let delta = [layer.frame.minX - layout.frame.minX, layer.frame.minY - layout.frame.minY,
+                     layer.frame.maxX - layout.frame.maxX, layer.frame.maxY - layout.frame.maxY]
+        let aligned = delta.allSatisfy { abs($0 * scale) < 0.01 }
+        try require(view.contentScaleFactor == scale && layer.contentsScale == scale
+                    && layer.drawableSize == layout.pixels && aligned)
     }
     private func rotate(_ target: UIInterfaceOrientation, _ mask: UIInterfaceOrientationMask) async throws {
         guard let window, let scene = window.windowScene, let stream else { throw Fault.state }
@@ -173,22 +188,25 @@ private struct Integrity {
         let count = stream.trace.total(.f11)
         try await wait("rotationDraw") { stream.trace.total(.f11) >= count + 30 }
         try checkActive()
+        guard let view = canvas(window), let geometry = model.geometry else { throw Fault.state }
+        try checkPixels(window, view, geometry)
         checks += 1
     }
     private func viewport() async throws {
         guard let window, let geometry = model.geometry, let stream else { throw Fault.state }
         try await rotate(.portrait, .portrait)
         guard let view = canvas(window) else { throw Fault.state }
-        let start = view.convert(view.bounds, to: window)
         let size = view.bounds.size
         let center = CGPoint(x: size.width / 2, y: size.height / 2)
         let drag = CGSize(width: size.width / 8, height: 0)
         let fit = try model.viewport.resolve(size: size, geometry: geometry)
+        let start = view.convert(fit.frame, to: window)
         let zoomed = try fit.adjusted(factor: 2, focus: center, translation: drag)
         model.viewport.commit(zoomed)
         let n = stream.trace.total(.f11)
         try await wait("pinchPan") { stream.trace.total(.f11) >= n + 18 }
-        let after = view.convert(view.bounds, to: window)
+        try checkPixels(window, view, geometry)
+        let after = view.convert(zoomed.frame, to: window)
         try require(
             model.viewport.zoom == 2 && model.viewport.pan == drag && abs(after.width - start.width * 2) < 2
                 && abs(after.midX - start.midX - drag.width) < 2)

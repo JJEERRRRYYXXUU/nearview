@@ -6,6 +6,13 @@ import ScreenCaptureKit
 import SharedProtocol
 import VideoToolbox
 
+/// Updating quality must never broaden the owner's selected filter.
+protocol ResizableSource: FrameSource {
+    var backingSize: PixelSize { get throws }
+    func resize(_ spec: VideoSpec) async throws
+    func resumeVideo()
+}
+
 /// This surface only exists for display shares explicitly extended by
 /// the owner. Implementations serialize updates on the publisher's task.
 protocol LiveDisplaySource: FrameSource {
@@ -64,13 +71,8 @@ extension DisplayInfo {
         try await stream.updateConfiguration(config)
     }
 
-    /// ScreenCaptureKit uses the exact backing pixels. The coded picture
-    /// remains within the existing hardware decoder and WAN frame limits.
-    func video(like base: VideoSpec) throws -> VideoSpec {
-        let ratio = min(1, 1920 / Double(pixelWidth), 1080 / Double(pixelHeight))
-        return try VideoSpec(width: Int(Double(pixelWidth) * ratio / 2) * 2,
-                             height: Int(Double(pixelHeight) * ratio / 2) * 2,
-                             fps: base.fps, mbps: base.mbps, preset: base.preset, fullRange: base.fullRange)
+    func video(like base: VideoSpec, quality: ViewingQuality? = nil) throws -> VideoSpec {
+        try PixelSize(pixelWidth, pixelHeight).spec(like: base, quality: quality)
     }
 }
 

@@ -27,9 +27,60 @@ import TransportCore
     @Published private(set) var interactive = false
     private var actions: RemoteController?
     var canOfferClicks: Bool { LAN.validCandidate(host) }
-    private var access: String { interactive ? "Clicks enabled" : "View only" }
-    func leaveForeground() {
-        if actions != nil { disconnect() }
+    private var access: String { interactive ? "Interactive" : "View Only" }
+    private var returning = ViewerReturn()
+    private var retryTask: Task<Void, Never>?
+    private weak var activePairing: Pairing?
+    private var activePort = QUICLink.port
+    private var minimized = false
+    @Published private(set) var reconnecting = false
+    var busy: Bool { receiver != nil || resolving || reconnecting }
+    private func endpoint(_ pairing: Pairing) -> ViewerReturn.Endpoint? {
+        guard !pairing.direct, !pairing.busy, let local = pairing.localPin, let peer = pairing.saved else { return nil }
+        return .init(address: host, port: activePort, viewer: local, host: peer)
+    }
+    func leaveForeground(minimizing: Bool = false) {
+        if minimizing { minimized = true }
+        guard actions != nil || reconnecting || (sendClicks && resolving) else { return }
+        returning.suspend()
+        closeStream()
+        if returning.paused {
+            reconnecting = true
+            status = "Paused"
+        } else {
+            disconnect()
+        }
+    }
+    func foreground(restoring: Bool = false) {
+        if restoring { minimized = false }
+        guard !minimized, NSApp.isActive, returning.resume() != nil else { return }
+        scheduleReturn(after: 0)
+    }
+    private func scheduleReturn(after delay: Int) {
+        guard let pairing = activePairing, let destination = returning.endpoint, destination == endpoint(pairing)
+        else { disconnect(); return }
+        reconnecting = true
+        status = "Reconnecting…"
+        error = ""
+        if minimized || !NSApp.isActive { returning.suspend(); return }
+        retryTask?.cancel()
+        retryTask = Task { [weak self, weak pairing] in
+            if delay > 0 { try? await Task.sleep(for: .milliseconds(delay)) }
+            guard !Task.isCancelled, let self, self.reconnecting, self.returning.endpoint == destination else { return }
+            guard let pairing, self.endpoint(pairing) == destination else { self.disconnect(); return }
+            self.attempt(pairing, port: destination.port)
+        }
+    }
+    private func failed(_ why: Fault) {
+        closeStream()
+        if let delay = returning.retryDelayMS(for: why) {
+            scheduleReturn(after: delay)
+            return
+        }
+        disconnect()
+        error = (why == .hostStopped || why == .closed)
+            ? "The host ended this session."
+            : "Connection ended. Check the device codes and start sharing on the host."
     }
     func click(at point: CGPoint, size: CGSize, geometry: Geometry) {
         guard NSApp.isActive, interactive, let actions, self.geometry == geometry,
@@ -63,14 +114,22 @@ import TransportCore
     @Published var record = false
     @Published var receiver: Receiver?
     @Published var displays: DisplayInventory?
+    @Published var quality: QualityStatus?
+    private var preferredQuality = ViewingQuality.sharpText
     @Published var geometry: Geometry?
     private var timer: Timer?
     func connect(_ pairing: Pairing, port: UInt16? = nil) {
-        guard receiver == nil, !resolving, pairing.saved != nil else { return }
+        guard !busy, pairing.saved != nil else { return }
+        returning.cancel()
+        activePairing = pairing
+        activePort = port ?? pairedPort
+        attempt(pairing, port: activePort)
+    }
+    private func attempt(_ pairing: Pairing, port: UInt16) {
         retry = true
         error = ""
         guard LAN.isPrivateName(host) else {
-            open(pairing, address: host, port: port ?? pairedPort)
+            open(pairing, address: host, port: port)
             return
         }
         resolving = true
@@ -82,20 +141,24 @@ import TransportCore
             self.resolving = false
             self.status = "Disconnected"
             guard let resolved, self.host == name else {
+                if self.reconnecting { self.failed(.transport); return }
                 self.error = "No private route. Check your VPN or enter a LAN address."
                 return
             }
-            self.open(pairing, address: resolved, port: port ?? self.pairedPort)
+            self.open(pairing, address: resolved, port: port)
         }
     }
     private func open(_ pairing: Pairing, address: String, port: UInt16) {
-        guard receiver == nil, let identity = pairing.identity, let peer = pairing.saved else { return }
+        guard receiver == nil, let identity = pairing.identity, let peer = pairing.saved,
+            let endpoint = endpoint(pairing), !reconnecting || endpoint == returning.endpoint
+        else { disconnect(); return }
         do {
             let allow = sendClicks && canOfferClicks && LAN.route(to: address)?.loopback == false
             let trace = try reports.openTrace(record: record)
             let stream = try Receiver(
                 host: address, port: port, identity: identity, peer: peer, trace: trace,
-                offersInput: allow, viaOverlay: LAN.overlayDestination(host))
+                offersInput: allow, viaOverlay: LAN.overlayDestination(host),
+                preferredQuality: preferredQuality, resuming: returning.generation)
             if address == LAN.loopbackOnly.address { tools.muted = true }
             stream.audio?.set(muted: tools.muted, volume: tools.volume)
             receiver = stream
@@ -111,13 +174,20 @@ import TransportCore
                     guard packet.kind != .challenge else { return }
                     DispatchQueue.main.async {
                         guard let self, let stream, self.receiver === stream else { return }
-                        guard NSApp.isActive else {
-                            self.disconnect()
+                        guard NSApp.isActive, !self.minimized else {
+                            self.leaveForeground()
                             return
                         }
                         self.interactive = source.interactive
                         self.status = self.access
                     }
+                }
+            }
+            stream.onQuality = { [weak self, weak stream] value in
+                DispatchQueue.main.async {
+                    guard let self, let stream, self.receiver === stream else { return }
+                    self.quality = value
+                    self.preferredQuality = value.preset
                 }
             }
             stream.onDisplays = { [weak self, weak stream] list in
@@ -130,6 +200,8 @@ import TransportCore
                 actions?.setGeometry(view.generation)
                 DispatchQueue.main.async {
                     guard let self, let stream, self.receiver === stream else { return }
+                    self.returning.connected(endpoint, generation: stream.sharingGeneration)
+                    self.reconnecting = false
                     self.interactive = false
                     self.tools.attach(stream)
                     self.geometry = view
@@ -139,11 +211,7 @@ import TransportCore
             stream.onStop = { [weak self, weak stream] why in
                 DispatchQueue.main.async {
                     guard let self, let stream, self.receiver === stream else { return }
-                    self.disconnect()
-                    self.error =
-                        why == .closed
-                        ? "The host ended this session."
-                        : "Connection ended. Check the device codes and start sharing on the host."
+                    self.failed(why)
                 }
             }
             timer = Timer.scheduledTimer(withTimeInterval: 1, repeats: true) { [weak self] _ in
@@ -152,6 +220,7 @@ import TransportCore
             stream.start()
         } catch {
             reports.finish(.fault(error as? Fault ?? .transport))
+            if reconnecting { failed(error as? Fault ?? .transport); return }
             self.error =
                 reports.snapshot().issues.contains(.trace)
                 ? "Couldn’t save the timing trace. Check free space or turn off local tracing and retry."
@@ -170,6 +239,15 @@ import TransportCore
             ? "\(access) · Timing trace incomplete" : "\(access) · \(hardware) · \(latency) · \(frames)"
     }
     func disconnect() {
+        returning.cancel()
+        activePairing = nil
+        reconnecting = false
+        sendClicks = false
+        closeStream()
+    }
+    private func closeStream() {
+        retryTask?.cancel()
+        retryTask = nil
         lookup?.cancel()
         lookup = nil
         resolving = false
@@ -177,12 +255,12 @@ import TransportCore
         actions?.invalidate()
         actions = nil
         interactive = false
-        sendClicks = false
         timer?.invalidate()
         timer = nil
         let old = receiver
         receiver = nil
         displays = nil
+        quality = nil
         geometry = nil
         status = "Disconnected"
         old?.stop()
@@ -204,24 +282,24 @@ struct MacViewer: View {
                     Text("Host address").font(.headline)
                     TextField("Private IP or MagicDNS name", text: $model.host)
                         .font(.system(.body, design: .monospaced)).textFieldStyle(.roundedBorder).controlSize(.large)
-                        .disabled(model.receiver != nil || model.resolving)
+                        .disabled(model.busy)
                         .onChange(of: model.host) { _, _ in model.sendClicks = false }
                     HStack {
                         Button("This Mac") { model.host = LAN.loopbackOnly.address }
-                            .disabled(model.receiver != nil || model.resolving)
+                            .disabled(model.busy)
                         Text("For local viewing without control.").foregroundStyle(.secondary)
                     }
                     if model.canOfferClicks {
                         Toggle("Send clicks after host approval", isOn: $model.sendClicks)
-                            .disabled(model.receiver != nil || model.resolving)
+                            .disabled(model.busy)
                         if model.sendClicks {
-                            Text("Only clicks inside the video are sent. Leaving the viewer disconnects.")
+                            Text("Only clicks inside the video are sent. Switching apps pauses control until the Mac confirms access.")
                                 .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
                         }
                     }
                 }
                 Divider()
-                DevicePairing(pairing, active: model.receiver != nil || model.resolving, setEndpoint: model.setEndpoint)
+                DevicePairing(pairing, active: model.busy, setEndpoint: model.setEndpoint)
                 {
                     model.disconnect()
                     pairing.revoke()
@@ -229,19 +307,19 @@ struct MacViewer: View {
                 Divider()
                 Picker("Renderer", selection: $model.path) {
                     ForEach(RenderPath.allCases) { Text($0.rawValue).tag($0) }
-                }.pickerStyle(.segmented).disabled(model.receiver != nil || model.resolving)
+                }.pickerStyle(.segmented).disabled(model.busy)
                 if model.path == .metal {
                     Toggle("VSync · \(model.syncLabel)", isOn: $model.syncToDisplay)
                     Text("Switch while viewing to compare scrolling text and input delay.")
                         .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
                 }
                 Toggle("Save timing trace locally", isOn: $model.record).disabled(
-                    model.receiver != nil || model.resolving)
+                    model.busy)
             } actions: {
                 Label(model.status, systemImage: model.receiver == nil ? "circle" : "network").foregroundStyle(
                     .secondary)
                 Spacer()
-                if model.receiver != nil || model.resolving {
+                if model.busy {
                     Button("Cancel", action: model.disconnect).keyboardShortcut(.cancelAction)
                 } else {
                     Button(model.retry ? "Reconnect" : "Connect") { model.connect(pairing) }.keyboardShortcut(
@@ -295,12 +373,15 @@ struct MacSession: View {
                 ViewThatFits(in: .horizontal) {
                     Label(model.status, systemImage: icon).fixedSize()
                     Label(model.compactStatus, systemImage: icon).fixedSize()
-                    Label(model.interactive ? "Clicks enabled" : "View only", systemImage: icon)
+                    Label(model.interactive ? "Interactive" : "View Only", systemImage: icon)
                 }.foregroundStyle(model.interactive ? Color.orange : Color.primary)
                     .monospacedDigit().accessibilityLabel(model.status).help(model.status)
                 Spacer()
                 if let list = model.displays {
                     DisplaySwitcher(list) { id in model.receiver?.selectDisplay(id) }
+                }
+                if let quality = model.quality {
+                    QualitySwitcher(quality) { model.receiver?.selectQuality($0) }
                 }
                 SessionOptions(model.tools)
                 Button("Disconnect", action: model.disconnect).keyboardShortcut(.cancelAction)

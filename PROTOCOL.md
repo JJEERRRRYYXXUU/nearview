@@ -96,6 +96,9 @@ V means viewer, H means host. The payload column lists fields in wire order. The
 | 32 | DisplayInventory | H → V | fresh inventory version | count u8 followed by 1–32 display entries, 16–481 bytes total |
 | 33 | SelectDisplay | V → H | inventory version | display_id u32 |
 | 34 | DisplaySwitched | H → V | new geometry generation | display_id u32, backing width u16, backing height u16, scale in thousandths u16 |
+| 35 | SelectQuality | V → H | current geometry generation | preset u8 |
+| 36 | QualityStatus | H → V | corresponding geometry generation | preset u8, capture width and height u16 each, coded width and height u16 each, Mb/s ceiling u8, detail u8 |
+| 37 | PictureReady | V → H | decoded geometry generation | empty |
 
 A graceful close message is optional. End of stream, cancellation, path failure or a watchdog expiry also ends the session. A best-effort final release gets up to 80 ms before local cancellation. It is never the only means of releasing input.
 
@@ -103,7 +106,7 @@ A publisher abandoning a paced picture on transport failure or timeout aborts th
 
 ## Negotiation and geometry
 
-The first viewer message is exactly one hello. The low bits are H.264 (0x01), HEVC (0x02), full-range video (0x04), SDR BT.709 (0x08), input support (0x10) and live counters (0x20). H.264 and BT.709 are required. The host verifies support for its selected encoding. A type 2 response is legal only on v1. Types 21–34 require v2 or v3 and their corresponding negotiation. A capability grants no authority. Production windows and loopback remain view only.
+The first viewer message is exactly one hello. The low bits are H.264 (0x01), HEVC (0x02), full-range video (0x04), SDR BT.709 (0x08), input support (0x10) and live counters (0x20). H.264 and BT.709 are required. The host verifies support for its selected encoding. A type 2 response is legal only on v1. Types 21–37 require v2 or v3 and their corresponding negotiation. A capability grants no authority. Production windows and loopback remain view only.
 
 On the legacy transport both peers prefer TLS ALPN `nearview/2` and also offer `nearview/1`. The negotiated ALPN selects the grammar before hello. The NVW1 framing byte remains 1. Never retry a failed pin or TLS check with a different policy. For v1, emit only the low six bits because original readers reject extensions, and reply with the original 12-byte **view**. Both sides disable all v2 extensions. For v2, mask unknown bits on receipt, intersect known support, and reply with **accepted** instead of view. Reject selected known bits outside the offer, mismatched reply kinds or missing required codecs. In the remainder, “view” includes the v2 accepted geometry.
 
@@ -122,9 +125,9 @@ On the legacy transport both peers prefer TLS ALPN `nearview/2` and also offer `
 
 A full offer including the overlay hint and display switching ends in `ff ff`. Peers through v0.3 select at most `7f ff`. The WAN mask before session state was `3f ff`. The original v2 mask is `07 ff`. A legacy viewer without input or counters still sends `00 0f`. The same numeric u16 representation is used in both directions.
 
-The view or accepted body begins with a 12-byte geometry consisting of generation u64, width u16 and height u16 in unrotated coded pixels. Width is even from 64 to 1920 and height even from 64 to 1080. Generations are fresh, nonzero and distinct on change. A replacement invalidates pending pixels, decoder configuration and control. It requires a new configuration, IDR and local approval. Single-source shares retain the original display-change cutoff.
+The view or accepted body begins with a 12-byte geometry consisting of generation u64, width u16 and height u16 in unrotated coded pixels. Initial dimensions are even, width 64–1920 and height 64–1080. Only negotiated quality can expand this envelope. Generations are fresh, nonzero and distinct on change. Replacement discards pending pixels, decoder state and the live input token. It requires a configuration, an IDR and a new grant for control. Single-source shares retain the original display-change cutoff.
 
-Repeated hello/view messages and messages for another session are errors. No media or input is valid before view. The viewer can be view-only for the whole connection. Control authorization cannot survive a new session.
+Repeated hello/view messages and messages for another session are errors. No media or input is valid before view. The viewer can be view-only for the whole connection. A live token cannot survive a new connection. Host approval ends at the sharing boundary described below.
 
 ### Live displays
 
@@ -132,9 +135,23 @@ Only exchange kinds 32–34 when both sides negotiated `multi_display_v1`. On th
 
 Each entry occupies 15 bytes in network order. It contains a live `display_id` u32, backing pixel width and height, logical point width and height, scale factor in thousandths (five u16), then one flag byte. Each dimension is in 1–16,384. Scale is 250–8,000, with 2,000 representing 2×. Bit 0 means primary, bit 1 active and bit 2 built-in. Derive the safe local label from the one-based position and built-in flag, for example **Display 1 (Built-in)**. There is no string field, monitor serial, device name or global desktop origin. Discard the list on disconnect.
 
-Selection is available in View Only. The host ignores a stale version, missing ID or already active choice. It re-enumerates before applying the choice and falls back to the primary if the current display disappears. Before rerouting, fence old frames, revoke control and release held keys and buttons against the old bounds. A new local approval is possible only after an acknowledgement of the new video. A display selection cannot grant input access. With display switching negotiated, discard an otherwise valid grant if primary geometry has already advanced beyond its generation. Independent feedback delivery can cause that race.
+Selection is available in View Only. The host ignores a stale version, missing ID or already active choice. It re-enumerates before applying the choice and falls back to the primary if the current display disappears. Before rerouting, fence old frames, revoke control and release held keys and buttons against the old bounds. Wait for a new mapping and the first decoded picture before issuing a fresh grant under the active lease. Older viewers use the first picture ACK. Without approval, remain in View Only. A display selection cannot grant input access. With display switching negotiated, discard an otherwise valid grant if primary geometry has already advanced beyond its generation. Independent feedback delivery can cause that race.
 
 Keep the session, sharing generation, frame numbering and Opus stream. Even a same-size switch sends fresh kind 17 geometry, configuration and a bounded IDR on the primary. The control lane carries kind 34 and the new inventory. The lanes can arrive in either order. Only primary geometry replaces decoder state. The switch notification describes backing pixels while geometry describes the coded picture. Clear local zoom and pan on change. The host alone applies `CGDisplayBounds` to normalized points.
+
+### Live video quality
+
+[Apple](Sources/SharedProtocol/ViewingQuality.swift) and [Rust](Core/nearview-core/src/quality.rs) use a two-way opt-in. The 16-bit capability mask stays unchanged. A viewer with both `session_state_v1` and `static_text_refine_v1` selected may send one valid viewer featureStats report after control becomes ready. Its opaque ID is `0x4e565155414c0100 | preset`. The body has the usual 36 bytes. An older host processes the counters normally. An older viewer never sends that ID. A compatible host with a resizable source confirms with kind 36 on the primary stream. Without this exchange do not use kinds 35–37, show a selector or exceed legacy dimensions.
+
+| Preset | Value | Long × short pixel limit | Ceiling | Still pass |
+| --- | --- | --- | --- | --- |
+| Sharp Text | 1 | 2560 × 1600 | 20 Mb/s | On |
+| Balanced | 2 | 1920 × 1080 | 10 Mb/s | On |
+| Data Saver | 3 | 1280 × 720 | 6 Mb/s | Off |
+
+Use the smaller of the preset and host ceilings. The capture fields describe backing pixels, each 64–16384. Fit their aspect ratio within the oriented box without upscaling. Round to the nearest even sample without exceeding either input axis. Reject inconsistent sizes, invalid presets, ceilings or detail values. Detail is 0 off (Data Saver only), 1 waiting for stillness, 2 deferred, 3 refined or 4 skipped. A refined status describes a sent update. Receiver decoding and presentation are separate measurements.
+
+Send kind 35 on feedback only after confirmation. Ignore a stale generation. A change uses the existing authorized source and control fence. Send kind 36 immediately before replacement geometry and again for detail transitions, ordered with video. Its coded dimensions and ceiling must match the configuration. A same-size initial selection may keep the initial generation. A viewer sends kind 37 once its decoder has produced output for that generation. A normal ACK can also retire a dropped frame, so it cannot open this gate for negotiated quality. Stale ready messages do nothing. None of these messages conveys approval or expands display access.
 
 ## Sharing lifetime
 
@@ -142,11 +159,17 @@ An attended Start owns one nonzero random sharing generation and one bound liste
 
 The host creates fresh geometry, controls, consent epochs, media state and connection groups on each admission. It discards these on disconnect and keeps its listener available after teardown. Stop closes admission and revokes grants immediately. A connected peer can receive **endSharing** with up to 300 ms for delivery. The phone clears intent on that message, a changed generation or a manual Disconnect. If the phone is offline during Stop, a closed port or changed challenge prevents it from rejoining the ended share. No sharing state is persisted.
 
+### Interactive approval during a share
+
+The Mac starts every new share in **View Only**. A local **Allow Interactive** action can bind the [in-memory lease](Core/nearview-core/src/approval.rs) to the current sharing generation and the authenticated viewer pin. The paired endpoint listener enforces the exact EndpointId for v3. Private QUIC uses the certificate pin. Require the sharing echo, input negotiation and an eligible display. **Keep Interactive across reconnects** starts on for the approval. Disabling it forgets the lease while leaving this live grant subject to its ordinary deadline.
+
+Disconnect, background, transport loss and display replacement invalidate the old grant, flush the held ledger and block input. The same paired viewer can reconnect manually or automatically during this same attended share. Once the new target and first picture are ready, the Mac rechecks permission and local safety, then issues a new token. Clipboard consent and held actions never return. A mismatched identity or generation cannot use the binding. **Switch to View Only**, Stop, unpairing, quitting, loss of posting permission, lock and other host safety cutoffs cancel approval. A new Start always requires a new local decision.
+
 ## Independent feedback
 
 On v1/v2, if `feedback_stream_v1` is selected, the viewer opens one additional bidirectional stream 0 on a new `nearview/2` QUIC connection with the same route checks and mutual certificate pins. The first message is kind 28 with the primary session generation and ID 1. The host verifies and echoes it. Wait for this echo before opening optional audio. A wrong role, session mismatch, repeat join, failure or four-second join timeout ends the session. Without this bit there is no feedback connection. Never guess support from RTT.
 
-After the join, put probes, echoes, grants, challenges, heartbeats, input, motion, release, revoke, featureStats, pathStats, endSharing, audioStats and display messages exclusively on the feedback stream (kinds 6, 7, 10–16, 18, 19, 24, 27 and 30–34). Leave media, ACKs, refresh requests and clipboard messages on the primary. Preserve every direction, per-message capability and input-lease check. Without the bit send these messages on the original primary stream. A QUIC keepalive protects a quiet primary and a silent audio stream. Application liveness still depends on session traffic.
+After the join, put probes, echoes, grants, challenges, heartbeats, input, motion, release, revoke, featureStats, pathStats, endSharing, audioStats display messages, SelectQuality and PictureReady exclusively on the feedback stream (kinds 6, 7, 10–16, 18, 19, 24, 27, 30–35 and 37). Leave QualityStatus, media, ACKs, refresh requests and clipboard messages on the primary. Preserve every direction, per-message capability and input-lease check. Without the bit send these messages on the original primary stream. A QUIC keepalive protects a quiet primary and a silent audio stream. Application liveness still depends on session traffic.
 
 ## Live counters
 
@@ -158,7 +181,7 @@ A viewer negotiating 0x20 uses kinds 18, 19 and 20 in place of 6, 7 and 4 respec
 
 ### Feature counters v1
 
-If at least one of audio, refinement or idle is negotiated, each peer also sends kind 24 alongside its probe or echo on the same connection. The identifier repeats T1. Every field below occurs exactly once in this order.
+If at least one of audio, refinement or idle is negotiated, each peer also sends kind 24 alongside its probe or echo on the same connection. The identifier repeats T1. Every field below occurs exactly once in this order. The one-time [quality offer](#live-video-quality) uses a reserved opaque ID and the same role-checked body.
 
 | Field | Encoding |
 |---|---|
@@ -212,7 +235,7 @@ The remaining payload is exactly one plain UTF-8 string, with no terminator, fil
 
 ## Video
 
-The fixed configuration prefix is version u8 = 1, preset u8, width u16, height u16, fps u8, requested Mb/s u8, fullRange bool and color u8 = 1 for SDR BT.709 primaries, transfer and matrix. Dimensions must match geometry. The nominal frame rates are 30 or 60 Hz. The initial ceiling is 6, 10, 15, 20 or 30 decimal megabits/s. The LAN ladder can step down to 4 or 2 Mb/s. The WAN target varies from 1,200 to 14,000 kb/s within the ceiling. A rate-only change leaves the decoding format intact. Video range is 420v and full range is 420f. BGRA is a host input experiment and never a wire format.
+The fixed configuration prefix is version u8 = 1, preset u8, width u16, height u16, fps u8, requested Mb/s u8, fullRange bool and color u8 = 1 for SDR BT.709 primaries, transfer and matrix. Dimensions must match geometry. The nominal frame rates are 30 or 60 Hz. The initial ceiling is 6, 10, 15, 20 or 30 decimal megabits/s. The LAN ladder can step down to 4 or 2 Mb/s. The WAN target varies from 1,200 to 20,000 kb/s within the ceiling. A rate-only change leaves the decoding format intact. Video range is 420v and full range is 420f. BGRA is a host input experiment and never a wire format.
 
 | Preset byte | Encoder | Required parameter sets |
 |---:|---|---|
@@ -221,7 +244,7 @@ The fixed configuration prefix is version u8 = 1, preset u8, width u16, height u
 | 2 | HEVC RealTime | VPS 32, SPS 33, PPS 34 |
 | 3 | HEVC low latency | VPS 32, SPS 33, PPS 34 |
 
-Append each parameter set in order as length u16 and that many raw NAL bytes, including its header, from 3 to 4,096 bytes each. No Annex B start codes. Validate the number, types, level suitability and forbidden bits, then reconstruct and validate the [CoreMedia description](Sources/MediaCore/Format.swift) before creating the decoder. The H.264 profile byte must be 66, 77 or 100. At 1080p60 the level byte must be at least 42. The tables are structural validation. VideoToolbox remains the bitstream decoder.
+Append each parameter set in order as length u16 and that many raw NAL bytes, including its header, from 3 to 4,096 bytes each. No Annex B start codes. Validate the number, types, level suitability and forbidden bits, then reconstruct and validate the [CoreMedia description](Sources/MediaCore/Format.swift) before creating the decoder. The H.264 profile byte must be 66, 77 or 100. At 1080p60 the level byte must be at least 42. Auto-level H.264 through 52 accommodates higher negotiated sizes. The tables are structural validation. VideoToolbox remains the bitstream decoder.
 
 Each picture starts with the 9-byte sequence and sync prefix. It carries 5 to 4,194,304 bytes of access-unit data. Each of at most 1,024 NAL units is length u32 followed by its bytes. H.264 accepts types 1, 5, 6, 9, 12. HEVC accepts 0–31, 35, 38, 39, 40. At least one coded slice is required. A sync indication must agree with an H.264 IDR type 5 or HEVC IDR type 19 or 20. Send parameter sets only through config. Frame IDs are positive, below 2⁶³−1 and increase in capture order. They may skip when raw frames are superseded.
 
@@ -231,7 +254,7 @@ Live delivery is ordered and reliable. The deadline experiment expires aged unit
 
 ### Settled video
 
-With `static_text_refine_v1` selected and Text Priority enabled, the host waits 300 ms after the last activity and for outstanding acknowledgements to drain, then may encode the latest stationary image once at an elevated target. WAN limits that update to 20 ms of the current bitrate and at most 16,800 coded bytes. Elevated delay can defer it for up to 800 ms or suppress it. It may use the previous reference picture. Assign a fresh frame ID and coded sequence and use ordinary picture, sync and ack rules. Refinement has no new capture event. Balanced skips the extra picture. When only refinement is negotiated, unchanged callbacks still leave the dwell running. They do not cause an idle-state announcement.
+With `static_text_refine_v1`, Sharp Text and Balanced wait 180 ms after the last activity. The 50 ms watchdog checks for a drained delivery window, then schedules one bounded residual from the most recent dirty image. WAN uses 60 ms of target, rounded down to 1,200-byte payloads and clamped to 15–80 payloads. Actual bytes are paced. Sustained queue pressure defers the pass until fresh observations clear it. The previous 800 ms discard timer is gone. A new dirty capture supersedes the pass. An oversized residual is withheld and requires a clean prediction chain before further motion. Data Saver disables the pass. Use a fresh frame ID and coded sequence, the usual picture and ACK rules and no second capture event.
 
 With `idle_power_save_v1`, suppress unchanged video after the first capture. Once settled and acknowledged, enter idle. Continue probes, input lease checks and optional audio. The next changed frame immediately resumes normal processing. Accepted input wakes the state without manufacturing a duplicate picture. A refresh request can force a rate-limited recovery IDR from cached pixels even while stationary. The v1 encoded counter counts only fresh captures.
 
@@ -252,7 +275,7 @@ The content origin is top left. Before sending absolute input, invert the local 
 
 Text is 1–1,024 UTF-8 bytes and rejects U+0000–001F and U+007F–009F. Send it only with no held controls. Physical key transitions and committed Unicode are different modes. USB page 7 usages 4–56, 58–69, 73–82 and 224–231 are accepted. Caps Lock is excluded. Keyboard usages are restricted by [RemoteAction.validUSB](Sources/InputCore/Input.swift) and the host mapping. Repeated downs, unpaired ups and more than 32 simultaneously held keys/buttons are refused.
 
-The Mac viewer expresses a primary click as an absolute position followed by down and up with the same grant and geometry. Ordering barriers keep those transitions distinct. A host-local action alone emits a grant. The host challenges roughly every 250 ms while approved. The viewer may echo only the current challenge and ID. A valid echo received before 250 ms records reachability once. An independent local tick checks consent, permissions and the current deadline before extending expiry to at most the issue time plus one second. A grant lasts at most five minutes from approval. Ordinary input and unsolicited heartbeats cannot extend it. Revoke, release, timeout and failure close input admission and release held state in reverse order. A new local action is required to regain control.
+The Mac viewer expresses a primary click as an absolute position followed by down and up with the same grant and geometry. Ordering barriers keep those transitions distinct. Only the host can issue a grant under a local decision or its still-valid sharing lease. The host challenges roughly every 250 ms while approved. The viewer may echo only the current challenge and ID. A valid echo received before 250 ms records reachability once. An independent local tick checks consent, permissions and the current deadline before extending expiry to at most the issue time plus one second. The ordinary five-minute cap advances only while a continuing approval and fresh heartbeat are both present. Ordinary input and unsolicited heartbeats cannot extend it. Revoke, release, timeout and failure close input admission and release held state in reverse order. An expired token is never reused. After a heartbeat timeout a continuing approval also requires a fresh probe. A background release requires a new connection.
 
 ### Mobile projection
 
@@ -264,7 +287,7 @@ Trackpad motion uses action 5. Multiply each delta by the Mac logical width divi
 
 The [Swift wire library](Sources/SharedProtocol/Wire.swift) and the [Rust wire library](Core/nearview-core/src/wire.rs) implement the same envelope. The [shared vectors](Tests/Fixtures/CoreParity.json) fix the bytes, body bounds, sender and feedback classification for every kind above. They also cover malformed segmentation, enrollment, reverse-order release, refresh throttling and the WAN controller. The [Swift tests](Tests/NearviewTests/CoreParityTests.swift) and [Rust tests](Core/nearview-core/tests/golden.rs) consume the same file. Each vector is an independent synthetic example. The [Android viewer](Apps/AndroidViewer/README.md) gets typed events and actions from [UniFFI](Core/nearview-core/bridge/src/lib.rs). Generated types never appear on the wire.
 
-For the private transport the Rust viewer advertises `nearview/2` and `nearview/1` in that order. It offers H.264, BT.709, full range and input. It offers HEVC only if hardware is available and the user permits it. Under v2 it also supports the private overlay and route hint, feedback, path reports, refinement, idle, display selection and sharing state. Opus is optional. It leaves clipboard and live display counters off. It emits an ACK after accepting a compressed frame for decode or handling a decode refusal or dependency skip. Android output has no Metal presentation timestamp. The Mac remains responsible for encoder decisions.
+For the private transport the Rust viewer advertises `nearview/2` and `nearview/1` in that order. It offers H.264, BT.709, full range and input. It offers HEVC only if hardware is available and the user permits it. Under v2 it also supports the private overlay and route hint, feedback, path reports, refinement, idle, display selection and sharing state. Opus is optional. It leaves clipboard and live display counters off. It emits an ACK after accepting a compressed frame for decode or handling a decode refusal or dependency skip. For negotiated quality the first output released to the secure SurfaceView also signals PictureReady. Android output has no Metal presentation timestamp. The Mac remains responsible for encoder decisions.
 
 ## Endpoint pairing and transport v3
 

@@ -9,6 +9,8 @@ public final class Receiver: @unchecked Sendable {
         var probes = [UInt64]()
         var displays: (version: UInt64, list: DisplayInventory)?
         var sharing: UInt64?
+        var quality: (generation: UInt64, value: QualityStatus)?
+        var ready: UInt64?
         var path = PathEstimator(overlay: false)
         var negotiated: Capabilities = []
         var rtt: ClockSample?, hw: Bool?, spec: VideoSpec?
@@ -19,6 +21,7 @@ public final class Receiver: @unchecked Sendable {
     public let audio: AudioPlayback?
     private let link: QUICLink, capabilities: Capabilities
     private let resuming: UInt64?
+    private let preferredQuality: ViewingQuality?
     /// Ephemeral identity of this attended sharing interval. Never persist or trace it.
     public var sharingGeneration: UInt64? { state.snapshot.sharing }
     private let frameEvent: ((RawFrame) throws -> UInt64?)?
@@ -26,6 +29,14 @@ public final class Receiver: @unchecked Sendable {
     private let timer: DispatchSourceTimer
     private var decoder: VideoDecoder?
     private var continuity = Continuity()
+    public var onQuality: ((QualityStatus) -> Void)?
+    public var quality: QualityStatus? { state.snapshot.quality?.value }
+    @discardableResult public func selectQuality(_ preset: ViewingQuality) -> Bool {
+        let s = state.snapshot
+        guard let active = s.quality, active.generation == s.view?.generation,
+            active.value.preset != preset else { return false }
+        return send(.selectQuality, id: active.generation, body: Data([preset.rawValue]))
+    }
     public var onDisplays: ((DisplayInventory) -> Void)?
     public var onSwitched: ((DisplaySwitched) -> Void)?
     @discardableResult public func selectDisplay(_ id: UInt32) -> Bool {
@@ -53,11 +64,12 @@ public final class Receiver: @unchecked Sendable {
         host: String = "", port: UInt16 = QUICLink.port, identity: DeviceIdentity? = nil,
         peer: Fingerprint, trace: Trace, direct: (any DirectTransport)? = nil,
         offersInput: Bool = false, viaOverlay: Bool = false, features: Capabilities = .extensionsV2,
-        deviceAudio: Bool = true,
+        deviceAudio: Bool = true, preferredQuality: ViewingQuality? = .sharpText,
         resuming: UInt64? = nil, revisions: [WireRevision] = WireRevision.allCases,
         frameEvent: ((RawFrame) throws -> UInt64?)? = nil
     ) throws {
         self.resuming = resuming
+        self.preferredQuality = preferredQuality
         clipboard = ClipboardChannel(trace: trace)
         self.frameEvent = frameEvent
         let base: Capabilities = offersInput ? .phone : .viewer
@@ -111,6 +123,10 @@ public final class Receiver: @unchecked Sendable {
         link.onPacket = { [weak self] packet in try self?.receive(packet) }
         link.onClose = { [weak self] why in self?.stop(why) }
         link.start()
+    }
+    private func offerQuality() {
+        guard let preferredQuality, negotiated.allowsQualityOffer else { return }
+        send(.featureStats, id: preferredQuality.offerID, body: trace.features.local().wire)
     }
     private func probe() {
         let now = Mono.ns
@@ -175,16 +191,27 @@ public final class Receiver: @unchecked Sendable {
                     session: session, receive: { [weak self] in try self?.receive($0) },
                     ready: { [weak self] in
                         guard let self, self.active else { return }
+                        self.offerQuality()
                         if selected.contains(.audioOpusV1) { self.audio?.start(self.link, session: self.session) }
                     })
-            } else if selected.contains(.audioOpusV1) {
-                audio?.start(link, session: session)
+            } else {
+                offerQuality()
+                if selected.contains(.audioOpusV1) { audio?.start(link, session: session) }
             }
             onView?(view)
             return
         }
         guard let view = state.snapshot.view else { throw Fault.unauthorized }
         switch p.kind {
+        case .qualityStatus:
+            guard preferredQuality != nil, negotiated.allowsQualityOffer else { throw Fault.unsupported }
+            let value = try QualityStatus(wire: p.body)
+            if view.generation == p.id {
+                guard view.width == value.coded.width, view.height == value.coded.height else { throw Fault.format }
+            }
+            state.withLock { $0.quality = (p.id, value) }
+            trace.features.quality.withLock { $0 = value }
+            onQuality?(value)
         case .displayInventory:
             guard negotiated.contains(.multiDisplay) else { throw Fault.unsupported }
             let list = try DisplayInventory(wire: p.body)
@@ -197,11 +224,16 @@ public final class Receiver: @unchecked Sendable {
             onSwitched?(try DisplaySwitched(wire: p.body))
         case .geometry:
             let next = try Geometry(wire: p.body)
-            guard next.generation != view.generation else { throw Fault.stale }
+            guard next.generation != view.generation, p.id == next.generation else { throw Fault.stale }
+            if let active = state.snapshot.quality {
+                guard active.generation == next.generation, next.width == active.value.coded.width,
+                    next.height == active.value.coded.height else { throw Fault.format }
+            } else if next.width > 1920 || next.height > 1080 { throw Fault.unsupported }
             decoder = nil
             mailbox.reset()
             state.withLock {
                 $0.view = next
+                $0.ready = nil
                 $0.spec = nil
                 $0.hw = nil
             }
@@ -212,6 +244,10 @@ public final class Receiver: @unchecked Sendable {
             guard negotiated.supports(config.spec), config.spec.width == view.width,
                 config.spec.height == view.height
             else { throw Fault.format }
+            if let active = state.snapshot.quality {
+                guard active.generation == view.generation, config.spec.mbps == active.value.ceilingMbps
+                else { throw Fault.format }
+            }
             // CoreSimulator may expose only a software VideoToolbox decoder.
             // Prefer hardware there and report the actual readback.
             #if targetEnvironment(simulator)
@@ -230,6 +266,7 @@ public final class Receiver: @unchecked Sendable {
             guard let decoder, (p.kind == .timedPicture) == negotiated.contains(.metrics) else { throw Fault.format }
             trace.mark(.f7, p.id, at: now)
             let (seq, unit, stamp) = try AccessUnit.unpackVideo(p, hevc: decoder.config.spec.preset.hevc)
+            trace.features.countVideo(bytes: unit.bytes.count, at: now)
             if let stamp, let clock {
                 trace.metrics?.source(frame: p.id, hostNS: stamp, clock: clock, received: now)
             }
@@ -259,6 +296,14 @@ public final class Receiver: @unchecked Sendable {
                     }
                     if mailbox.submit(output) { trace.dropForFreshness(.viewer) }
                     onFrame?(output)
+                    // An ordinary ACK also retires failed decode attempts. Only
+                    // a decoded picture at the new mapping may reopen input.
+                    let ready = state.withLock { s -> Bool in
+                        guard s.quality?.generation == view.generation, s.ready != view.generation else { return false }
+                        s.ready = view.generation
+                        return true
+                    }
+                    if ready { send(.pictureReady, id: view.generation) }
                 } catch {
                     decoder.invalidateReferences()
                     trace.mark(.failure, p.id, count: 4)
@@ -322,7 +367,7 @@ public final class Receiver: @unchecked Sendable {
             guard negotiated.contains(.interaction), let onControl else { throw Fault.unauthorized }
             // Video geometry can overtake a grant and its revoke on the
             // feedback lane. Never deliver a retired grant to the controller.
-            if p.kind == .grant, negotiated.contains(.multiDisplay) {
+            if p.kind == .grant, negotiated.contains(.multiDisplay) || quality != nil {
                 var r = Reader(p.body)
                 let token = try r.read(UInt64.self), generation = try r.read(UInt64.self)
                 try r.end()

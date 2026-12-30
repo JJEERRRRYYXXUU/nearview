@@ -6,8 +6,8 @@ use std::collections::VecDeque;
 
 pub const PAYLOAD: u32 = 1200;
 pub const FLOOR: u32 = 1200;
-pub const INITIAL: u32 = 4800;
-pub const CEILING: u32 = 14_000;
+pub const INITIAL: u32 = 7000;
+pub const CEILING: u32 = 20_000;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Link {
@@ -190,6 +190,8 @@ pub struct PathController {
     last_queue: f64,
     gradient: f64,
     noise: f64,
+    elevated_since: Option<u64>,
+    congested: bool,
 }
 impl PathController {
     pub fn new(mbps: u32, overlay: bool, fps: u32, loopback: bool) -> Self {
@@ -212,6 +214,8 @@ impl PathController {
             last_queue: 0.,
             gradient: 0.,
             noise: 0.,
+            elevated_since: None,
+            congested: false,
         }
     }
     pub fn kbps(&self) -> u32 {
@@ -235,6 +239,8 @@ impl PathController {
         if previous != self.rtt.link {
             self.clear = None;
             self.backoff = None;
+            self.elevated_since = None;
+            self.congested = false;
             self.last_queue = 0.;
             self.gradient = 0.;
             self.lan = Ladder::new(self.lan.ceiling);
@@ -245,23 +251,32 @@ impl PathController {
             };
             self.noise = 0.;
         } else {
-            self.noise = (self.noise * 0.995).max(
-                ((self.rtt.minimum - 22.) * 0.75)
-                    .clamp(6., 35.)
-                    .min(self.rtt.jitter * 2.25),
-            );
+            self.noise = (self.noise * 0.965).max((self.rtt.jitter * 2.25).min(36.));
         }
         let delay = self.rtt.queue_delay();
         self.gradient = 0.65 * self.gradient + 0.35 * (delay - self.last_queue);
         self.last_queue = delay;
         if self.rtt.link == Link::Wan {
+            // Only fresh RTT samples can establish a sustained queue.
+            // Feedback for subsequent capture jobs must not count it twice.
+            let raw = self.rtt.latest - self.rtt.minimum;
+            let excess = self.inflation();
+            let elevated = raw > (self.noise + 16.).max(self.noise * 1.7)
+                && (excess >= 16. || (self.gradient > 2.5 && excess >= 10.));
+            if elevated {
+                let start = *self.elevated_since.get_or_insert(now);
+                self.congested = now.saturating_sub(start) >= 35_000_000;
+            } else {
+                self.elevated_since = None;
+                self.congested = false;
+            }
             self.update(now, active, true, Feedback::default());
         }
         true
     }
     pub fn backlog(&self, waiting_ms: f64, overdue_ms: f64, fallback_rtt: f64) -> f64 {
         let baseline = if self.rtt.minimum > 0. {
-            self.rtt.minimum + (self.noise * 1.9).min(60.)
+            self.rtt.minimum + (self.noise * 1.75).min(50.)
         } else {
             100.
         };
@@ -293,53 +308,58 @@ impl PathController {
             self.clear = None;
             return;
         }
-        let delay = self.rtt.queue_delay();
-        let excess = self.inflation();
-        let severe = s.age_ms >= 35. || excess >= 36. || s.thermal >= 3 || s.loss >= 0.06;
-        if delay < 7. && self.backoff.is_some_and(|t| now - t >= 400_000_000) {
-            self.backoff = None;
-        }
-        let first = self.backoff.is_none() && delay >= 18.;
-        if first
-            || severe
-            || s.age_ms >= 16.
-            || excess >= 17.
-            || (self.gradient > 2.5 && excess >= 12.)
-            || s.thermal >= 2
-            || s.loss >= 0.018
-        {
+        let queue = probe && self.congested;
+        let severe = s.age_ms >= 35.
+            || (queue && self.inflation() >= 36.)
+            || s.thermal >= 3
+            || s.loss >= 0.06;
+        if severe || queue || s.age_ms >= 16. || s.thermal >= 2 || s.loss >= 0.018 {
             self.clear = None;
             let hold = ((self.rtt.smoothed + 15.).clamp(75., 240.) * 1e6) as u64;
             if self.backoff.is_some_and(|t| now - t < hold) {
                 return;
             }
-            self.target = FLOOR.max(self.target * (if severe { 55 } else { 72 }) / 100 / 25 * 25);
+            self.target = FLOOR.max(self.target * (if severe { 50 } else { 64 }) / 100 / 25 * 25);
             self.backoff = Some(now);
-        } else if excess > 7.
-            || (self.gradient > 2. && excess > 5.)
-            || s.age_ms >= 10.
-            || s.loss >= 0.005
-        {
+        } else if self.elevated_since.is_some() || s.age_ms >= 10. || s.loss >= 0.005 {
             self.clear = None;
-        } else if probe && now - *self.clear.get_or_insert(now) >= 400_000_000 {
+        } else if probe
+            && self.backoff.is_none_or(|t| now - t >= 600_000_000)
+            && now - *self.clear.get_or_insert(now) >= 400_000_000
+        {
             self.target = self
                 .ceiling
-                .min(self.target + 125.max(self.target / 300 * 25));
+                .min(self.target + 250.max(self.target / 300 * 25));
             self.clear = Some(now);
         }
     }
     pub fn allows_refinement(&self) -> bool {
-        self.rtt.link == Link::Lan || (self.rtt.queue_delay() < 14. && self.gradient < 2.)
+        self.rtt.link == Link::Lan || !self.congested
     }
     pub fn can_send(&mut self, in_flight_bytes: u32) -> bool {
-        if in_flight_bytes == 0
-            || in_flight_bytes.saturating_add(self.target * 1000 / (8 * self.fps)) <= 40 * PAYLOAD
-        {
-            true
+        // Only excess delay vetoes probes in a broad jitter envelope.
+        // Keep the hard flight limit even when jitter explains the delay.
+        let probe_delay = if self.noise >= 24. {
+            self.inflation()
         } else {
+            self.rtt.queue_delay()
+        };
+        if in_flight_bytes > 0
+            && probe_delay > 4.
+            && in_flight_bytes.saturating_add(self.target * 1500 / (8 * self.fps)) > 40 * PAYLOAD
+        {
             self.clear = None;
-            false
         }
+        if in_flight_bytes == 0
+            || in_flight_bytes.saturating_add(self.target * 1000 / (8 * self.fps))
+                <= Budget::new(self.target).flight_bytes()
+        {
+            return true;
+        }
+        if probe_delay > 3. {
+            self.clear = None;
+        }
+        false
     }
     pub fn flight_limit(&self) -> u32 {
         if self.rtt.link == Link::Lan {
@@ -417,15 +437,19 @@ impl Budget {
         self.0 * 15 / PAYLOAD * PAYLOAD
     }
     pub fn picture_bytes(self) -> u32 {
-        self.window_bytes().min(80 * PAYLOAD)
+        self.window_bytes().clamp(40 * PAYLOAD, 160 * PAYLOAD)
+    }
+    pub fn flight_bytes(self) -> u32 {
+        (40 * PAYLOAD).max(self.0 * 8)
     }
     pub fn admits(self, bytes: u32, outstanding: u32) -> bool {
         bytes > 0
             && bytes <= self.picture_bytes()
-            && (outstanding == 0 || outstanding.saturating_add(bytes) <= 45 * PAYLOAD)
+            && (outstanding == 0
+                || outstanding.saturating_add(bytes) <= self.flight_bytes() + 5 * PAYLOAD)
     }
     pub fn refinement_bytes(self) -> u32 {
-        14.min(self.0 * 20 / (8 * PAYLOAD)) * PAYLOAD
+        (self.0 * 60 / (8 * PAYLOAD)).clamp(15, 80) * PAYLOAD
     }
     pub fn quantum(self) -> u32 {
         (self.0 * 6 / (8 * PAYLOAD)).clamp(1, 7) * PAYLOAD
@@ -461,7 +485,11 @@ impl Pacer {
         }
     }
     pub fn charge(&mut self, bytes: u32, budget: Budget, now: u64, sync: bool) -> bool {
-        if bytes == 0 || bytes > budget.picture_bytes() || bytes > self.remaining(budget, now) {
+        let free = self.remaining(budget, now);
+        if bytes == 0
+            || bytes > budget.picture_bytes()
+            || (bytes > free && !(sync && now >= self.next && free == budget.window_bytes()))
+        {
             return false;
         }
         self.next = self.next.max(now).saturating_add(budget.duration_ns(bytes));

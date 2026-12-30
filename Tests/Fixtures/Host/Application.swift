@@ -39,7 +39,9 @@ import SwiftUI
                         owner.interactive = true
                         owner.canControl = true
                         owner.mode = .display
-                        owner.status = "Control enabled"
+                        owner.status = "Interactive"
+                        owner.supportsReturn = true
+                        owner.remembered = true
                         owner.activeDisplay = "Display 1 (Built-in)"
                         owner.allowDisplaySwitching = true
                         let path = try! PathStatistics(
@@ -75,6 +77,10 @@ import SwiftUI
                         }
                         owner.reports.begin(m)
                         owner.showIndicator()
+                        guard let badge = NSApp.windows.first(where: { $0.level == .statusBar && $0.isVisible }),
+                            NSScreen.screens.contains(where: { $0.visibleFrame.contains(badge.frame) })
+                        else { exit(23) }
+                        print("Stop panel fully on screen at first presentation")
                     } else if Preview.retry {
                         owner.error = "Sharing ended. Check the source, pairing and local network, then start again."
                     }
@@ -89,7 +95,7 @@ import SwiftUI
                                 await Preview.pressToolbar("Export Session Report", in: window)
                                 guard owner.reports.phase == .saved && owner.active else { exit(22) }
                             }
-                        }, afterEscape: { !owner.active && !owner.interactive && !owner.allowDisplaySwitching && owner.activeDisplay == nil })
+                        }, afterEscape: { !owner.active && !owner.interactive && !owner.remembered && !owner.allowDisplaySwitching && owner.activeDisplay == nil })
                 }
         }.commands { CommandMenu("Session") { ReportMenuItem(owner.reports) } }
     }

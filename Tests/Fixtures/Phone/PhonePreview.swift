@@ -145,7 +145,10 @@ import InputCore
                     try? await Task.sleep(nanoseconds: 375_000_000)
                     if displaysVideo {
                         guard let layer = metalLayer(in: child.view),
-                            layer.drawableSize == CGSize(width: 1920, height: 1080),
+                            layer.contentsScale == child.view.traitCollection.displayScale,
+                            layer.drawableSize.width == (layer.bounds.width * layer.contentsScale).rounded(),
+                            layer.drawableSize.height == (layer.bounds.height * layer.contentsScale).rounded(),
+                            layer.drawableSize.width > 0 && layer.drawableSize.height > 0,
                             trace.total(.f10) >= 1, trace.total(.f10) <= 3, trace.total(.gpuDone) >= 1
                         else { exit(8) }
                     }

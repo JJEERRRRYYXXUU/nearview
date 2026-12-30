@@ -24,7 +24,7 @@ public struct VideoSpec: Equatable, Sendable {
         width: Int = 1920, height: Int = 1080, fps: Int = 60, mbps: Int = 15, preset: MediaPreset = .h264Realtime,
         fullRange: Bool = false
     ) throws {
-        guard (64...1920).contains(width), (64...1080).contains(height), width % 2 == 0, height % 2 == 0,
+        guard PixelSize.validVideo(width, height),
             [30, 60].contains(fps), Self.ladder.contains(mbps)
         else { throw Fault.bounds }
         self.width = width

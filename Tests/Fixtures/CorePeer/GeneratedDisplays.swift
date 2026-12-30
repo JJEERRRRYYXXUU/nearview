@@ -1,3 +1,4 @@
+import CoreVideo
 import Foundation
 @testable import HostCore
 import MediaCore
@@ -9,6 +10,7 @@ final class GeneratedDisplays: LiveDisplaySource, AudioFrameSource {
     private let source: any AudioFrameSource
     private let alternate: RawFrame
     private let screen = Locked<UInt32>(1)
+    private let picture = Locked<CVPixelBuffer?>(nil)
     var cursor: FrameCursor { source.cursor }
     let canSwitchDisplays = true
     var currentDisplay: UInt32? { screen.snapshot }
@@ -26,15 +28,24 @@ final class GeneratedDisplays: LiveDisplaySource, AudioFrameSource {
         ], primary: 1, current: currentDisplay, preferred: preferred)
     }
     func activate(_ display: DisplayInfo, spec: VideoSpec) async throws {
-        guard display.id == 1 || (display.id == 2 && spec.matches(alternate.pixel)) else { throw Fault.format }
+        guard display.id == 1 || display.id == 2 else { throw Fault.format }
+        if display.id == 2 {
+            var buffer = alternate.pixel
+            if !spec.matches(buffer) {
+                let scaler = try DisplayScaler(spec, format: CVPixelBufferGetPixelFormatType(buffer))
+                guard let output = try scaler.convert(buffer) else { throw Fault.hardware }
+                buffer = output
+            }
+            picture.withLock { $0 = buffer }
+        }
         screen.withLock { $0 = display.id }
     }
     func resumeVideo() {}
     func setAudioSink(_ sink: ((StereoBlock) -> Void)?) { source.setAudioSink(sink) }
     func start(deliver: @escaping (RawFrame) -> Void, failure: @escaping (Error) -> Void) async throws {
-        try await source.start(deliver: { [screen, alternate] frame in
+        try await source.start(deliver: { [screen, alternate, picture] frame in
             deliver(screen.snapshot == 1 ? frame :
-                RawFrame(id: frame.id, pixel: alternate.pixel, displayNS: frame.displayNS))
+                RawFrame(id: frame.id, pixel: picture.snapshot ?? alternate.pixel, displayNS: frame.displayNS))
         }, failure: failure)
     }
     func stop() async { await source.stop() }

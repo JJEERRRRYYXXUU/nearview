@@ -6,12 +6,13 @@ import TransportCore
 /// interface, synthesize QUIC loss recovery or claim cellular measurements.
 public enum WANChecks {
     public enum Profile: String, CaseIterable, Sendable {
-        case direct, congested, step
-        var rtt: Int { self == .congested ? 95 : 40 }
-        var jitter: Int { self == .congested ? 25 : (self == .direct ? 10 : 4) }
+        case direct, congested, step, cellular
+        var rtt: Int { self == .congested ? 95 : (self == .cellular ? 45 : 40) }
+        var jitter: Int { self == .congested || self == .cellular ? 25 : (self == .direct ? 10 : 4) }
         func capacity(ms: Int) -> Int {
             switch self {
             case .direct: return 7000
+            case .cellular: return 24_000
             case .congested: return 2750
             case .step: return (8000..<16000).contains(ms) ? 2500 : 8000
             }
@@ -42,7 +43,7 @@ public enum WANChecks {
     }
 
     public static func replay(_ profile: Profile, seed: UInt64 = 731) -> Result {
-        var abr = PathController(ceilingMbps: 15, overlay: true)
+        var abr = PathController(ceilingMbps: profile == .cellular ? 20 : 15, overlay: true)
         let start = abr.targetKbps
         var pacer = VideoPacer()
         var pending = [Ack]()
@@ -156,6 +157,7 @@ public enum WANChecks {
     public static func save() throws {
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.sortedKeys]
-        try encoder.encode(Profile.allCases.map { replay($0) }).write(to: URL(fileURLWithPath: ".build/wan.json"))
+        // Preserve the three-path benchmark schema for archived comparisons.
+        try encoder.encode([Profile.direct, .congested, .step].map { replay($0) }).write(to: URL(fileURLWithPath: ".build/wan.json"))
     }
 }

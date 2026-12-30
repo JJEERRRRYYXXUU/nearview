@@ -91,10 +91,12 @@ public struct PathEstimator {
 public struct PathController {
     public private(set) var rtt: PathEstimator
     private var home: BitrateController
-    private let ceiling: Int, fps: Int
+    private var ceiling: Int
+    private let fps: Int
     public private(set) var targetKbps: Int
     private var backoff: UInt64?, clear: UInt64?, lastSignal: UInt64?
     private var selectedRoute: TransportRoute?
+    private var elevatedSince: UInt64?, congested = false
     private var lastQueue = 0.0, gradient = 0.0, noise = 0.0
     public init(ceilingMbps: Int, overlay: Bool, fps: Int = 60, loopback: Bool = false) {
         self.fps = fps == 30 ? 30 : 60
@@ -106,6 +108,19 @@ public struct PathController {
     public var budget: WANBudget? { rtt.link == .wan ? WANBudget(kbps: targetKbps) : nil }
     public var statistics: PathStatistics { rtt.statistics(kbps: targetKbps) }
 
+    /// A viewer preference can reduce the owner ceiling. Preserve measured
+    /// delay, route, pace and any active congestion backoff across changes.
+    public mutating func setCeiling(_ mbps: Int) {
+        guard home.ceiling != mbps else { return }
+        home = BitrateController(ceiling: mbps)
+        ceiling = min(WANBudget.ceilingKbps, home.ceiling * 1000)
+        if rtt.link == .lan {
+            targetKbps = home.ceiling * 1000
+        } else {
+            let start = backoff == nil ? WANBudget.initialKbps : 0
+            targetKbps = min(ceiling, max(start, targetKbps))
+        }
+    }
     public mutating func requireOverlay() {
         if rtt.link != .wan { targetKbps = min(ceiling, WANBudget.initialKbps) }
         rtt.requireOverlay()
@@ -127,6 +142,8 @@ public struct PathController {
         if previous != rtt.link {
             clear = nil
             backoff = nil
+            elevatedSince = nil
+            congested = false
             lastQueue = 0
             gradient = 0
             home = BitrateController(ceiling: home.ceiling)
@@ -135,21 +152,29 @@ public struct PathController {
         adapt(at: now, active: active, changed: previous != rtt.link)
     }
     private mutating func adapt(at now: UInt64, active: Bool, changed: Bool, loss: Double = 0) {
-        // A decaying envelope avoids chasing every jitter excursion. Bound
-        // it tightly at low floors, allowing more variation on long paths.
-        // It affects subsequent backoffs, never the reported queue delay.
-        noise =
-            !changed ? max(noise * 0.995, min(35, max(6, (rtt.minimum - 22) * 0.75), rtt.jitter * 2.25)) : 0
+        // A 20-second minimum is often a jitter trough. Track variation separately
+        // from the observable queue. A spike must survive a second, distinct
+        // observation before delay alone can cut the rate or defer a still.
+        noise = changed ? 0 : max(noise * 0.965, min(36, rtt.jitter * 2.25))
         let delay = rtt.queueDelay
         gradient = 0.65 * gradient + 0.35 * (delay - lastQueue)
         lastQueue = delay
         guard rtt.link == .wan else { return }
+        let raw = rtt.latest - rtt.minimum
+        let elevated = raw > max(noise + 16, noise * 1.7) && (inflation >= 16 || (gradient > 2.5 && inflation >= 10))
+        if elevated {
+            if elevatedSince == nil { elevatedSince = now }
+            congested = now - min(now, elevatedSince ?? now) >= 35_000_000
+        } else {
+            elevatedSince = nil
+            congested = false
+        }
         update(at: now, active: active, canProbe: true, loss: loss)
     }
     /// An ACK is expected after propagation and intentional pacing. Charge
     /// only the excess or an overdue local write to transport backpressure.
     public func backlog(waitingMS: Double, overdueMS: Double, fallbackRTT: Double) -> Double {
-        let baseline = rtt.minimum > 0 ? rtt.minimum + min(60, noise * 1.9) : 100
+        let baseline = rtt.minimum > 0 ? rtt.minimum + min(50, noise * 1.75) : 100
         return max(0, overdueMS, waitingMS - (rtt.link == .lan ? fallbackRTT : baseline))
     }
     /// Cross-layer signals may request a reduction between RTT samples.
@@ -173,43 +198,41 @@ public struct PathController {
             clear = nil
             return
         }
-        let delay = rtt.queueDelay
-        // Ignore a bounded amount of natural jitter for repeated decreases.
-        // The first 18 ms excursion and a local backlog bypass that allowance.
-        let excess = inflation
-        let severe = age >= 35 || excess >= 36 || heat >= 3 || loss >= 0.06
-        if delay < 7, let last = backoff, now - last >= 400_000_000 { backoff = nil }
-        let first = backoff == nil && delay >= 18
-        if first || severe || age >= 16 || excess >= 17 || (gradient > 2.5 && excess >= 12) || heat >= 2
-            || loss >= 0.018
-        {
+        let severe = age >= 35 || (canProbe && congested && inflation >= 36) || heat >= 3 || loss >= 0.06
+        if severe || (canProbe && congested) || age >= 16 || heat >= 2 || loss >= 0.018 {
             clear = nil
             let hold = UInt64(min(240, max(75, rtt.smoothed + 15)) * 1e6)
             if let backoff, now - backoff < hold { return }
-            targetKbps = max(WANBudget.floorKbps, targetKbps * (severe ? 55 : 72) / 100 / 25 * 25)
+            targetKbps = max(WANBudget.floorKbps, targetKbps * (severe ? 50 : 64) / 100 / 25 * 25)
             backoff = now
-        } else if excess > 7 || (gradient > 2 && excess > 5) || age >= 10 || loss >= 0.005 {
+        } else if elevatedSince != nil || age >= 10 || loss >= 0.005 {
             clear = nil
         } else if canProbe {
+            if let backoff, now - backoff < 600_000_000 { return }
             guard let start = clear else {
                 clear = now
                 return
             }
             if now - start >= 400_000_000 {
-                targetKbps = min(ceiling, targetKbps + max(125, targetKbps / 300 * 25))
+                targetKbps = min(ceiling, targetKbps + max(250, targetKbps / 300 * 25))
                 clear = now
             }
         }
     }
-    public var allowsRefinement: Bool {
-        rtt.link == .lan || (rtt.queueDelay < 14 && gradient < 2)
-    }
+    public var allowsRefinement: Bool { rtt.link == .lan || !congested }
     /// Reserve space for a typical next picture. A lone sync
     /// picture can still use its paced IDR budget without a second queue.
     public mutating func canSend(inFlightBytes: Int) -> Bool {
-        if inFlightBytes == 0 || inFlightBytes <= 40 * WANBudget.payload - targetKbps * 1000 / (8 * fps) { return true }
+        guard inFlightBytes >= 0 else { return false }
+        // A broad jitter envelope (at least 1.5 times the backoff threshold)
+        // can fill a flight even on an empty path. Use excess delay for the
+        // probe veto there. Keep the byte, frame and ACK-age caps unchanged.
+        let probeDelay = noise >= 24 ? inflation : rtt.queueDelay
+        if inFlightBytes > 0, probeDelay > 4,
+            inFlightBytes > 40 * WANBudget.payload - targetKbps * 1500 / (8 * fps) { clear = nil }
+        if inFlightBytes == 0 || inFlightBytes <= WANBudget(kbps: targetKbps).flightBytes - targetKbps * 1000 / (8 * fps) { return true }
         // Probing higher while the byte window is full trades FPS for size.
-        clear = nil
+        if probeDelay > 3 { clear = nil }
         return false
     }
     public var flightLimit: Int {
@@ -239,7 +262,10 @@ public struct VideoPacer {
         return recovery ? free == budget.windowBytes : free >= max(WANBudget.payload, budget.kbps * 2)
     }
     public mutating func charge(_ bytes: Int, budget: WANBudget, at now: UInt64, sync: Bool = false) -> Bool {
-        guard bytes > 0, bytes <= budget.pictureBytes, bytes <= remaining(budget, at: now) else { return false }
+        let free = remaining(budget, at: now)
+        guard bytes > 0, bytes <= budget.pictureBytes,
+            bytes <= free || (sync && now >= next && free == budget.windowBytes)
+        else { return false }
         next = max(now, next) &+ budget.durationNS(bytes: bytes)
         if sync && bytes > budget.windowBytes / 4 { drainUntil = now &+ 100_000_000 }
         history.append((now, bytes))

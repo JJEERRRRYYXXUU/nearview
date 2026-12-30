@@ -58,6 +58,10 @@ struct TelemetryHUD: View {
                                 "Estimated median software latency \(value(latency, unit: "milliseconds"))")
                     }
                 }
+                if let quality = report?.quality {
+                    Text(quality.resolutionReading)
+                    Text(quality.detailReading).fontWeight(.semibold)
+                }
                 if let path {
                     Divider().overlay(.white.opacity(0.25)).padding(.vertical, 2)
                     HStack(spacing: 12) {
@@ -68,9 +72,12 @@ struct TelemetryHUD: View {
                         Label(PathStatistics.relayHint, systemImage: "exclamationmark.triangle")
                             .fontWeight(.semibold).foregroundStyle(.yellow)
                     }
-                    Text(path.baselineReading)
-                    Text(path.delayReading)
-                    Text(path.dropReading)
+                    if !compact {
+                        Text(path.baselineReading)
+                        Text(path.delayReading)
+                        Text(path.dropReading)
+                    }
+                    if let rate = report?.videoKbps { Text("Recent video \(rate) kb/s") }
                 }
                 if let f = report?.features, compact {
                     if let audio = report?.audio {
@@ -81,7 +88,7 @@ struct TelemetryHUD: View {
                     } else if f.hasAudio {
                         Text("Opus · \(f.depthMS) ms buffer · \(f.audioDrops) drops")
                     }
-                    if let rate = f.activeKbps {
+                    if let rate = f.activeKbps, report?.quality == nil {
                         let rateText = f.idle ? "Idle" : "Active · \(rate) kb/s"
                         Text("\(rateText) · \(f.refinements) refined")
                     }
@@ -104,7 +111,7 @@ struct TelemetryHUD: View {
                 HStack(spacing: 8) {
                     Text("VSync \(mode.label)")
                     Label(
-                        model.interactive ? "Interactive" : "View-Only",
+                        model.interactive ? "Interactive" : "View Only",
                         systemImage: model.interactive ? "cursorarrow.rays" : "lock.fill"
                     )
                     .foregroundStyle(model.interactive ? Color.orange : Color.white)

@@ -1,7 +1,7 @@
 #if canImport(Testing)
 import ClientCore
 import Foundation
-import HostCore
+@testable import HostCore
 import InputCore
 import MediaCore
 import NativePeer
@@ -200,6 +200,148 @@ extension VerificationTests {
         for _ in 0..<12 { _ = intent.retryDelayMS(for: .transport) }
         #expect(intent.endpoint == nil && intent.generation == nil)
     }
+
+    #if os(macOS)
+    @Test func anotherIdentityOrAnotherStartCannotInherit() throws {
+        let approval = InteractiveApproval()
+        let a = try DeviceIdentity.ephemeral().pin.display
+        let b = try DeviceIdentity.ephemeral().pin.display
+        #expect(approval.remember(12, peer: a))
+        #expect(approval.permits(12, peer: a.lowercased().replacingOccurrences(of: " ", with: "-")))
+        #expect(!approval.permits(12, peer: b))
+        #expect(!approval.permits(12, peer: a))
+        #expect(approval.remember(12, peer: a))
+        #expect(!approval.permits(13, peer: a))
+        #expect(!approval.remember(13, peer: a + "!"))
+        #expect(approval.remember(13, peer: a))
+        approval.finish()
+        #expect(!approval.permits(13, peer: a))
+        #expect(!approval.remember(13, peer: a))
+    }
+
+    @Test @MainActor func fiveApprovedLANReturns() async throws {
+        try await approvedReturns(nil)
+    }
+
+    @Test(.enabled(if: NativePeers.engine != nil)) @MainActor func fiveApprovedDirectReturns() async throws {
+        try await approvedReturns(PairedSockets.make())
+    }
+
+    // Use the production authenticated transports, watchdog, grants, media and
+    // release path. Only the screen, local click and OS injection are synthetic.
+    @MainActor private func approvedReturns(_ direct: PairedSockets?) async throws {
+        let a = try DeviceIdentity.ephemeral(), b = try DeviceIdentity.ephemeral()
+        let mac = direct?.host.pin ?? a.pin, phone = direct?.viewer.pin ?? b.pin
+        let host: ArmedHost
+        if let direct { host = try await ArmedHost(direct: direct.listen()) }
+        else { host = try ArmedHost(lan: .loopbackOnly, port: 0, identity: a, peer: phone) }
+        defer { host.stop() }
+        let control = Locked<HostControl?>(nil), sink = PanelSink()
+        let targets = Locked([UInt32]()), permitted = Locked(true)
+        let grants = Locked(Set<UInt64>())
+        let spec = try VideoSpec(width: 960, height: 540)
+        host.start { arm in
+            let tx = try Trace()
+            let pub = try Publisher(
+                source: TestPanels(), spec: spec, lan: direct == nil ? .loopbackOnly : nil,
+                identity: direct == nil ? a : nil, peer: phone, trace: tx, sharing: arm)
+            let bridge = HostControl(
+                publisher: pub, display: 1, trace: tx,
+                environment: .init(
+                    local: { true }, console: { true }, capture: { true }, permitted: { permitted.snapshot },
+                    make: { screen, _ in
+                        targets.withLock { $0.append(screen) }
+                        return sink
+                    }))
+            control.withLock { $0 = bridge }
+            pub.onStop = { _ in bridge.shutdown(.disconnect) }
+            return pub
+        }
+        try await until("listen") { host.port != nil }
+        let port = try #require(host.port)
+        let held: [Injection] = [.key(227, true), .key(4, true), .button(.primary, true)]
+        let flushed = held + [.button(.primary, false), .key(4, false), .key(227, false)]
+        var intent = ViewerReturn()
+        let endpoint = ViewerReturn.Endpoint(
+            address: direct == nil ? LAN.loopbackOnly.address : "p2p", port: port, viewer: phone, host: mac)
+        for cycle in 0...9 {
+            let rx = try Trace()
+            let transport = try await direct?.connect()
+            let viewer = try Receiver(
+                host: endpoint.address, port: port, identity: direct == nil ? b : nil, peer: mac,
+                trace: rx, direct: transport, offersInput: true, viaOverlay: direct == nil,
+                deviceAudio: false, resuming: intent.generation)
+            defer { viewer.stop() }
+            let remote = RemoteController(session: viewer.session, trace: rx) { [weak viewer] packet in
+                viewer?.send(packet.kind, id: packet.id, body: packet.body) ?? false
+            }
+            viewer.onStop = { _ in remote.invalidate() }
+            viewer.onView = { remote.setGeometry($0.generation) }
+            viewer.onControl = { packet in
+                try remote.receive(packet)
+                if packet.kind == .grant {
+                    var bytes = Reader(packet.body)
+                    let token = try bytes.read(UInt64.self)
+                    #expect(grants.withLock { $0.insert(token).inserted })
+                }
+            }
+            viewer.start()
+            try await until("mapped frame \(cycle)") { host.viewer?.controlDisplay == 1 && rx.total(.decoded) > 0 }
+            intent.connected(endpoint, generation: viewer.sharingGeneration)
+            let bridge = try #require(control.snapshot)
+            if cycle == 0 || cycle >= 7 {
+                try await Task.sleep(for: .milliseconds(140))
+                #expect(!remote.interactive && !bridge.interactive && !host.keepsInteractive)
+                try bridge.enableFromLocalAction()
+            }
+            try await until("grant \(cycle)") { remote.interactive && bridge.interactive }
+            #expect(host.keepsInteractive)
+            func hold() async throws {
+                sink.events.withLock { $0 = [] }
+                try #require(remote.submit(.key(227, true)))
+                try #require(remote.submit(.key(4, true)))
+                try #require(remote.submit(.button(.primary, true)))
+                try await until("down") { sink.events.snapshot == held }
+            }
+            if cycle == 0 {
+                try await hold()
+                try #require(viewer.selectDisplay(2))
+                try await until("new mapping and fresh grant") {
+                    host.viewer?.controlDisplay == 2 && targets.snapshot.last == 2 && remote.interactive
+                }
+                #expect(sink.events.snapshot == flushed)
+                #expect(grants.snapshot.count == 2)
+            }
+            try await hold()
+            switch cycle {
+            case 6: // Manual reconnect also restored the lease. End it locally.
+                bridge.revoke(.local)
+                try await until("View Only") { !remote.interactive && !host.keepsInteractive }
+                #expect(sink.events.snapshot == flushed)
+            case 7:
+                try bridge.keepAcrossReconnects(false)
+                #expect(!host.keepsInteractive && remote.interactive)
+            case 8:
+                permitted.withLock { $0 = false }
+                try await until("permission cutoff") { !bridge.interactive && !host.keepsInteractive }
+                permitted.withLock { $0 = true }
+            case 9:
+                host.stop()
+                #expect(!bridge.interactive && !host.keepsInteractive && sink.events.snapshot == flushed)
+                return
+            default: break
+            }
+            if cycle < 5 { intent.suspend() } else { intent.cancel() }
+            remote.invalidate()
+            viewer.stop()
+            try await until("ledger drain \(cycle)") { host.phase == .waiting }
+            #expect(sink.events.snapshot == flushed)
+            #expect(!bridge.interactive && !remote.interactive)
+            #expect(host.keepsInteractive == (cycle < 6))
+            if cycle < 5 { #expect(intent.resume() == endpoint) }
+        }
+    }
+    #endif
 
     @Test @MainActor func armedViewerCycles() async throws {
         try await checkViewerCycles(nil)

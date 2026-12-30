@@ -1,5 +1,6 @@
 #if os(macOS)
 import Foundation
+import InputCore
 import SharedProtocol
 import TransportCore
 
@@ -14,6 +15,9 @@ import TransportCore
     public var onWaiting: (() -> Void)?
     public var onFailure: ((Fault) -> Void)?
     public nonisolated let generation = nonce()
+    nonisolated let approval = InteractiveApproval()
+    public var keepsInteractive: Bool { approval.permits(generation, peer: peer.display) }
+    public func forgetInteractive() { approval.forget() }
     nonisolated let listener: QUICHost
     nonisolated let lan: LAN?
     nonisolated let peer: Fingerprint
@@ -80,6 +84,7 @@ import TransportCore
     }
     public func stop() {
         guard phase != .stopped else { return }
+        approval.finish()
         phase = .stopped
         prepare = nil
         let old = viewer
@@ -95,6 +100,7 @@ import TransportCore
         onFailure?(why)
     }
     deinit {
+        approval.finish()
         listener.stop()
         if let activity { ProcessInfo.processInfo.endActivity(activity) }
     }

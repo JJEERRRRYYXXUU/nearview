@@ -92,6 +92,10 @@ import TransportCore
                 try? await Task.sleep(for: .milliseconds(50))
             }
             if CommandLine.arguments.contains("--displays") {
+                let capture = try! PixelSize(1920, 1080)
+                model.quality = try? QualityStatus(preset: .sharpText, capture: capture, coded: capture,
+                                                   ceilingMbps: 20, detail: .refined)
+                model.receiver?.trace.features.quality.withLock { $0 = model.quality }
                 model.displays = try? DisplayInventory(displays: [
                     DisplayInfo(id: 1, pixelWidth: 2880, pixelHeight: 1800, logicalWidth: 1440, logicalHeight: 900,
                                 scaleFactor: 2, isPrimary: true, isActive: false, isBuiltIn: true),

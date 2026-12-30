@@ -110,8 +110,10 @@ extension VerificationTests {
                 case .connected(let width, let height, let sharing, let hasAudio, _):
                     try #require(width == 960 && height == 540 && sharing == generation && hasAudio)
                     connected = true
+                    try session.offerQuality(preset: 1)
                     node.notifyNetworkChange()
-                case .configure(let hevc, _, _, _, _, let sps, let pps):
+                case .configure(let display, let hevc, _, _, _, _, let sps, let pps):
+                    try #require(display != 0)
                     try #require(!hevc && sps.count > 4 && pps.count > 4)
                     video = try VideoDecoder(
                         VideoConfig(
@@ -134,7 +136,9 @@ extension VerificationTests {
                         stereo = true
                     }
                     try session.audioResult(accepted: true, depthMs: 10, decoded: blocks)
-                case .path(let wan, _, let sample):
+                case .path(let wan, _, let sample, let codec, _, let target):
+                    if let codec { try #require(!codec) }
+                    if let target { try #require((1000...30_000).contains(target)) }
                     guard let sample else {
                         observed["pending", default: 0] += 1
                         continue

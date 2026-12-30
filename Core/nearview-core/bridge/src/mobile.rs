@@ -192,3 +192,43 @@ impl MobileLedger {
             .collect()
     }
 }
+
+/// This object is never reachable from the viewer's command decoder.
+#[derive(uniffi::Object, Default)]
+pub struct ArmedApproval {
+    inner: Mutex<nearview_core::approval::InteractiveLease>,
+}
+#[uniffi::export]
+impl ArmedApproval {
+    #[uniffi::constructor]
+    pub fn new() -> Arc<Self> {
+        Arc::new(Self::default())
+    }
+    pub fn remember(&self, generation: u64, peer: String) -> bool {
+        let Ok(pin) = peer.parse() else { return false };
+        self.inner
+            .lock()
+            .is_ok_and(|mut lease| lease.remember(generation, pin))
+    }
+    pub fn permits(&self, generation: u64, peer: String) -> bool {
+        let Ok(pin) = peer.parse() else {
+            self.forget();
+            return false;
+        };
+        self.inner
+            .lock()
+            .is_ok_and(|mut lease| lease.permits(generation, pin))
+    }
+    pub fn forget(&self) {
+        self.inner
+            .lock()
+            .unwrap_or_else(|err| err.into_inner())
+            .forget();
+    }
+    pub fn finish(&self) {
+        self.inner
+            .lock()
+            .unwrap_or_else(|err| err.into_inner())
+            .finish();
+    }
+}

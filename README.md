@@ -2,7 +2,7 @@
 
 **Nearview v0.4-dev** shares one Mac window or display at a time with one viewer. The latest private release remains v0.3.0. Connect an iPhone or the native [Android preview](Apps/AndroidViewer/README.md) over Wi-Fi or cellular with **Direct P2P (No VPN)**. The Apple Silicon Mac host uses the shared Rust [nearview-core](Core/nearview-core/README.md) and iroh 1.7.0 for authenticated QUIC. **Auto** tries a direct route and can use an end-to-end encrypted relay when networks block it.
 
-Every share is attended. The host starts sharing, keeps a floating **Stop** button visible and approves any control request locally. Every connection starts **View Only**.
+Every share is attended. The host starts sharing, keeps a floating **Stop** button visible and decides locally whether to allow control. Every new share starts **View Only**.
 
 [Install v0.3.0](#install-v030) · [First cellular session](#first-cellular-session) · [Build from source](#run-locally) · [Private release](https://github.com/JJEERRRRYYXXUU/nearview/releases/tag/v0.3.0)
 
@@ -14,7 +14,7 @@ Every share is attended. The host starts sharing, keeps a floating **Stop** butt
 
 1. Turn off the VPN on both devices. In **Listen on** on the Mac choose **Direct P2P (No VPN)** and **Auto**. Choose the same mode on iPhone or use a v3 invitation on Android.
 2. On the Mac select **Create pairing code**. Scan the QR code or enter the invitation within two minutes. Compare the Mac fingerprint before requesting pairing, then compare the viewer fingerprint on the Mac before choosing **Approve viewer**.
-3. Pick a safe window or display, check whether system audio is appropriate and select **Start sharing**. Leave **Stop** visible. With the phone on cellular, tap **Connect to Mac** on iPhone or **Connect in View Only** on Android.
+3. Pick a safe window or display, check whether system audio is appropriate and select **Start sharing**. Leave **Stop** visible. With the phone on cellular, tap **Connect to Mac** on either current viewer or **Connect in View Only** on the older Android release.
 4. Check **LAN**, **Direct P2P**, **Custom Relay** or **Public Relay** in development builds. The v0.3 release uses **Encrypted Relay** for both relay types. The route can change during a share. End with **Stop** on the Mac.
 
 Auto can publish a stable endpoint identifier and relay information to external discovery services. Operators can observe timing and network metadata. For a reachable private route without directory or relay use, select **Direct only** on both devices. Review the [network boundary](SECURITY.md#network-boundary) and [cellular test record](HUMAN_CHECKPOINTS.md#v03-cellular-with-vpn-off).
@@ -25,7 +25,7 @@ ScreenCaptureKit captures the selected source. VideoToolbox encodes H.264 or HEV
 
 ## In v0.4-dev
 
-- **Change displays.** Select a display on the Mac, enable **Allow switching between all displays** and start sharing. This includes screens you connect later. When two or more are available, open the display menu on Mac, iPhone or Android and select a screen. Switching resets zoom and control. The host can approve control again after fresh video arrives. If the active screen goes away, the primary becomes visible.
+- **Change displays.** Select a display on the Mac, enable **Allow switching between all displays** and start sharing. This includes screens you connect later. When two or more are available, open the display menu on Mac, iPhone or Android and select a screen. Switching resets zoom and releases all held input. An existing approval can restore Interactive after the new picture and mapping are ready. If the active screen goes away, the primary becomes visible.
 - **Zoom and point.** Pinch from 1× to 4× and tap **1×** to fit. Local navigation works in View Only. After approval, **Touch** maps a tap through the zoomed picture and pans with two fingers. **Trackpad** moves the cursor relatively. Tap to click, tap with two fingers to right-click, drag with two fingers to scroll, or double-tap and drag to hold. Use Host IME on iPhone for supported hardware key combinations. The local OS may reserve shortcuts.
 - **Use your relays.** Choose **Custom Relays**, enter one to eight trusted HTTPS origins and use **Test Relays**. A fresh code fills in the list for the mobile viewer to review before pairing. Use a single relay for v0.3 compatibility. See the [deployment kit](Deploy/iroh-relay/README.md) and [device checklist](HUMAN_CHECKPOINTS.md#v04-live-displays-relays-and-mobile-input).
 
@@ -35,8 +35,8 @@ ScreenCaptureKit captures the selected source. VideoToolbox encodes H.264 or HEV
 - **Listen in stereo.** Native Opus carries system audio at 48 kHz. Share system audio defaults on where supported. Switch it off before starting a share if other apps might play private sound. The viewer’s **Audio and clipboard** menu controls Mute and Volume. A same-Mac preview starts muted. On iPhone, playback starts unmuted at full app volume and works in Silent Mode. Use **Session activity** to check audio delivery and the output route. The microphone stays off.
 - **Share text on Apple devices.** Both sides must enable **Sync clipboard text** for the current session. New plain text up to 256 KiB replaces the other clipboard. Use **Send Clipboard** for existing text and the native Paste button on iPhone. Clipboard sharing can work in View Only. Check [what gets filtered](SECURITY.md#clipboard-and-macros) before opting in.
 - **Use the thumb-zone Dev and Macro bar.** On iPhone, after local control approval, tap **Dev** for Esc, Tab, Ctrl+C, Enter, arrows and sticky modifiers. A highlighted, underlined modifier stays down until released. Open **Manage macros** to edit, drag to reorder in Edit mode, swipe to delete or add a shortcut or snippet. Snippets never append Return. Release extra modifiers before running a named shortcut.
-- **Keep small text clear.** Balanced is the default. Choose **Text Priority** on the host for a single higher-quality frame after 300 ms of quiet. On WAN a busy path can delay or skip that optional update. In the idle trials both profiles reached **0 kb/s encoded video**. Suppressing repeat frames saves encoding work. Probes and optional audio continue.
-- **Return from another app.** The phone shields the desktop and disconnects on backgrounding. The host stays armed for that share. On return the phone reconnects automatically in View Only, with control and clipboard consent cleared. The owner can end the share at any time with Stop.
+- **Keep small text clear.** In a current viewer open **Video quality**. Sharp Text uses up to 2560 × 1600 and 20 Mb/s. Balanced uses up to 1920 × 1080 and 10 Mb/s. Both add a bounded still update. Data Saver uses up to 1280 × 720 and 6 Mb/s without refinement. The Mac’s ceiling still applies. Tap the iPhone footer to check actual resolution, codec, rate and detail. See [physical checks](HUMAN_CHECKPOINTS.md#clarity-on-a-real-display).
+- **Return from another app.** The phone shields the desktop and disconnects on backgrounding. The Mac releases held keys and buttons. After local approval, **Keep Interactive across reconnects** defaults on for the same paired viewer and the same running share. **View Only** or **Stop** on the Mac cancels it. Clipboard consent never returns automatically.
 
 In [16 matched Release trials](BENCHMARKS.md#v02-audio-text-and-idle-video), the median time from a ready Opus source block to simulated output was about 20 ms. Idle encoded video fell to zero with both codecs. The [physical checks](HUMAN_CHECKPOINTS.md#v02-device-pass) cover VPN handoff, live sound, clipboard permission prompts and thumb reach.
 
@@ -64,7 +64,7 @@ See the [hardware results and methods](BENCHMARKS.md#physical-iphone-18-pro-max-
 
 - The host must be present and start each share. Sessions begin **View Only**. Windows and same-Mac sessions stay view only.
 - Each side checks the other device’s pinned certificate for private-address sessions or its Ed25519 endpoint key for Direct P2P. Pairing alone grants no control.
-- A remote display share needs local **Allow control** approval and macOS Accessibility access. **Return to view only** revokes control. A display grant can affect the entire signed-in desktop.
+- A remote display share needs local **Allow Interactive** approval and macOS Accessibility access. **Switch to View Only** revokes control. A display grant can affect the entire signed-in desktop.
 - The host keeps a floating **Stop** button visible throughout sharing. Losing the indicator ends the session. System overlays can obscure the panel. Stop before leaving or locking the Mac.
 - On cutoff the host refuses new input, then attempts to release held buttons, keys and modifiers from its safety ledger. A cleared ledger cannot confirm delivery to every app. See [safety limits and recovery](SECURITY.md#attended-control).
 
@@ -120,7 +120,7 @@ Use the [cellular instructions](#first-cellular-session) for the mobile v3 trans
 3. As a fallback, choose **Open my device code** at each end and enter the two fingerprints manually. This also works with **This Mac only** and **This Mac** for loopback. Enter the private host address when needed. The iPhone rejects loopback.
 4. On the host, load sources and select a harmless window. Grant Screen Recording and relaunch if asked. Check audio and quality, then choose **Start sharing**. Use **Connect to Mac** on iPhone or **Connect** on Mac. Use **Stop** on the host to finish.
 5. To enable control, start a fresh **Display** share and follow the [attended control checks](HUMAN_CHECKPOINTS.md#interactive-safety). The phone supports trackpad, direct touch, keyboard and text input. The Mac viewer supports primary clicks after viewer opt-in and host approval.
-6. When you switch apps, the phone shields its screen and disconnects. The Mac keeps **Stop** visible and waits without capturing. Return to the phone app to reconnect automatically in View Only. Short network drops also trigger retries. Control and clipboard require fresh approval. **Disconnect** cancels automatic return and leaves the Mac ready for a manual connection. Choose **Stop** on the Mac to end sharing. See [return and audio checks](HUMAN_CHECKPOINTS.md#return-and-audio-check).
+6. Switching apps shields the phone screen and disconnects. The Mac keeps **Stop** visible and waits without capturing. Foregrounding or a brief transport failure can reconnect. **Disconnect** cancels automatic return. Manual reconnection can still recover Interactive while the Mac keeps that approval. Choose **Switch to View Only** to revoke it or **Stop** to end the share. See [return and audio checks](HUMAN_CHECKPOINTS.md#return-and-audio-check).
 
 ### Native iPhone Simulator
 

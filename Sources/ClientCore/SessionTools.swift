@@ -116,6 +116,37 @@ extension FeatureStatistics {
     private var channel: ClipboardChannel?
     private var playback: AudioPlayback?
     private var meter: FeatureMeter?
+    private weak var stream: Receiver?
+
+    /// Only closed labels and numeric measurements reach the HUD and report.
+    public var videoReadings: [String] {
+        var lines = [String]()
+        let status = meter?.quality.snapshot
+        if let spec = stream?.videoSpec {
+            let codec = spec.preset.hevc ? "HEVC" : "H.264"
+            let rate = meter?.videoKbps().map { "\($0) kb/s" } ?? "Measuring"
+            lines.append("\(codec) · \(rate)")
+            if status == nil { lines.append("Decode \(spec.width)×\(spec.height)") }
+        }
+        if let status {
+            lines.append(status.resolutionReading)
+            lines.append(status.detailReading)
+        }
+        return lines
+    }
+    public var videoReport: String {
+        var lines = videoReadings
+        if let quality = meter?.quality.snapshot { lines.append("Ceiling \(quality.ceilingMbps) Mb/s") }
+        if let path {
+            lines.append("\(route?.rawValue ?? path.linkReading) · RTT \(path.rttReading)")
+            lines.append("Target \(path.targetReading)")
+            lines.append(path.delayReading)
+        }
+        if let f = statistics(), let rate = f.activeKbps {
+            lines.append("Active \(rate) kb/s · \(f.refinements) refined")
+        }
+        return lines.joined(separator: "\n")
+    }
     private var timer: Timer?
     private var changes = ClipboardChanges()
     private var activeConsent: ClipboardChannel.Consent?
@@ -134,6 +165,7 @@ extension FeatureStatistics {
         attach(
             stream.clipboard, audio: stream.negotiated.contains(.audioOpusV1) ? stream.audio : nil,
             statistics: stream.trace.features)
+        self.stream = stream
     }
     public func refreshAudioStatus() {
         let available = playback?.available == true && statistics()?.audioUnavailable != true
@@ -175,6 +207,7 @@ extension FeatureStatistics {
         activeConsent = nil
         playback = nil
         meter = nil
+        stream = nil
         canSync = false
         optedIn = false
         syncing = false
@@ -444,6 +477,13 @@ public struct SessionOptions: View {
                     if tools.statistics() != nil {
                         Section {
                             activity
+                            DisclosureGroup("Session Report") {
+                                TimelineView(.periodic(from: .now, by: 1)) { _ in
+                                    Text(verbatim: tools.videoReport)
+                                        .font(.footnote).monospacedDigit().textSelection(.enabled)
+                                        .frame(maxWidth: .infinity, alignment: .leading)
+                                }
+                            }
                         } header: {
                             Text("Session activity").foregroundStyle(Color.nearviewDetail)
                         }
@@ -490,6 +530,7 @@ public struct SessionOptions: View {
         TimelineView(.periodic(from: .now, by: 1)) { _ in
             if let f = tools.statistics() {
                 VStack(alignment: .leading, spacing: 4) {
+                    ForEach(tools.videoReadings, id: \.self) { Text($0) }
                     if let path = tools.path {
                         Text("\(tools.route?.rawValue ?? path.linkReading) · RTT \(path.rttReading)").fontWeight(
                             .semibold)

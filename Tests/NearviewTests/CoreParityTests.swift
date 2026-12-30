@@ -130,7 +130,7 @@ extension VerificationTests {
 
     @Test func sharedDisplayAndMobileProjection() throws {
         let data = try CoreVectors.read()
-        let bodies = try data.frames.suffix(3).map { try vectorBytes($0.body) }
+        let bodies = try data.frames.dropFirst(31).prefix(3).map { try vectorBytes($0.body) }
         let list = try DisplayInventory(wire: bodies[0])
         let selection = try SelectDisplay(wire: bodies[1])
         let result = try DisplaySwitched(wire: bodies[2])

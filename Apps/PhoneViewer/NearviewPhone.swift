@@ -17,7 +17,8 @@ struct PhoneScene: View {
             if let stream = model.receiver, let geometry = model.geometry, model.rendererReady {
                 RemoteScreen(
                     model: model, input: model.input, mailbox: stream.mailbox, trace: stream.trace,
-                    geometry: geometry, selectDisplay: { stream.selectDisplay($0) })
+                    geometry: geometry, selectDisplay: { stream.selectDisplay($0) },
+                    selectQuality: { stream.selectQuality($0) })
             } else if model.reconnecting {
                 ReconnectingPhone(model: model)
             } else {
@@ -62,6 +63,8 @@ struct PhoneScene: View {
     }
     @Published var receiver: Receiver?
     @Published var displays: DisplayInventory?
+    @Published var quality: QualityStatus?
+    private var preferredQuality = ViewingQuality.sharpText
     @Published var geometry: Geometry?
     @Published var veiled = true
     @Published var message = ""
@@ -200,7 +203,8 @@ struct PhoneScene: View {
                     self.resolving = false
                     let stream = try Receiver(
                         peer: request.target.pin, trace: Trace.session(record: self.record, role: "phone"),
-                        direct: channel, offersInput: true, resuming: self.returning.generation)
+                        direct: channel, offersInput: true, preferredQuality: self.preferredQuality,
+                        resuming: self.returning.generation)
                     try self.prepare(stream)
                     self.watchPaths(for: stream, tunnel: false)
                     stream.start()
@@ -244,7 +248,8 @@ struct PhoneScene: View {
             let stream = try Receiver(
                 host: host, port: port, identity: local, peer: remote,
                 trace: Trace.session(record: record, role: "phone"),
-                offersInput: true, viaOverlay: LAN.overlayDestination(address), resuming: returning.generation)
+                offersInput: true, viaOverlay: LAN.overlayDestination(address),
+                preferredQuality: preferredQuality, resuming: returning.generation)
             try prepare(stream)
             watchPaths(for: stream, tunnel: route.tunnel)
             stream.start()
@@ -346,6 +351,13 @@ struct PhoneScene: View {
                 self.input.use(self.interactive ? remote : nil)
             }
         }
+        stream.onQuality = { [weak self, weak stream] value in
+            DispatchQueue.main.async {
+                guard let self, let stream, self.receiver === stream else { return }
+                self.quality = value
+                self.preferredQuality = value.preset
+            }
+        }
         stream.onDisplays = { [weak self, weak stream] list in
             DispatchQueue.main.async {
                 guard let self, let stream, self.receiver === stream else { return }
@@ -414,6 +426,7 @@ struct PhoneScene: View {
         reconnecting = false
         message = ""
         closeStream()
+        input.forgetLayout()
     }
     private func closeStream() {
         retryTask?.cancel()
@@ -437,6 +450,7 @@ struct PhoneScene: View {
         if current != nil { UIDevice.current.isBatteryMonitoringEnabled = batteryWasEnabled }
         receiver = nil
         displays = nil
+        quality = nil
         geometry = nil
         viewport = ViewportState()
         info = "View only"
@@ -514,7 +528,7 @@ private struct ReconnectingPhone: View {
                 }
                 Text("Reconnecting…").font(.headline)
             }
-            Text("You’ll return in View Only.").font(.subheadline).foregroundStyle(.secondary)
+            Text("The Mac will confirm your access.").font(.subheadline).foregroundStyle(.secondary)
                 .multilineTextAlignment(.center)
             Button("Disconnect", action: model.disconnect)
                 .controlSize(.large).buttonStyle(.bordered)
@@ -689,10 +703,12 @@ struct RemoteScreen: View {
     @ObservedObject var input: PhoneInput
     let mailbox: FrameMailbox, trace: Trace, geometry: Geometry
     var selectDisplay: (UInt32) -> Void = { _ in }
+    var selectQuality: (ViewingQuality) -> Void = { _ in }
+    @State private var showVideoHUD = false
     var body: some View {
         VStack(spacing: 0) {
             HStack(spacing: 6) {
-                let role = model.interactive ? "Control" : "View only"
+                let role = model.interactive ? "Interactive" : "View Only"
                 Group {
                     if textSize.isAccessibilitySize && (model.displays?.displays.count ?? 0) > 1 {
                         Text(role).font(.subheadline.bold()).fixedSize(horizontal: false, vertical: true)
@@ -721,14 +737,27 @@ struct RemoteScreen: View {
                 if let viewport = try? model.viewport.resolve(size: proxy.size, geometry: geometry) {
                     ZStack {
                         Color.black
-                        VideoSurface(mailbox: mailbox, path: model.path, trace: trace, coded: geometry) {
+                        VideoSurface(mailbox: mailbox, path: model.path, trace: trace, coded: geometry,
+                                     contentFrame: viewport.frame) {
                             guard model.receiver?.mailbox === mailbox, model.geometry == geometry else { return }
                             model.disconnect()
                             model.message = "Choose AVFoundation and reconnect."
                         }
                         .id(geometry.generation)
-                        .frame(width: viewport.fit.width, height: viewport.fit.height)
-                        .scaleEffect(viewport.zoom).offset(viewport.pan)
+                        .frame(width: proxy.size.width, height: proxy.size.height)
+                        if showVideoHUD {
+                            TimelineView(.periodic(from: .now, by: 1)) { _ in
+                                VStack(alignment: .leading, spacing: 3) {
+                                    ForEach(model.tools.videoReadings, id: \.self) { Text($0) }
+                                    if let path = model.tools.path { Text("Target \(path.targetReading)") }
+                                }
+                                .font(.caption.weight(.medium)).monospacedDigit()
+                                .foregroundStyle(.white).padding(10)
+                                .background(.black.opacity(0.84), in: RoundedRectangle(cornerRadius: 10))
+                                .padding(8).frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+                                .allowsHitTesting(false)
+                            }
+                        }
                     }.contentShape(Rectangle()).clipped()
                         .overlay {
                             ControlPad(input: input, viewport: viewport, interactive: model.interactive,
@@ -747,7 +776,7 @@ struct RemoteScreen: View {
                     InputTools(input: input).dynamicTypeSize(...DynamicTypeSize.xxxLarge)
                 }
             }
-            HStack {
+            HStack(spacing: 4) {
                 if model.interactive {
                     Button(action: input.toggleDev) {
                         Label("Dev", systemImage: input.showDev ? "chevron.down" : "chevron.up")
@@ -756,22 +785,34 @@ struct RemoteScreen: View {
                         .accessibilityValue(input.showDev ? "Expanded" : "Collapsed")
                         .accessibilityHint("Switches between pointer tools and developer keys. Releases held input.")
                 }
-                HStack(spacing: 4) {
-                    if model.highRTT {
-                        Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(Color.nearviewControl)
-                            .accessibilityLabel(PathStatistics.relayHint)
-                    }
-                    if input.hint.isEmpty {
-                        ViewThatFits(in: .horizontal) {
-                            Text(model.info).fixedSize()
-                            Text(model.shortInfo.isEmpty ? model.info : model.shortInfo)
-                                .lineLimit(1).minimumScaleFactor(0.8)
+                Button { showVideoHUD.toggle() } label: {
+                    HStack(spacing: 4) {
+                        if model.highRTT {
+                            Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(Color.nearviewControl)
+                                .accessibilityLabel(PathStatistics.relayHint)
                         }
-                    } else {
-                        Text(input.hint).lineLimit(1).minimumScaleFactor(0.8)
+                        if input.hint.isEmpty {
+                            ViewThatFits(in: .horizontal) {
+                                Text(model.info).fixedSize()
+                                Text(model.shortInfo.isEmpty ? model.info : model.shortInfo)
+                                    .lineLimit(1).minimumScaleFactor(0.8)
+                            }
+                        } else {
+                            Text(input.hint).lineLimit(1).minimumScaleFactor(0.8)
+                        }
+                    }.font(.footnote).monospacedDigit()
+                        .frame(minWidth: 44, minHeight: 44).contentShape(.rect)
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel(showVideoHUD ? "Hide Telemetry HUD" : "Show Telemetry HUD")
+                .accessibilityValue(input.hint.isEmpty ? model.info : input.hint)
+                Spacer(minLength: 0)
+                if let quality = model.quality {
+                    QualitySwitcher(quality) { choice in
+                        input.releaseLocal()
+                        selectQuality(choice)
                     }
-                }.font(.footnote).monospacedDigit()
-                Spacer()
+                }
                 Button {
                     model.viewport = ViewportState()
                 } label: {

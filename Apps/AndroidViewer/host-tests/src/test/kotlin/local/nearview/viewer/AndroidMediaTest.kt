@@ -131,7 +131,7 @@ class AndroidMediaTest {
             HardwareVideo(surface).use { video ->
                 for (hevc in listOf(false, true)) {
                     assertTrue(HardwareVideo.supports(hevc))
-                    video.configure(SessionEvent.Configure(hevc, 960u, 540u, 30u, false,
+                    video.configure(SessionEvent.Configure(31uL, hevc, 960u, 540u, 30u, false,
                         sample, if (hevc) byteArrayOf() else sample))
                     BufferedCodec.releases.clear()
                     BufferedCodec.blocked = true
@@ -143,11 +143,14 @@ class AndroidMediaTest {
                     assertTrue(frame(4))
                     assertFalse(frame(5))
                     assertTrue(BufferedCodec.releases.isEmpty())
+                    assertTrue(video.takeReady() == null)
                     BufferedCodec.blocked = false
                     video.drain()
                     assertEquals(listOf(false, false, true), BufferedCodec.releases)
+                    assertEquals(31uL, video.takeReady())
                     assertFalse(frame(6))
                     assertTrue(frame(7, true))
+                    assertTrue(video.takeReady() == null)
                     assertEquals(listOf(false, false, true, true), BufferedCodec.releases)
                 }
             }

@@ -36,18 +36,24 @@ public enum CaptureSelection {
         case .window(let window): return SCContentFilter(desktopIndependentWindow: window)
         }
     }
+    public var backingSize: PixelSize {
+        get throws {
+            let scale = Double(filter.pointPixelScale)
+            let points = size
+            guard (0.25...8).contains(scale), (1...16384).contains(points.width),
+                (1...16384).contains(points.height) else { throw Fault.bounds }
+            return try PixelSize(Int((points.width * scale).rounded()), Int((points.height * scale).rounded()))
+        }
+    }
     public func video(preset: MediaPreset, mbps: Int, fullRange: Bool) throws -> VideoSpec {
-        guard size.width > 0, size.height > 0 else { throw Fault.bounds }
-        let scale = min(1920 / size.width, 1080 / size.height)
-        return try VideoSpec(
-            width: Int(size.width * scale / 2) * 2, height: Int(size.height * scale / 2) * 2,
-            mbps: mbps, preset: preset, fullRange: fullRange)
+        let base = try VideoSpec(mbps: mbps, preset: preset, fullRange: fullRange)
+        return try backingSize.spec(like: base, quality: nil)
     }
 }
 
 /// No discovery, recording, microphone, or permission requests during initialization.
 /// The host must present a source selection before constructing a live capture.
-public final class ScreenCaptureKitSource: NSObject, AudioFrameSource, LiveDisplaySource, SCStreamOutput, SCStreamDelegate {
+public final class ScreenCaptureKitSource: NSObject, AudioFrameSource, LiveDisplaySource, ResizableSource, SCStreamOutput, SCStreamDelegate {
     public let config: SCStreamConfiguration
     public let cursor = FrameCursor()
     private let trace: Trace
@@ -109,6 +115,25 @@ public final class ScreenCaptureKitSource: NSObject, AudioFrameSource, LiveDispl
         config.excludesCurrentProcessAudio = true
         self.config = config
         super.init()
+    }
+    var backingSize: PixelSize { get throws { try plan.snapshot.selection.backingSize } }
+
+    func resize(_ spec: VideoSpec) async throws {
+        let size = try backingSize
+        let scaler = try (size.width == spec.width && size.height == spec.height)
+            ? nil : DisplayScaler(spec, format: config.pixelFormat)
+        // Keep the selected window/display, capture at its actual backing size
+        // and perform at most one transfer to the coded surface. No inventory.
+        plan.withLock { $0.paused = true }
+        work.sync {}
+        config.width = size.width
+        config.height = size.height
+        if let stream = stream.snapshot { try await stream.updateConfiguration(config) }
+        try Task.checkCancellation()
+        plan.withLock { old in
+            old = Plan(selection: old.selection, spec: spec, bounds: old.bounds, scaler: scaler,
+                       width: size.width, height: size.height, paused: true, after: Mono.ns)
+        }
     }
     func inventory(preferred: UInt32?) async throws -> DisplayInventory {
         guard canSwitchDisplays else { throw Fault.unauthorized }
@@ -185,6 +210,8 @@ public final class ScreenCaptureKitSource: NSObject, AudioFrameSource, LiveDispl
             sample.pixelFormat = self.config.pixelFormat
             sample.colorSpaceName = self.config.colorSpaceName
             sample.colorMatrix = self.config.colorMatrix
+            sample.preservesAspectRatio = true
+            sample.scalesToFit = true
             sample.showsCursor = true
             sample.capturesAudio = false
             SCScreenshotManager.captureSampleBuffer(contentFilter: current.selection.filter, configuration: sample) {

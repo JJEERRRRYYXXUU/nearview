@@ -32,6 +32,7 @@ kinds! {
     TextConsent=25=>8..=8, TextPayload=26=>17..=262_160, PathStats=27=>24..=24,
     FeedbackJoin=28=>0..=0, Sharing=29=>8..=8, EndSharing=30=>0..=0, AudioStats=31=>55..=55,
     DisplayInventory=32=>16..=481, SelectDisplay=33=>4..=4, DisplaySwitched=34=>10..=10,
+    SelectQuality=35=>1..=1, QualityStatus=36=>11..=11, PictureReady=37=>0..=0,
 }
 
 #[derive(Debug, Clone, Copy, Eq, PartialEq)]
@@ -48,7 +49,7 @@ pub enum Channel {
 
 impl Kind {
     pub fn feedback(self) -> bool {
-        matches!(self as u8, 6 | 7 | 10..=16 | 18 | 19 | 24 | 27 | 30..=34)
+        matches!(self as u8, 6 | 7 | 10..=16 | 18 | 19 | 24 | 27 | 30..=35 | 37)
     }
     pub fn channel(self, separate_feedback: bool) -> Channel {
         if matches!(self, Self::AudioJoin | Self::Opus) {
@@ -62,7 +63,7 @@ impl Kind {
     pub fn from(self, sender: Sender) -> bool {
         match self as u8 {
             9 | 24..=29 | 31 => true,
-            1 | 5 | 6 | 8 | 12..=15 | 18 | 22 | 33 => sender == Sender::Viewer,
+            1 | 5 | 6 | 8 | 12..=15 | 18 | 22 | 33 | 35 | 37 => sender == Sender::Viewer,
             _ => sender == Sender::Host,
         }
     }
@@ -375,6 +376,9 @@ impl Revision {
         Ok(common)
     }
     pub fn reply(self, session: u64, geometry: Geometry, selected: u16) -> Result<Packet> {
+        if geometry.width > 1920 || geometry.height > 1080 {
+            return Err(Error::Unsupported);
+        }
         let mut body = geometry.encode()?;
         let kind = if self == Self::V1 {
             Kind::View
@@ -394,7 +398,11 @@ impl Revision {
         if selected & REQUIRED != REQUIRED || selected & !self.offer(offered) != 0 {
             return Err(Error::Unsupported);
         }
-        Ok((Geometry::decode(&p.body[..12])?, selected))
+        let view = Geometry::decode(&p.body[..12])?;
+        if view.width > 1920 || view.height > 1080 {
+            return Err(Error::Unsupported);
+        }
+        Ok((view, selected))
     }
 }
 
@@ -407,8 +415,8 @@ pub struct Geometry {
 impl Geometry {
     pub fn new(generation: u64, width: u16, height: u16) -> Result<Self> {
         if generation == 0
-            || !(64..=1920).contains(&width)
-            || !(64..=1080).contains(&height)
+            || !(64..=1600).contains(&width.min(height))
+            || width.max(height) > 2560
             || width & 1 != 0
             || height & 1 != 0
         {
