@@ -255,7 +255,7 @@ struct DevBar: View {
         .accessibilityElement(children: .contain).accessibilityLabel("Dev keys and macros")
         .sheet(isPresented: $input.managing, onDismiss: { manageFocused = true }) {
             MacroManager(library: library, disconnect: disconnect)
-                .foregroundStyle(.primary).tint(Color.nearviewAction)
+                .foregroundStyle(Color(uiColor: .label)).tint(NearviewStyle.studioAction)
         }
     }
 }
@@ -347,7 +347,7 @@ private struct MacroEditor: View {
     private var editors: some View {
         let layout = compact ? AnyLayout(HStackLayout(spacing: 12)) : AnyLayout(VStackLayout(spacing: 8))
         return layout {
-            TextField("Name", text: $draft.label)
+            TextField("Name", text: $draft.label, prompt: Text("Name").foregroundColor(NearviewStyle.studioDetail))
                 .font(.system(size: compact ? min(fieldSize, 32) : fieldSize))
                 .focused($focus, equals: .name)
                 .accessibilityLabel("Macro name").accessibilityIdentifier("macro-name")
@@ -357,7 +357,7 @@ private struct MacroEditor: View {
                 .frame(minHeight: 44).padding(.horizontal, 12).padding(.vertical, 4)
                 .background(Color(uiColor: .secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 12))
             if draft.isText {
-                TextField("Snippet", text: $draft.snippet)
+                TextField("Snippet", text: $draft.snippet, prompt: Text("Snippet").foregroundColor(NearviewStyle.studioDetail))
                     .font(.system(size: compact ? min(fieldSize, 32) : fieldSize, design: .monospaced))
                     .focused($focus, equals: .snippet)
                     .submitLabel(.done).onSubmit { focus = nil }
@@ -408,7 +408,7 @@ private struct MacroEditor: View {
                     VStack(alignment: .leading, spacing: 12) {
                         if !compact || focus == nil {
                             Text("One line, 512 UTF-8 bytes max. No Return. Avoid secrets.")
-                                .font(.footnote).foregroundStyle(.primary).fixedSize(horizontal: false, vertical: true)
+                                .font(.footnote).foregroundStyle(NearviewStyle.studioDetail).fixedSize(horizontal: false, vertical: true)
                         }
                         if !library.problem.isEmpty { Text(library.problem) }
                     }.frame(maxWidth: .infinity, alignment: .leading).padding(.horizontal, 16)

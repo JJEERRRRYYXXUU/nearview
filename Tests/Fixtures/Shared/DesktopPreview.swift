@@ -2,6 +2,8 @@ import AppKit
 import ClientCore
 import SharedProtocol
 import SwiftUI
+import TransportCore
+import Vision
 
 public struct ThemePreview<Content: View>: View {
     @State private var dark = false
@@ -23,17 +25,85 @@ public struct ThemePreview<Content: View>: View {
 
 /// Writes only this app's own SwiftUI content in a synthetic preview process.
 @MainActor public enum Preview {
+    nonisolated static let relayProbes = Locked(0)
+    static var studio: Bool { enabled && CommandLine.arguments.contains("--studio") }
+    static var ready: Bool { studio && CommandLine.arguments.contains("--ready") }
+    static var missing: Bool { studio && CommandLine.arguments.contains("--missing") }
     public static var enabled: Bool { ProcessInfo.processInfo.arguments.contains("--fixture") }
     public static var session: Bool { enabled && ProcessInfo.processInfo.arguments.contains("--session") }
     public static var retry: Bool { enabled && ProcessInfo.processInfo.arguments.contains("--retry") }
-    static func write(_ view: NSView, name: String) {
+    @discardableResult static func write(_ view: NSView, name: String) -> CGImage? {
         guard let rep = view.bitmapImageRepForCachingDisplay(in: view.bounds) else { exit(3) }
         view.cacheDisplay(in: view.bounds, to: rep)
         do {
             guard let png = rep.representation(using: .png, properties: [:]) else { exit(4) }
             try png.write(to: URL(fileURLWithPath: ".build/\(name).png"))
         } catch { exit(5) }
+        return rep.cgImage
     }
+    /// Recognize only the disposable fixture bitmap, not pixels from any
+    /// other window. This checks what was actually visible after layout,
+    /// including when SwiftUI withholds the virtual accessibility children.
+    private static func verifyLayout(_ image: CGImage?, frame: CGRect, name: String) async {
+        guard studio, CommandLine.arguments.contains("--verify-layout"), !name.hasSuffix("-large"),
+              name.hasPrefix("host-") || name.hasPrefix("viewer-") && !session else { return }
+        guard let image, frame.width == 700, frame.height == 470 else { exit(58) }
+        // Vision can compile a model on first use. Preserve the bitmap first
+        // and leave the main actor free for the panel and menu during OCR.
+        let lines = await Task.detached(priority: .utility) { () -> [(String, CGRect)] in
+            let request = VNRecognizeTextRequest()
+            request.recognitionLevel = .accurate
+            request.usesLanguageCorrection = false
+            request.recognitionLanguages = ["en-US"]
+            do { try VNImageRequestHandler(cgImage: image).perform([request]) }
+            catch { print("Cannot check synthetic labels"); exit(58) }
+            return (request.results ?? []).compactMap { row -> (String, CGRect)? in
+                guard let result = row.topCandidates(1).first else { return nil }
+                let box = row.boundingBox
+                let rect = CGRect(x: box.minX * frame.width, y: (1 - box.maxY) * frame.height,
+                                  width: box.width * frame.width, height: box.height * frame.height)
+                let text = result.string.lowercased().filter { $0.isLetter || $0.isNumber }
+                return (text, rect)
+            }
+        }.value
+        guard !lines.contains(where: { text, _ in
+            text.contains("n0publish") || text.contains("endpointid") || text.contains("https")
+                || text.range(of: "[0-9a-f]{32}", options: .regularExpression) != nil
+        }) else { print("Unexpected technical detail on a primary surface"); exit(59) }
+        func box(_ label: String, in region: CGRect) -> CGRect {
+            guard let item = lines.first(where: { $0.0.contains(label) && region.contains($0.1) }) else {
+                print("Missing or clipped", label, name, lines.map { $0.0 })
+                exit(60)
+            }
+            return item.1
+        }
+        let left = CGRect(x: 16, y: 68, width: 328, height: 386)
+        let right = CGRect(x: 356, y: 68, width: 328, height: 386)
+        if name.hasPrefix("host-") {
+            let window = !session && CommandLine.arguments.contains("--window")
+            let empty = missing || CommandLine.arguments.contains("--empty")
+            let picker = box(window ? "designdraft" : empty ? "chooseadisplay" : "builtin", in: left)
+            let toggle = box(window ? "windowsareviewonly" : "allowdisplayswitching", in: left)
+            let mode = box("window", in: left)
+            guard mode.maxY + 4 < picker.minY, picker.maxY + 4 < toggle.minY,
+                  picker.height >= 9, toggle.maxY + 28 < left.maxY else { exit(61) }
+            _ = box(session ? "stop" : "startsharing", in: right)
+            _ = box("pairdevice", in: right)
+            _ = box("screen", in: CGRect(x: 356, y: 418, width: 328, height: 36))
+            print("Visible picker", picker.integral, "between selector and toggle", name)
+        } else if ready && !CommandLine.arguments.contains("--single") {
+            _ = box("studiomac", in: left)
+            _ = box("macbookpro", in: right)
+            _ = box("directp2p", in: left)
+            _ = box("wifi", in: right)
+            let one = box("connect", in: left), two = box("connect", in: right)
+            guard abs(one.midY - two.midY) < 4 else { exit(61) }
+            print("Two visible saved Mac cards with aligned Connect actions", name)
+        } else {
+            _ = box(ready ? "connect" : "pairmac", in: frame.insetBy(dx: 16, dy: 16))
+        }
+    }
+
     static func reports(_ role: SessionRole) -> SessionReports {
         SessionReports(role, directory: URL(fileURLWithPath: ".build/fixture-reports", isDirectory: true)) {
             ReportEnvironment(
@@ -65,7 +135,8 @@ public struct ThemePreview<Content: View>: View {
     }
 
     static func pressLocal(_ label: String, in window: NSWindow) async {
-        guard session && CommandLine.arguments.contains("--local-clicks") else { exit(47) }
+        let probe = studio && window.isSheet && label == "Test Relays" && CommandLine.arguments.contains("--probe")
+        guard probe || session && CommandLine.arguments.contains("--local-clicks") else { exit(47) }
         let area = window.contentLayoutRect
         let center: NSPoint
         if let control = localControl(label, in: window) {
@@ -78,11 +149,13 @@ public struct ThemePreview<Content: View>: View {
             case "Stop" where window.level == .statusBar:
                 center = NSPoint(x: area.maxX - 46, y: area.midY + 10)
             case "Stop":
-                center = NSPoint(x: area.maxX - 54, y: area.minY + 32)
-            case "Show Telemetry HUD":
-                center = NSPoint(x: area.midX + 98, y: area.maxY - 32)
-            case "Clipboard Sync":
-                center = NSPoint(x: area.midX + 63, y: area.maxY - 32)
+                center = NSPoint(x: area.maxX - 180, y: area.maxY - 149)
+            case "Test Relays" where probe:
+                center = NSPoint(x: area.minX + 84, y: area.maxY - 262)
+            case "Stats":
+                center = NSPoint(x: area.midX + 13, y: area.maxY - 37)
+            case "More":
+                center = NSPoint(x: area.midX + 149, y: area.maxY - 37)
             default: exit(47)
             }
         }
@@ -108,7 +181,8 @@ public struct ThemePreview<Content: View>: View {
         for item in items where item.isEnabled {
             guard
                 item.label == label || item.toolTip?.hasPrefix(label) == true
-                    || (item.label == "Saved" && label == "Export Session Report"), let view = item.view,
+                    || (label == "Export Session Report" && (item.label == "Saved"
+                        || item.toolTip?.hasPrefix("Session report saved") == true)), let view = item.view,
                 view.window === window
             else { continue }
             let center = view.convert(NSPoint(x: view.bounds.midX, y: view.bounds.midY), to: nil)
@@ -161,7 +235,13 @@ public struct ThemePreview<Content: View>: View {
             }
             window.orderFrontRegardless()
             var sizes = [("light", 620, 660), ("dark", 500, 590)]
-            if session { sizes.append(("compact", 480, role == "viewer" ? 320 : 520)) }
+            if role == "host" || role == "viewer" && !session {
+                sizes = [("light", 700, 470), ("dark", 700, 470)]
+                if studio && CommandLine.arguments.contains("--large") { sizes.append(("large", 1140, 752)) }
+            }
+            if session {
+                sizes.append(role == "viewer" ? ("compact", 480, 320) : ("compact", 700, 470))
+            }
             if session && role == "viewer" && CommandLine.arguments.contains("--wide") {
                 sizes[0] = ("light", 920, 628)
             }
@@ -170,12 +250,23 @@ public struct ThemePreview<Content: View>: View {
                 window.appearance = NSApp.appearance
                 view.appearance = NSApp.appearance
                 NotificationCenter.default.post(name: Notification.Name("NearviewFixtureTheme"), object: theme)
-                window.setContentSize(NSSize(width: w, height: h))
+                if role == "host" || role == "viewer" && !session {
+                    window.setFrame(NSRect(origin: window.frame.origin, size: NSSize(width: w, height: h)), display: true)
+                } else {
+                    window.setContentSize(NSSize(width: w, height: h))
+                }
                 window.orderFrontRegardless()
                 view.layoutSubtreeIfNeeded()
                 try? await Task.sleep(nanoseconds: 350_000_000)
+                if role == "host" || role == "viewer" && !session {
+                    print("Studio window", role, theme, window.frame.size, "layout", window.contentLayoutRect.size)
+                    guard window.frame.size == NSSize(width: w, height: h) else { exit(52) }
+                }
                 if let inspect { await inspect(window, theme) }
-                write(view.superview ?? view, name: "\(name)-\(theme)")
+                let scope = view.superview ?? view
+                let file = "\(name)-\(theme)"
+                let image = write(scope, name: file)
+                await verifyLayout(image, frame: scope.bounds, name: file)
                 if role == "host" && session {
                     guard
                         let panel = NSApp.windows.first(where: { $0.level == .statusBar && $0.isVisible })?.contentView
@@ -199,5 +290,84 @@ public struct ThemePreview<Content: View>: View {
             }
             exit(0)
         }
+    }
+}
+
+/// Disposable presentation-only data. Explicitly cannot dial, listen,
+/// approve, resolve a real code or probe a relay.
+private struct StudioPeers: PeerEngine {
+    func generate() -> Data { Data(repeating: 0, count: 32) }
+    func restore(_ data: Data) throws -> any PeerSecret { StudioSecret() }
+    func preview(_ code: String) throws -> PeerOffer { throw Fault.unsupported }
+    func target(_ saved: String) throws -> PeerTarget {
+        guard saved == "fixture-peer" else { throw Fault.unsupported }
+        return PeerTarget(pin: try Fingerprint(String(repeating: "F1E3", count: 8)), record: saved)
+    }
+    func valid(policy: String) -> Bool {
+        ["auto", "direct_only"].contains(policy) || policy.hasPrefix("https://")
+    }
+    func probe(_ urls: [String]) throws -> [UInt32?] {
+        Preview.relayProbes.withLock { $0 += 1 }
+        return urls.indices.map { $0 == 0 ? 24 : nil }
+    }
+}
+
+private final class StudioSecret: PeerSecret {
+    let pin = try! Fingerprint(String(repeating: "7A0C", count: 8))
+    func pairing(host: Bool, policy: String) throws -> any PairingEndpoint { StudioEndpoint(pin: pin) }
+    func listen(for target: PeerTarget, policy: String) throws -> any DirectListener { throw Fault.unsupported }
+    func connect(to target: PeerTarget, policy: String) throws -> any DirectTransport { throw Fault.unsupported }
+}
+
+private final class StudioApproval: PeerApproval {
+    let candidate = try! StudioPeers().target("fixture-peer")
+    let current = true
+    func approve() throws { throw Fault.unsupported }
+    func deny() {}
+}
+
+private final class StudioEndpoint: PairingEndpoint {
+    let pin: Fingerprint
+    let closed = DispatchSemaphore(value: 0)
+    init(pin: Fingerprint) { self.pin = pin }
+    func issue() throws -> PeerOffer {
+        PeerOffer(pin: pin, expires: UInt64(Date().timeIntervalSince1970) + 120,
+                  code: String(repeating: "unusable-fixture-code-", count: 7), hasLAN: false)
+    }
+    func request() throws -> any PeerApproval {
+        if CommandLine.arguments.contains("--approval") { return StudioApproval() }
+        _ = closed.wait(timeout: .now() + 15)
+        throw Fault.closed
+    }
+    func enroll(_ offer: PeerOffer) throws -> PeerTarget { throw Fault.unsupported }
+    func shutdown() { closed.signal() }
+}
+
+extension Preview {
+    static func studioPairing(_ role: Enrollment.Role, paired: Bool) throws -> Pairing {
+        let engine = StudioPeers()
+        let vault = Enrollment.inMemory()
+        _ = try vault.peerKey(using: engine)
+        if paired {
+            try vault.pair(engine.target("fixture-peer"), using: engine)
+            try vault.rememberPolicy("auto")
+            if role == .mac && !CommandLine.arguments.contains("--single") {
+                let local = Pairing(.mac, vault: vault)
+                local.load()
+                local.peerText = try DeviceIdentity.ephemeral().pin.display
+                local.pair()
+                guard local.rename("MacBook Pro") else { throw Fault.validation }
+                let address = [192, 168, 20, 2].map(String.init).joined(separator: ".")
+                local.rememberConnection(route: .lan, address: address)
+            }
+        }
+        let pairing = Pairing(role, vault: vault, engine: engine)
+        if !paired && CommandLine.arguments.contains("--first-launch") { return pairing }
+        pairing.selectDirect(true)
+        if paired {
+            guard pairing.rename(role == .host ? "Paired iPhone" : "Studio Mac") else { throw Fault.validation }
+            pairing.rememberConnection(route: .direct)
+        }
+        return pairing
     }
 }

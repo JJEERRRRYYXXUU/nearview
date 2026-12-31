@@ -78,7 +78,7 @@ struct PhoneScene: View {
     @Published var record = false
     @Published var interactive = false
     @Published private(set) var canToggleInput = false
-    var inputLabel: String { interactive ? "Interactive" : canToggleInput ? "View Only" : "View Only (Approve on Mac)" }
+    var inputLabel: String { interactive ? "Control" : canToggleInput ? "View Only" : "View Only (Approve on Mac)" }
     func reflect(_ remote: RemoteController) {
         controller = remote
         canToggleInput = remote.canToggle
@@ -576,19 +576,16 @@ struct ConnectPhone: View {
     @ObservedObject var pairing: Pairing
     @State private var settings = false
     @State private var removing = false
-    @State private var showSteps = false
-    @State private var addMac = false
+    @State private var verifying = false
+    @Environment(\.displayScale) private var density
     @State private var other: Pairing.SavedMac?
     @FocusState private var editing: Bool
-    @FocusState private var codeFocus: Bool
     @FocusState private var manualFocus: Bool
     @ScaledMetric(relativeTo: .body) private var addressSize: CGFloat = 17
     private var connecting: Bool { model.receiver != nil || model.resolving }
     private var firstRun: Bool { pairing.saved == nil && other == nil }
-    private var showingPairing: Bool {
-        !connecting && !pairing.removalFailed && (pairing.saved == nil || other == nil)
-    }
     @Environment(\.dynamicTypeSize) private var typeSize
+    @Environment(\.verticalSizeClass) private var verticalSize
 
     private func refreshCards() {
         if !pairing.direct, pairing.saved != nil, model.address.isEmpty, !pairing.savedAddress.isEmpty {
@@ -613,118 +610,133 @@ struct ConnectPhone: View {
         return true
     }
     private func card<Content: View>(@ViewBuilder _ content: () -> Content) -> some View {
-        VStack(alignment: .leading, spacing: 16) { content() }
-            .padding(20).frame(maxWidth: .infinity, alignment: .leading)
-            .background(Color(uiColor: .secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 22))
+        VStack(alignment: .leading, spacing: 18) { content() }
+            .padding(18).frame(maxWidth: .infinity, alignment: .leading)
+            .background(NearviewStyle.studioCard, in: RoundedRectangle(cornerRadius: 24))
+            .overlay(RoundedRectangle(cornerRadius: 24).strokeBorder(NearviewStyle.studioBorder, lineWidth: 1 / density))
     }
     private var heading: some View {
-        HStack(alignment: .center, spacing: 12) {
-            Image(systemName: "display.2").font(.system(size: 22, weight: .medium))
-                .foregroundStyle(.white).frame(width: 44, height: 44)
-                .background(NearviewStyle.interactive, in: RoundedRectangle(cornerRadius: 12))
+        HStack(alignment: .center, spacing: 10) {
+            Image(systemName: "display.2").font(.system(size: 20, weight: .medium))
+                .foregroundStyle(.white).frame(width: 40, height: 40)
+                .background(NearviewStyle.accentFill, in: RoundedRectangle(cornerRadius: 12))
                 .accessibilityHidden(true)
-            Text("Nearview").font(.title.bold()).dynamicTypeSize(...DynamicTypeSize.xxxLarge)
+            Text("Nearview").font(.title2.bold()).dynamicTypeSize(...DynamicTypeSize.xxLarge)
                 .fixedSize(horizontal: false, vertical: true).accessibilityAddTraits(.isHeader)
             Spacer(minLength: 0)
             Button { settings = true } label: {
-                Image(systemName: "gearshape").font(.system(size: 22, weight: .medium))
-                    .frame(width: 44, height: 44).contentShape(.rect)
+                HStack(spacing: 5) {
+                    Image(systemName: "gearshape").accessibilityHidden(true)
+                    Text("Settings")
+                }.font(.subheadline.weight(.semibold)).dynamicTypeSize(...DynamicTypeSize.xLarge)
+                    .lineLimit(1).fixedSize()
+                    .frame(minWidth: 44, minHeight: 44).contentShape(.rect)
             }
-            .accessibilityLabel("Settings and relays")
+            .accessibilityHint("Relay settings, Wi-Fi and diagnostics.")
             .accessibilityShowsLargeContentViewer()
             .disabled(connecting || pairing.busy)
         }
     }
+    private func emblem(_ symbol: String, size: CGFloat) -> some View {
+        Image(systemName: symbol)
+            .font(.system(size: size * 0.5, weight: .medium))
+            .foregroundStyle(NearviewStyle.studioAction)
+            .frame(width: size, height: size)
+            .background(NearviewStyle.studioAction.opacity(0.09),
+                        in: RoundedRectangle(cornerRadius: size * 0.28, style: .continuous))
+            .accessibilityHidden(true)
+    }
     private func savedMac(_ pin: Fingerprint, _ name: String, _ route: TransportRoute?, direct: Bool) -> some View {
-        let label = name.isEmpty ? "Mac · " + String(pin.display.prefix(4)) : name
+        let label = name.isEmpty ? (direct ? "My Mac" : "Nearby Mac") : name
+        let network = route ?? (direct ? .direct : .lan)
+        let routeName = network == .lan ? "Wi-Fi" : network == .relay ? "Relay" : network.rawValue
+        let color = network == .direct ? NearviewStyle.studioLive : NearviewStyle.studioDetail
+        let layout = typeSize.isAccessibilitySize ?
+            AnyLayout(VStackLayout(alignment: .leading, spacing: 12)) : AnyLayout(HStackLayout(spacing: 12))
         return card {
-            HStack(alignment: .top, spacing: 12) {
-                VStack(alignment: .leading, spacing: 10) {
-                    Text(label).font(.title3.weight(.semibold))
-                        .fixedSize(horizontal: false, vertical: true).accessibilityAddTraits(.isHeader)
-                    Label(route?.rawValue ?? (direct ? "Direct P2P" : "LAN"),
-                          systemImage: direct ? "point.3.connected.trianglepath.dotted" : "network")
-                        .font(.subheadline.weight(.semibold)).foregroundStyle(Color.nearviewAction)
-                        .padding(.horizontal, 12).padding(.vertical, 6)
-                        .background(Color.nearviewAction.opacity(0.09), in: Capsule())
-                        .accessibilityHint(route == nil ? "Paired connection type" : "Last observed connection")
+            layout {
+                HStack(spacing: 14) {
+                    if !typeSize.isAccessibilitySize { emblem("desktopcomputer", size: 56) }
+                    VStack(alignment: .leading, spacing: 7) {
+                        Text(label).font(.title3.weight(.semibold))
+                            .fixedSize(horizontal: false, vertical: true).accessibilityAddTraits(.isHeader)
+                        Label(routeName, systemImage: network == .lan ? "wifi" :
+                                network == .direct ? "point.3.connected.trianglepath.dotted" : "network")
+                            .font(.footnote.weight(.semibold)).foregroundStyle(color)
+                            .padding(.horizontal, 10).padding(.vertical, 5)
+                            .background(color.opacity(0.09), in: Capsule())
+                            .accessibilityHint(route == nil ? "Paired connection type" : "Last connection")
+                    }
                 }
-                Spacer(minLength: 0)
-                Button { if select(pin, direct: direct) { settings = true } } label: {
-                    Image(systemName: "info.circle").font(.system(size: 22)).frame(width: 44, height: 44)
-                        .contentShape(.rect)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                Button {
+                    guard select(pin, direct: direct) else { return }
+                    verifying = true
+                } label: {
+                    HStack(spacing: 4) {
+                        Image(systemName: "checkmark.shield").accessibilityHidden(true)
+                        Text("Verify ID")
+                    }
+                    .fixedSize(horizontal: true, vertical: false)
+                    .font(.subheadline.weight(.semibold)).dynamicTypeSize(...DynamicTypeSize.accessibility1)
+                    .frame(minWidth: 44, minHeight: 44).contentShape(.rect)
                 }
-                .accessibilityLabel("Manage " + label)
+                .accessibilityHint("Compare codes, rename or remove " + label)
             }
             Button {
                 guard select(pin, direct: direct) else { return }
-                if (!direct && model.address.isEmpty) || !pairing.validPolicy {
+                if (!direct && !LAN.validCandidate(model.address)) || !pairing.validPolicy {
                     settings = true
                 } else {
                     model.connect(pairing)
                 }
             } label: {
-                HStack(spacing: 6) {
-                    if !typeSize.isAccessibilitySize { Image(systemName: "lock.fill").accessibilityHidden(true) }
-                    Text(model.retry && pairing.saved == pin ? "Reconnect" : "Connect")
-                        .lineLimit(1).minimumScaleFactor(0.7)
-                }.font(.headline).frame(maxWidth: .infinity, minHeight: 44)
+                Label(model.retry && pairing.saved == pin ? "Reconnect" : "Connect", systemImage: "arrow.right.circle")
+                    .font(.headline).dynamicTypeSize(...DynamicTypeSize.accessibility2)
+                    .lineLimit(1).minimumScaleFactor(0.8).padding(.vertical, 6)
+                    .frame(maxWidth: .infinity, minHeight: 52).foregroundStyle(.white)
+                    .background(NearviewStyle.accentFill, in: RoundedRectangle(cornerRadius: 15))
+                    .contentShape(.rect)
             }
-            .buttonStyle(.borderedProminent).controlSize(.large).tint(NearviewStyle.interactive)
+            .buttonStyle(.plain)
             .accessibilityHint("Connect to " + label)
             .disabled(!model.rendererReady)
         }
         .disabled(connecting || pairing.busy || pairing.removalFailed)
     }
-    private func step(_ number: Int, _ instruction: String) -> some View {
-        HStack(alignment: .firstTextBaseline, spacing: 12) {
-            Text(String(number)).font(.callout.bold().monospacedDigit())
-                .foregroundStyle(Color.nearviewAction).frame(minWidth: 28, minHeight: 28)
-                .background {
-                    if !typeSize.isAccessibilitySize { Circle().fill(Color.nearviewAction.opacity(0.09)) }
-                }
-            Text(instruction).font(.callout).fixedSize(horizontal: false, vertical: true)
-        }.accessibilityElement(children: .combine)
-    }
-    private var steps: some View {
-        VStack(alignment: .leading, spacing: 16) {
-            step(1, "Get a code on the Mac.")
-            step(2, "Scan or paste it.")
-            step(3, "Compare codes. Approve on Mac.")
-        }
-    }
+
     private var invitation: some View {
         card {
-            if firstRun && !pairing.busy {
-                // At large sizes keep Scan or Paste on the first screen.
-                // All three steps remain in the same card, above the entry.
-                if pairing.invitationError || typeSize.isAccessibilitySize {
-                    DisclosureGroup(isExpanded: $showSteps) {
-                        steps.padding(.top, 12)
-                    } label: {
-                        Text(typeSize.isAccessibilitySize ? "3 steps" : "Pairing steps")
-                            .font(.headline).frame(minHeight: 44).accessibilityLabel("Pairing steps")
-                            .accessibilityHint("Get a code on the Mac, scan or paste it, then compare and approve.")
-                    }
-                } else {
-                    steps
+            if firstRun {
+                if !typeSize.isAccessibilitySize && verticalSize != .compact {
+                    emblem("macbook.and.iphone", size: 76)
                 }
-                Divider()
+                if verticalSize != .compact || !typeSize.isAccessibilitySize {
+                    Text("Pair your Mac").font(.title.bold()).accessibilityAddTraits(.isHeader)
+                }
+                Text("Choose Pair Device on your Mac.")
+                    .font(.body).foregroundStyle(NearviewStyle.studioDetail)
+                    .fixedSize(horizontal: false, vertical: true)
+            } else {
+                Text("Pair another").font(.headline).accessibilityAddTraits(.isHeader)
             }
-            PhoneInvitation(pairing, setEndpoint: model.setEndpoint, entry: $codeFocus)
-            if pairing.invitationError {
-                Text(pairing.notice).foregroundStyle(Color.nearviewDisconnect)
-                    .font(.callout).fixedSize(horizontal: false, vertical: true)
-                    .id("invitation-error")
-            }
+            PhoneInvitation(pairing, setEndpoint: model.setEndpoint)
         }
+    }
+
+    private func removeDevice() {
+        model.disconnect()
+        pairing.revoke()
+        if !pairing.direct { model.setEndpoint("", QUICLink.port) }
+        verifying = false
+        refreshCards()
     }
     @ViewBuilder private var feedback: some View {
         if !model.message.isEmpty {
             Label(model.message, systemImage: "exclamationmark.triangle").foregroundStyle(Color.nearviewControl)
                 .fixedSize(horizontal: false, vertical: true)
         }
-        if !pairing.notice.isEmpty && !(pairing.invitationError && showingPairing) {
+        if !pairing.notice.isEmpty && !pairing.invitationError {
             Text(pairing.notice).foregroundStyle(Color.nearviewDetail).fixedSize(horizontal: false, vertical: true)
         }
         if !model.rendererReady && model.metalState == .failed {
@@ -744,16 +756,20 @@ struct ConnectPhone: View {
         }
     }
     private var relaySettings: some View {
-        NavigationStack {
+        VStack(spacing: 0) {
+            SetupSheetHeader("Settings", symbol: "gearshape", closeLabel: "Close settings") {
+                endEditing()
+                settings = false
+            }
             Form {
                 if pairing.supportsDirect {
                     Section {
                         SetupMenu(
                             "Connection", selection: Binding(get: { pairing.direct }, set: choose),
-                            title: pairing.direct ? "Direct P2P (No VPN)" : "LAN or overlay"
+                            title: pairing.direct ? "Anywhere" : "Local Wi-Fi"
                         ) {
-                            Text("Direct P2P (No VPN)").tag(true)
-                            Text("LAN or overlay").tag(false)
+                            Text("Anywhere").tag(true)
+                            Text("Local Wi-Fi").tag(false)
                         }.disabled(connecting || pairing.busy || pairing.removalFailed)
                         if pairing.direct { RelayPicker(model: pairing).buttonStyle(.borderless) }
                     }
@@ -798,7 +814,7 @@ struct ConnectPhone: View {
                             }
                         }
                     } header: {
-                        Text("LAN or overlay")
+                        Text("Local Wi-Fi")
                     } footer: {
                         Text(
                             "Enter a private address, scan a code or find a nearby Mac on Wi-Fi."
@@ -823,108 +839,203 @@ struct ConnectPhone: View {
                     .accessibilityHint("Saves timing measurements only on this iPhone")
                 }.disabled(connecting)
             }
-            .navigationTitle("Settings").navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .confirmationAction) {
-                    Button("Close") { settings = false }.accessibilityLabel("Close settings")
-                }
-            }
+            .pairingScrollEdges()
+            .scrollContentBackground(.hidden).background(NearviewStyle.studioCanvas)
             .pairingKeyboardDone(when: editing || manualFocus, action: endEditing)
             .alert("Remove this Mac?", isPresented: $removing) {
                 Button("Cancel", role: .cancel) {}
-                Button("Remove device", role: .destructive) {
-                    model.disconnect()
-                    pairing.revoke()
-                    if !pairing.direct { model.setEndpoint("", QUICLink.port) }
-                    refreshCards()
-                }
+                Button("Remove device", role: .destructive, action: removeDevice)
             } message: { Text("This clears the selected pairing on this iPhone. You can pair again with a new code.") }
             .scrollDismissesKeyboard(.interactively)
         }
     }
     private func endEditing() {
         editing = false
-        codeFocus = false
         manualFocus = false
     }
     var body: some View {
-        NavigationStack {
-            ScrollViewReader { scroll in
-                ScrollView {
-                    VStack(alignment: .leading, spacing: 16) {
-                        heading.padding(.bottom, 8)
-                        feedback
-                        if !firstRun && !pairing.busy {
-                            Text("Saved Macs").font(.title2.bold()).accessibilityAddTraits(.isHeader)
-                            if let saved = pairing.saved {
-                                savedMac(saved, pairing.savedName, pairing.lastRoute, direct: pairing.direct)
-                            }
-                            if let other {
-                                savedMac(other.pin, other.card.name, other.card.route, direct: other.direct)
-                            }
+        VStack(spacing: 0) {
+            heading.frame(maxWidth: 540)
+                .padding(.horizontal, 16).padding(.top, verticalSize == .compact ? 6 : 14)
+                .padding(.bottom, 6)
+            ScrollView {
+                VStack(alignment: .leading, spacing: 18) {
+                    feedback
+                    if !firstRun {
+                        Text("Saved Macs").font(.title2.bold()).accessibilityAddTraits(.isHeader)
+                        if let saved = pairing.saved {
+                            savedMac(saved, pairing.savedName, pairing.lastRoute, direct: pairing.direct)
                         }
-                        if showingPairing {
-                            if pairing.busy || firstRun {
-                                // At accessibility sizes, put the instructions
-                                // and error ahead of a repeated heading.
-                                if pairing.busy || !typeSize.isAccessibilitySize || (!pairing.invitationError && !showSteps) {
-                                    Text(pairing.busy ? "Review pairing" : "Pair your Mac")
-                                        .font(.title2.bold()).accessibilityAddTraits(.isHeader)
-                                }
-                                invitation.id("first-pairing-card")
-                            } else {
-                                Button {
-                                    addMac.toggle()
-                                } label: {
-                                    HStack(spacing: 10) {
-                                        Image(systemName: addMac ? "minus.circle" : "plus.circle")
-                                            .accessibilityHidden(true)
-                                        Text("Pair another Mac").fixedSize(horizontal: false, vertical: true)
-                                    }.font(.headline).frame(minHeight: 44).contentShape(.rect)
-                                }
-                                .accessibilityValue(addMac ? "Expanded" : "Collapsed")
-                                .id("additional-mac")
-                                if addMac { invitation }
-                            }
+                        if let other {
+                            savedMac(other.pin, other.card.name, other.card.route, direct: other.direct)
                         }
                     }
-                    .frame(maxWidth: 540, alignment: .leading)
-                    .padding(20).frame(maxWidth: .infinity)
-                }
-                .pairingScrollEdges()
-                .onChange(of: pairing.notice) { _, _ in
-                    showSteps = false
-                    if pairing.invitationError { scroll.scrollTo("invitation-error", anchor: .bottom) }
-                }
-                .onChange(of: showSteps) { _, expanded in
-                    if expanded { scroll.scrollTo("first-pairing-card", anchor: .top) }
-                }
-                .onChange(of: addMac) { _, expanded in
-                    if expanded {
-                        scroll.scrollTo("additional-mac", anchor: .top)
-                    } else {
-                        pairing.invitationText = ""
-                        if pairing.invitationError { pairing.notice = "" }
+                    if !connecting && !pairing.removalFailed {
+                        invitation
                     }
                 }
+                .frame(maxWidth: 540, alignment: .leading)
+                .padding(.horizontal, 16).padding(.top, 12).padding(.bottom, 18)
+                .frame(maxWidth: .infinity)
             }
-            .scrollDismissesKeyboard(.interactively)
-            .background(Color(uiColor: .systemGroupedBackground))
-            .toolbar(.hidden, for: .navigationBar)
-            .pairingKeyboardDone(when: !settings && codeFocus, action: endEditing)
-            .sheet(isPresented: $settings, onDismiss: { model.endSearch(); refreshCards() }) { relaySettings }
-            .task {
-                await pairing.restoreIfPaired()
-                refreshCards()
-            }
-            .onChange(of: pairing.saved) { _, saved in
-                if saved != nil { addMac = false }
-                refreshCards()
-            }
-            .onChange(of: pairing.direct) { _, _ in refreshCards() }
-        }.tint(Color.nearviewAction)
+            .pairingScrollEdges()
+        }
+        .background(NearviewStyle.studioCanvas)
+        .tint(NearviewStyle.studioAction)
+        .sheet(isPresented: $settings, onDismiss: { model.endSearch(); refreshCards() }) { relaySettings }
+        .sheet(isPresented: $verifying, onDismiss: refreshCards) {
+            PhoneIdentitySheet(pairing: pairing, removeDevice: removeDevice)
+        }
+        .task {
+            await pairing.restoreIfPaired()
+            refreshCards()
+        }
+        .onChange(of: pairing.saved) { _, _ in refreshCards() }
+        .onChange(of: pairing.direct) { _, _ in refreshCards() }
     }
 }
+
+/// Resolve the selected peer at presentation. Keep the draft and its focus
+/// inside the sheet so cancelling cannot carry a name into another card.
+private struct PhoneIdentitySheet: View {
+    @ObservedObject var pairing: Pairing
+    let removeDevice: () -> Void
+    @Environment(\.dismiss) private var dismiss
+    @FocusState private var editing: Bool
+    @State private var nickname: String
+    @State private var nameError = false
+    @State private var removing = false
+
+    init(pairing: Pairing, removeDevice: @escaping () -> Void) {
+        self.pairing = pairing
+        self.removeDevice = removeDevice
+        _nickname = State(initialValue: pairing.savedName)
+    }
+
+    @State private var renaming = false
+    @Environment(\.dynamicTypeSize) private var typeSize
+    @Environment(\.displayScale) private var density
+
+    var body: some View {
+        VStack(spacing: 0) {
+            SetupSheetHeader(renaming ? "Rename Mac" : "Verify ID",
+                             symbol: renaming ? "pencil" : "checkmark.shield", closeLabel: "Close verification") {
+                dismiss()
+            }
+            ScrollView {
+                VStack(alignment: .leading, spacing: 10) {
+                    if renaming {
+                        renameEditor
+                    } else {
+                        if let saved = pairing.saved {
+                            let mac = pairing.savedName.isEmpty ? "Mac" : pairing.savedName
+                            if typeSize.isAccessibilitySize {
+                                // Show complete groups side by side. On the SE two stacked
+                                // AX5 cards would leave a partial row under the fixed header.
+                                HStack(alignment: .top, spacing: 12) {
+                                    identity("Mac", saved.display, id: "mac", columns: 1)
+                                    identity("iPhone", pairing.code, id: "phone", columns: 1)
+                                }
+                            } else {
+                                identity(mac, saved.display, id: "mac", columns: 4)
+                                identity("This iPhone", pairing.code, id: "phone", columns: 4)
+                            }
+                        }
+                        let target = pairing.savedName.isEmpty ? "your Mac" : pairing.savedName
+                        Text("Check both IDs on \(target).")
+                            .font(.footnote).dynamicTypeSize(...DynamicTypeSize.accessibility1)
+                            .foregroundStyle(NearviewStyle.studioDetail).fixedSize(horizontal: false, vertical: true)
+                            .accessibilityIdentifier("verification-hint")
+                    }
+                }
+                .frame(maxWidth: 540, alignment: .leading)
+                .padding(.horizontal, 16).padding(.vertical, 10).frame(maxWidth: .infinity)
+            }
+            .pairingScrollEdges()
+            .pairingKeyboardDone(when: editing) { editing = false }
+            if !renaming {
+                Divider()
+                HStack(spacing: 12) {
+                    Button { renaming = true } label: {
+                        Label("Rename", systemImage: "pencil").foregroundStyle(NearviewStyle.studioAction)
+                            .frame(maxWidth: .infinity, minHeight: 48).contentShape(.rect)
+                    }
+                    Button(role: .destructive) { removing = true } label: {
+                        Label("Remove", systemImage: "trash").foregroundStyle(Color.nearviewDisconnect)
+                            .frame(maxWidth: .infinity, minHeight: 48).contentShape(.rect)
+                    }.accessibilityLabel("Remove device")
+                }
+                .buttonStyle(.plain).font(.headline).dynamicTypeSize(...DynamicTypeSize.accessibility1)
+                .frame(maxWidth: 540).padding(.horizontal, 16).padding(.vertical, 6)
+            }
+        }
+        .background(NearviewStyle.studioCanvas)
+        .alert("Remove this Mac?", isPresented: $removing) {
+            Button("Cancel", role: .cancel) {}
+            Button("Remove device", role: .destructive, action: removeDevice)
+        } message: { Text("This clears the pairing on this iPhone. You can pair again with a new code.") }
+    }
+
+    @ViewBuilder private var renameEditor: some View {
+        Text("Mac name").font(.headline).accessibilityAddTraits(.isHeader)
+        TextField("Mac name", text: $nickname, prompt: Text("Mac name").foregroundColor(NearviewStyle.studioDetail))
+            .focused($editing).submitLabel(.done).autocorrectionDisabled().textFieldStyle(.plain)
+            .padding(.horizontal, 12).padding(.vertical, 8).frame(minHeight: 48)
+            .background(NearviewStyle.studioCard, in: RoundedRectangle(cornerRadius: 12))
+            .overlay(RoundedRectangle(cornerRadius: 12).strokeBorder(NearviewStyle.studioBorder, lineWidth: 1 / density))
+            .contentShape(.rect).onTapGesture { editing = true }
+            .accessibilityIdentifier("mac-name")
+            .onChange(of: nickname) { _, _ in nameError = false }
+        if nameError {
+            Text("Choose a name up to 48 characters or try again.")
+                .foregroundStyle(Color.nearviewDisconnect).fixedSize(horizontal: false, vertical: true)
+        }
+        if nickname.trimmingCharacters(in: .whitespacesAndNewlines) != pairing.savedName {
+            Button {
+                editing = false
+                nameError = !pairing.rename(nickname)
+                if !nameError { dismiss() }
+            } label: {
+                Label("Save name", systemImage: "checkmark").font(.headline)
+                    .fixedSize(horizontal: false, vertical: true).foregroundStyle(NearviewStyle.studioAction)
+                    .frame(maxWidth: .infinity, minHeight: 48, alignment: .leading).contentShape(.rect)
+            }
+            .buttonStyle(.plain)
+        }
+    }
+
+    private func identity(_ label: String, _ value: String, id: String, columns: Int) -> some View {
+        let groups = value.split(separator: " ")
+        let rows = stride(from: 0, to: groups.count, by: columns).map {
+            groups[$0...].prefix(columns).joined(separator: " ")
+        }
+        let paired = columns == 1
+        return VStack(alignment: paired ? .center : .leading, spacing: 6) {
+            if paired {
+                Text(label).font(.headline).dynamicTypeSize(...DynamicTypeSize.accessibility1)
+                    .lineLimit(1).minimumScaleFactor(0.8)
+                    .accessibilityAddTraits(.isHeader)
+            } else {
+                Text(label).font(.headline).fixedSize(horizontal: false, vertical: true)
+                    .accessibilityAddTraits(.isHeader)
+            }
+            // Give each row its own reading bounds in device order.
+            VStack(alignment: .leading, spacing: 0) {
+                ForEach(rows.indices, id: \.self) { row in
+                    Text(verbatim: rows[row])
+                        .font(paired ? .caption.monospaced() : .body.monospaced())
+                        .fixedSize(horizontal: false, vertical: true)
+                        .accessibilityIdentifier("verify-\(id)-\(row)")
+                }
+            }
+        }
+        .padding(.horizontal, paired ? 8 : 16).padding(.vertical, paired ? 8 : 12)
+        .frame(maxWidth: .infinity, alignment: paired ? .center : .leading)
+        .background(NearviewStyle.studioCard, in: RoundedRectangle(cornerRadius: 18))
+        .overlay(RoundedRectangle(cornerRadius: 18).strokeBorder(NearviewStyle.studioBorder, lineWidth: 1 / density))
+    }
+}
+
 /// Input, HUD and keyboard publications must not reconfigure the Metal
 /// surface. Only a new session, rendering path or actual viewport change
 /// reaches the representable. Cursor drawing lives in the sibling UIKit pad.
@@ -998,6 +1109,58 @@ private extension View {
     }
 }
 
+/// Only this overlay observes cursor crossings. Moving a pointer never
+/// measures the desktop again or changes the identity of its Metal layer.
+private struct FloatingDock<Buttons: View>: View {
+    @ObservedObject var dock: PhoneDock
+    let enabled: Bool
+    let typing: Bool
+    let fold: () -> Void
+    @ViewBuilder let buttons: () -> Buttons
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
+    @Environment(\.accessibilityVoiceOverEnabled) private var voiceOver
+    @Environment(\.accessibilitySwitchControlEnabled) private var switchControl
+    @Environment(\.displayScale) private var scale
+    @State private var frame = CGRect.zero
+    private var canDim: Bool { enabled && !voiceOver && !switchControl }
+    private var dim: Bool { canDim && dock.dimmed }
+
+    var body: some View {
+        VStack(spacing: 0) {
+            if !typing {
+                Button(action: dim ? dock.restore : fold) {
+                    Image(systemName: dim ? "chevron.compact.up" : "chevron.compact.down")
+                        .font(.system(size: 19, weight: .bold))
+                        .foregroundStyle(.white)
+                        .frame(width: 46, height: 20)
+                        .background(NearviewStyle.panel, in: Capsule())
+                        .overlay(Capsule().stroke(.white.opacity(0.28), lineWidth: 1 / scale))
+                        .frame(width: 72, height: 44, alignment: .center)
+                        .contentShape(.rect)
+                }
+                .accessibilityLabel(dim ? "Restore toolbar" : "Collapse toolbar")
+                .accessibilityHint(dim ? "Keep the controls visible while the pointer is underneath." :
+                                     "Two-finger double tap also hides or shows controls.")
+            }
+            let shape = RoundedRectangle(cornerRadius: 29, style: .continuous)
+            buttons()
+                .padding(5)
+                .background(reduceTransparency ? NearviewStyle.canvas : NearviewStyle.panel, in: shape)
+                .background(.ultraThinMaterial, in: shape)
+                .overlay(shape.strokeBorder(.white.opacity(0.28), lineWidth: 1 / scale))
+                .shadow(color: .black.opacity(0.25), radius: 10, y: 3)
+                .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: { frame = $0 }
+                .allowsHitTesting(!dim)
+                .opacity(dim ? 0.2 : 1)
+                .animation(reduceMotion ? nil : .easeOut(duration: dim ? 0.14 : 0.1), value: dim)
+        }
+        .onChange(of: frame, initial: true) { _, value in dock.configure(frame: value, enabled: canDim) }
+        .onChange(of: canDim) { _, value in dock.configure(frame: frame, enabled: value) }
+        .onDisappear { dock.configure(frame: .zero, enabled: false) }
+    }
+}
+
 private struct AudioPill: View {
     @ObservedObject var tools: SessionTools
     var body: some View {
@@ -1041,78 +1204,69 @@ struct RemoteScreen: View {
         input.collapsed.toggle()
     }
     private var status: some View {
-        HStack(spacing: 0) {
-            Button {
-                if input.keyboardOpen { input.releaseLocal() }
-                showVideoHUD.toggle()
-            } label: {
-                HStack(spacing: 3) {
-                    Circle().fill(model.highRTT ? NearviewStyle.warning : NearviewStyle.live).frame(width: 9, height: 9)
-                    Image(systemName: showVideoHUD ? "chevron.up" : "chevron.down")
-                        .font(.system(size: 10, weight: .bold)).foregroundStyle(.white)
-                }.frame(width: 44, height: 44).contentShape(.rect)
+        Button {
+            if input.keyboardOpen { input.releaseLocal() }
+            if input.showDev { input.toggleDev() }
+            more = false
+            showVideoHUD.toggle()
+        } label: {
+            HStack(spacing: 7) {
+                Circle().fill(NearviewStyle.live).frame(width: 9, height: 9)
+                Text(model.interactive ? "Control" : "View")
+                    .foregroundStyle(model.interactive ? NearviewStyle.controlFill : .white)
+                    .font(.subheadline.bold()).lineLimit(1)
             }
-            .accessibilityLabel(showVideoHUD ? "Hide Telemetry HUD" : "Show Telemetry HUD")
-            .accessibilityValue("Connected. " + model.info)
-            .accessibilityHint(model.highRTT ? PathStatistics.relayHint : "Show transport, audio and video statistics")
-            Button(action: model.toggleInput) {
-                let waiting = !model.canToggleInput && !model.interactive
-                VStack(spacing: 0) {
-                    Text(model.interactive ? "Interactive" : "View Only")
-                        .font(.subheadline.bold()).foregroundStyle(.white)
-                    if waiting {
-                        Label("Approve on Mac", systemImage: "lock.fill").font(.caption2.weight(.semibold))
-                            .foregroundStyle(NearviewStyle.warning)
-                    }
-                }
-                .lineLimit(1).minimumScaleFactor(0.8)
-                .padding(.horizontal, 12).frame(minWidth: 44, minHeight: 44)
-                .background(model.interactive ? NearviewStyle.interactive : .white.opacity(0.1), in: Capsule())
-                .contentShape(.rect)
-            }
-            .buttonStyle(SessionButtonStyle())
-            .disabled(!model.canToggleInput)
-            .accessibilityLabel(model.inputLabel)
-            .accessibilityHint(model.canToggleInput
-                ? (model.interactive ? "Pause control and release held keys and buttons" : "Resume control")
-                : "Control requires permission on the Mac")
-            .accessibilityShowsLargeContentViewer()
-        }.sessionPill()
+            .padding(.horizontal, 11).frame(minWidth: 44, minHeight: 44).contentShape(.rect)
+        }
+        .accessibilityLabel(showVideoHUD ? "Hide Telemetry HUD" : "Show Telemetry HUD")
+        .accessibilityValue(model.inputLabel + ". " + model.info)
+        .accessibilityHint(model.highRTT ? PathStatistics.relayHint : "Show connection, sound and video statistics")
+        .sessionPill()
     }
     private var top: some View {
         HStack(spacing: 4) {
             status
             Spacer(minLength: 0)
-            HStack(spacing: 0) {
-                SessionOptions(model.tools, onPresentation: input.setOptionsVisible, disconnect: model.disconnect)
-                icon("Disconnect", "xmark.circle.fill", tint: NearviewStyle.exit, perform: model.disconnect)
+            HStack(spacing: 2) {
+                if input.keyboardOpen {
+                    icon("Pause control", "pause.fill", tint: NearviewStyle.controlFill, perform: model.toggleInput)
+                }
+                icon("Disconnect", "xmark", tint: .white, perform: model.disconnect)
+                    .accessibilityIdentifier("end-connection")
                     .keyboardShortcut(model.interactive ? nil : .cancelAction)
             }.sessionPill()
         }.dynamicTypeSize(...DynamicTypeSize.xxLarge)
     }
     private var hudContents: some View {
         TimelineView(.periodic(from: .now, by: 1)) { _ in
-                VStack(alignment: .leading, spacing: 5) {
-                    HStack(spacing: 8) {
-                        if let route = model.tools.route {
-                            Text(route.rawValue).font(.subheadline.bold())
-                        } else if model.tools.path?.link == .lan {
-                            Text("LAN").font(.subheadline.bold())
-                        }
-                        AudioPill(tools: model.tools)
-                    }
-                    Text(model.info)
-                    ForEach(model.tools.videoReadings, id: \.self) { Text($0) }
-                    if let path = model.tools.path { Text("Target \(path.targetReading)") }
+            VStack(alignment: .leading, spacing: 5) {
+                let header = typeSize.isAccessibilitySize
+                    ? AnyLayout(VStackLayout(alignment: .leading, spacing: 4))
+                    : AnyLayout(HStackLayout(spacing: 8))
+                header {
+                    Text(model.info).font(.subheadline.weight(.semibold))
+                        .fixedSize(horizontal: false, vertical: true)
+                    AudioPill(tools: model.tools)
                 }
-                .font(.caption.weight(.medium)).monospacedDigit()
-                .foregroundStyle(.white).frame(maxWidth: .infinity, alignment: .leading).padding(12)
+                ForEach(model.tools.videoReadings(includingPath: false), id: \.self) { Text($0) }
+                if let path = model.tools.path { Text("Target \(path.targetReading)") }
             }
+            .font(.caption.weight(.medium)).monospacedDigit()
+            .foregroundStyle(.white).frame(maxWidth: .infinity, alignment: .leading).padding(12)
+        }
     }
     private var hud: some View {
-        ViewThatFits(in: .vertical) {
-            hudContents.fixedSize(horizontal: false, vertical: true)
-            ScrollView { hudContents }
+        VStack(spacing: 0) {
+            ViewThatFits(in: .vertical) {
+                hudContents.fixedSize(horizontal: false, vertical: true)
+                ScrollView { hudContents }
+                    .scrollIndicatorsFlash(onAppear: true)
+            }
+            .accessibilityHidden(input.editingLocally)
+            Rectangle().fill(.white.opacity(0.18)).frame(height: 1 / density)
+            SessionOptions(model.tools, pane: .report, onPresentation: input.setOptionsVisible,
+                           disconnect: model.disconnect)
+                .layoutPriority(1)
         }
         .background(NearviewStyle.panel, in: RoundedRectangle(cornerRadius: 18))
         .frame(maxWidth: 360)
@@ -1126,108 +1280,217 @@ struct RemoteScreen: View {
         input.pad?.resetTravel()
         model.viewport.select(model.viewport.mode?.next ?? .fit, in: viewport, density: density)
     }
-    private func mainTools(_ view: Viewport) -> some View {
-        let wide = view.size.width > view.size.height
-        return HStack(spacing: 0) {
-            if model.interactive {
-                icon("Keyboard", "keyboard", tint: .white, perform: input.openKeyboard)
-                    .background(NearviewStyle.interactive, in: Circle())
+    @Environment(\.dynamicTypeSize) private var typeSize
+
+    private var pointerControls: some View {
+        let allowed = model.canToggleInput
+        return HStack(spacing: 1) {
+            Button(action: model.toggleInput) {
+                MobileToolLabel(model.interactive ? "Control" : "View",
+                    model.interactive ? "cursorarrow.click" : allowed ? "eye" : "lock.fill",
+                    active: model.interactive)
             }
-            icon("Rotate", wide ? "rotate.left" : "rotate.right") { rotate(wide) }
-                .accessibilityHint(wide ? "Lock portrait" : "Lock landscape")
-                .contextMenu {
-                    Button("Follow device orientation") {
-                        PhoneOrientation.set(.allButUpsideDown, window: input.pad?.window)
-                    }
-                }
+            .accessibilityLabel(input.keyboardOpen ? "Switch to View" : model.inputLabel)
+            .accessibilityHint(allowed
+                ? (model.interactive ? "Pause control and release held input" : "Resume control")
+                : "Approve control on the Mac first.")
+            .disabled(!allowed)
+            Button {
+                input.releaseLocal()
+                input.mode = input.mode == .trackpad ? .direct : .trackpad
+            } label: {
+                MobileToolLabel(input.mode.rawValue, input.mode == .trackpad ? "rectangle.and.hand.point.up.left" : "hand.tap",
+                    tint: model.interactive ? .white : NearviewStyle.action)
+            }
+            .accessibilityLabel("Pointer mode")
+            .accessibilityValue(input.mode.rawValue)
+            .accessibilityHint(input.mode == .trackpad ? "Switch to Touch" : "Switch to Trackpad")
+            .disabled(!model.interactive)
+            Button(action: input.toggleKeyboard) {
+                MobileToolLabel("Keyboard", input.keyboardOpen ? "keyboard.chevron.compact.down" : "keyboard",
+                    tint: model.interactive && !input.keyboardOpen ? .white : NearviewStyle.action)
+            }
+            .accessibilityHint("Three-finger tap also opens or closes the keyboard.")
+            .disabled(!model.interactive)
+        }
+    }
+
+    private func viewingControls(_ view: Viewport) -> some View {
+        let wide = view.size.width > view.size.height
+        let mode = model.viewport.mode
+        return HStack(spacing: 1) {
             Button { cycle(view) } label: {
-                Text(model.viewport.mode?.rawValue ?? String(format: "%.1f×", view.zoom))
-                    .font(.system(size: 15, weight: .semibold)).monospacedDigit().lineLimit(1)
-                    .padding(.horizontal, 8).frame(minWidth: 48, minHeight: 44).contentShape(.rect)
-                    .foregroundStyle(.white)
+                MobileToolLabel(mode?.label ?? String(format: "%.1f×", view.zoom),
+                    mode == .fit ? "arrow.down.right.and.arrow.up.left" :
+                    mode == .actual ? "square.dotted" : "textformat.size")
             }
             .accessibilityLabel("Viewport mode")
-            .accessibilityValue(model.viewport.mode == .actual ? "Actual, one to one" :
-                                  model.viewport.mode?.rawValue ?? String(format: "%.1f times Fit", view.zoom))
-            .accessibilityHint("Switch to \((model.viewport.mode?.next ?? .fit).rawValue)")
-            .accessibilityShowsLargeContentViewer()
-            if model.interactive {
-                icon("Pointer mode", input.mode == .trackpad ? "rectangle.and.hand.point.up.left" : "hand.tap") {
-                    input.releaseLocal()
-                    input.mode = input.mode == .trackpad ? .direct : .trackpad
-                }
-                .accessibilityValue(input.mode.rawValue)
-                .accessibilityHint(input.mode == .trackpad ? "Switch to Touch" : "Switch to Trackpad")
+            .accessibilityValue(mode == .actual ? "Actual, one to one" :
+                                  mode?.label ?? String(format: "%.1f times Fit", view.zoom))
+            .accessibilityHint("Switch to \((mode?.next ?? .fit).label)")
+            Button { rotate(wide) } label: {
+                MobileToolLabel("Rotate", wide ? "rotate.left" : "rotate.right")
             }
-            icon(more ? "Fewer controls" : "More controls", more ? "ellipsis.circle.fill" : "ellipsis.circle") {
+            .accessibilityHint(wide ? "Lock portrait" : "Lock landscape")
+            .contextMenu {
+                Button("Follow device orientation") {
+                    PhoneOrientation.set(.allButUpsideDown, window: input.pad?.window)
+                }
+            }
+            Button {
                 if input.showDev { input.toggleDev() }
+                if input.keyboardOpen { input.releaseLocal() }
+                showVideoHUD = false
                 more.toggle()
+            } label: {
+                MobileToolLabel("More", more ? "ellipsis.circle.fill" : "ellipsis.circle",
+                    tint: more ? NearviewStyle.action : .white)
             }
-            icon("Collapse toolbar", "chevron.down", tint: .white, perform: fold)
+            .accessibilityLabel(more ? "Fewer controls" : "More controls")
+            .accessibilityValue(more ? "Expanded" : "Collapsed")
         }
-        .sessionPill()
     }
-    private var additionalTools: some View {
-        HStack(spacing: 0) {
-            if let list = model.displays {
-                DisplaySwitcher(list) { id in
-                    input.releaseLocal()
-                    selectDisplay(id)
-                }
+
+    private func mainTools(_ view: Viewport, width: CGFloat) -> some View {
+        let stack = PhoneDockLayout(width: width, large: typeSize >= .xxLarge).stacked
+        let layout = stack ? AnyLayout(VStackLayout(spacing: 2)) : AnyLayout(HStackLayout(spacing: 1))
+        return FloatingDock(dock: input.dock,
+                            enabled: input.mode == .trackpad && model.interactive && !input.editingLocally &&
+                                !more && !showVideoHUD && !input.showDev && !input.keyboardOpen,
+                            typing: input.keyboardOpen, fold: fold) {
+            layout {
+                pointerControls
+                viewingControls(view)
             }
-            if let quality = model.quality {
-                QualitySwitcher(quality) { choice in
-                    input.releaseLocal()
-                    selectQuality(choice)
+            .dynamicTypeSize(...(stack ? DynamicTypeSize.accessibility1 :
+                                    width >= 550 ? .xxxLarge : .xLarge))
+            .accessibilityShowsLargeContentViewer()
+        }
+        .frame(maxWidth: 610)
+    }
+    private var imageSettings: some View {
+        HStack(spacing: 2) {
+            if let list = model.displays, list.displays.count > 1 {
+                DisplaySwitcher(list) { input.releaseLocal(); selectDisplay($0) }
+            } else {
+                Menu { Text("The Mac is sharing one source.") } label: {
+                    MobileToolLabel("Display", "display.2")
                 }
+                .accessibilityLabel("Switch display")
+                .accessibilityValue(model.displays.map { $0.label(for: $0.active) } ?? "Single source")
             }
-            icon("Zoom in", "plus.magnifyingglass") {
+            if let status = model.quality {
+                QualitySwitcher(status) { input.releaseLocal(); selectQuality($0) }
+            } else {
+                Menu { Text("The Mac manages quality.") } label: {
+                    MobileToolLabel("Quality", "slider.horizontal.3")
+                }
+                .accessibilityLabel("Video quality")
+                .accessibilityValue("Automatic")
+            }
+            SessionOptions(model.tools, pane: .audio, onPresentation: input.setOptionsVisible,
+                           disconnect: model.disconnect)
+        }
+    }
+
+    private var sessionSettings: some View {
+        HStack(spacing: 2) {
+            SessionOptions(model.tools, pane: .clipboard, onPresentation: input.setOptionsVisible,
+                           disconnect: model.disconnect)
+            Button { more = false; showVideoHUD = true } label: { MobileToolLabel("Stats", "chart.bar") }
+            Button(action: model.disconnect) {
+                MobileToolLabel("Disconnect", "xmark.circle", tint: NearviewStyle.exit)
+            }
+            .accessibilityLabel("Disconnect from Mac")
+            .accessibilityIdentifier("end-from-more")
+        }
+    }
+
+    private var extraKeys: some View {
+        HStack(spacing: 2) {
+            Button {
                 input.pad?.resetTravel()
                 model.viewport.zoomIn()
-            }
+            } label: { MobileToolLabel("Zoom in", "plus.magnifyingglass", tint: NearviewStyle.action) }
             .accessibilityValue(Text(model.viewport.zoom, format: .percent.precision(.fractionLength(0))))
             .disabled(model.viewport.zoom >= 4)
             if model.interactive {
-                icon(input.dragging ? "Drop" : "Drag", input.dragging ? "hand.raised.fill" : "hand.draw",
-                     tint: input.dragging ? NearviewStyle.warning : NearviewStyle.action, perform: input.toggleDrag)
-                icon("Right click", "computermouse") { input.click(secondary: true) }
-                icon("Dev bar", "chevron.left.forwardslash.chevron.right",
-                     tint: input.showDev ? .white : NearviewStyle.action, perform: input.toggleDev)
-                    .accessibilityValue(input.showDev ? "Expanded" : "Collapsed")
-                    .background(input.showDev ? NearviewStyle.interactive : Color.clear, in: Circle())
+                Button(action: input.toggleDrag) {
+                    MobileToolLabel(input.dragging ? "Drop" : "Drag", input.dragging ? "hand.raised.fill" : "hand.draw",
+                        tint: input.dragging ? NearviewStyle.controlFill : NearviewStyle.action)
+                }
+                Button { input.click(secondary: true) } label: {
+                    MobileToolLabel("Right click", "computermouse", tint: NearviewStyle.action)
+                }
+                Button(action: input.toggleDev) {
+                    MobileToolLabel("Dev bar", "chevron.left.forwardslash.chevron.right",
+                        tint: input.showDev ? .white : NearviewStyle.action)
+                }
+                .accessibilityValue(input.showDev ? "Expanded" : "Collapsed")
             }
-        }.foregroundStyle(NearviewStyle.action).dynamicTypeSize(...DynamicTypeSize.xLarge).sessionPill()
+        }
     }
-    private func chrome(_ viewport: Viewport) -> some View {
-        VStack(alignment: .leading, spacing: 8) {
-            if !collapsed {
+    private func additionalTools(wide: Bool) -> some View {
+        let layout = wide ? AnyLayout(HStackLayout(spacing: 1)) : AnyLayout(VStackLayout(spacing: 4))
+        return VStack(spacing: 4) {
+            if input.showDev && model.interactive {
+                DevBar(input: input, library: input.library, disconnect: model.disconnect, compact: wide)
+            } else {
+                layout {
+                    imageSettings
+                    sessionSettings
+                }
+            }
+            Rectangle().fill(.white.opacity(0.18)).frame(height: 1 / density)
+            extraKeys.dynamicTypeSize(...DynamicTypeSize.xxLarge)
+        }
+        // Scope the light ink and compact type to the launchers. Audio,
+        // Clipboard and the editor inherit the device appearance and AX size.
+        .padding(8)
+        .background(NearviewStyle.panel, in: RoundedRectangle(cornerRadius: 24))
+        .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 24))
+        .overlay(RoundedRectangle(cornerRadius: 24).strokeBorder(.white.opacity(0.26), lineWidth: 1 / density))
+        .frame(maxWidth: wide ? 680 : 440)
+    }
+    private func chrome(_ viewport: Viewport, width: CGFloat, safeBottom: CGFloat) -> some View {
+        let wide = viewport.size.width > viewport.size.height
+        let dockHeight = PhoneDockLayout(width: width - 16, large: typeSize >= .xxLarge).height
+        return VStack(alignment: .leading, spacing: 4) {
+            if !collapsed || input.keyboardOpen {
                 top
                 if showVideoHUD { hud.frame(maxHeight: max(88, viewport.size.height * 0.42), alignment: .top) }
             }
             Spacer(minLength: 0)
-            if !input.keyboardOpen {
-                if collapsed {
+            if collapsed {
+                if !input.keyboardOpen {
                     HStack {
                         Spacer()
-                        icon("Show toolbar", "chevron.up", tint: .white, perform: fold).sessionPill()
+                        icon("Show toolbar", "chevron.compact.up", tint: .white, perform: fold).sessionPill()
                     }
-                } else {
+                }
+            } else {
+                if !input.keyboardOpen {
                     if !input.hint.isEmpty {
                         Text(input.hint).font(.footnote.bold()).foregroundStyle(.white)
                             .padding(8).background(NearviewStyle.panel, in: Capsule())
                     }
-                    if input.showDev && model.interactive && more {
-                        DevBar(input: input, library: input.library, disconnect: model.disconnect,
-                               compact: viewport.size.width > viewport.size.height)
-                            .padding(.vertical, 4).background(NearviewStyle.panel, in: RoundedRectangle(cornerRadius: 18))
-                    }
-                    if more { additionalTools.frame(maxWidth: .infinity) }
-                    mainTools(viewport).frame(maxWidth: .infinity)
+                    if more { additionalTools(wide: wide).frame(maxWidth: .infinity) }
                 }
+                // Keep one material and focus hierarchy through a keyboard reversal.
+                // Only the chrome moves. The video stays in the full window.
+                let top = input.keyboardOpen && !wide ? input.typingControlsTop : nil
+                let visible = !input.keyboardOpen || top != nil
+                let bottom = viewport.size.height - safeBottom - 6
+                mainTools(viewport, width: width - 16)
+                    .frame(maxWidth: .infinity)
+                    .offset(y: top.map { $0 + dockHeight - bottom } ?? 0)
+                    .opacity(visible ? 1 : 0)
+                    .allowsHitTesting(visible)
+                    .accessibilityHidden(!visible)
             }
         }
         .padding(.horizontal, 8).padding(.vertical, 6)
-        .buttonStyle(.plain).tint(NearviewStyle.action)
+        .buttonStyle(SessionButtonStyle()).tint(NearviewStyle.action)
         .alert("Rotation unavailable", isPresented: $orientationError) {
             Button("OK", role: .cancel) {}
         } message: { Text("Use device rotation or try again in full screen. Your session is still connected.") }
@@ -1260,7 +1523,8 @@ struct RemoteScreen: View {
                 .onChange(of: geometry.generation) { _, _ in
                     model.viewport.select(PhoneFit.initial(for: size), in: view, density: density)
                 }
-                chrome(view).frame(width: safe.size.width, height: safe.size.height)
+                chrome(view, width: safe.size.width, safeBottom: insets.bottom)
+                    .frame(width: safe.size.width, height: safe.size.height)
             }
         }
         .ignoresSafeArea(.keyboard)

@@ -12,8 +12,11 @@ public struct MobileGesture {
         case scroll(CGPoint)
         case click(CGPoint, secondary: Bool)
         case drag(Bool)
+        case toggleKeyboard
     }
     private var fingers = 0
+    private var firstDown = 0.0
+    private var chord: [CGPoint] = []
     private var zoomed = false
     private var mode = Mode.inspect
     private var start = CGPoint.zero, previous = CGPoint.zero
@@ -27,7 +30,12 @@ public struct MobileGesture {
         return CGPoint(x: (points[0].x + points[1].x) / 2, y: (points[0].y + points[1].y) / 2)
     }
     public mutating func begin(_ points: [CGPoint], time: Double, mode: Mode, zoomed: Bool = false) -> [Action] {
-        guard (1...2).contains(points.count), !drag, !moved else { return cancel() }
+        guard (1...3).contains(points.count), !drag, !moved else { return cancel() }
+        if fingers == 0 { firstDown = time }
+        if points.count == 3 {
+            guard mode != .inspect, time >= firstDown, time - firstDown <= 0.22 else { return cancel() }
+            chord = points
+        }
         self.mode = mode
         self.zoomed = zoomed
         fingers = points.count
@@ -45,6 +53,18 @@ public struct MobileGesture {
     }
     public mutating func move(_ points: [CGPoint], time: Double) -> [Action] {
         guard fingers > 0, points.count == fingers else { return [] }
+        if fingers == 3 {
+            // UITouch sets have no iteration order. Match distinct contacts,
+            // including at lift, so a swipe or pinch cannot become a toggle.
+            let stayed = chord.indices.contains { i in
+                let j = (i + 1) % 3, k = (i + 2) % 3
+                return distance(chord[i], points[0]) <= 10 &&
+                    ((distance(chord[j], points[1]) <= 10 && distance(chord[k], points[2]) <= 10) ||
+                     (distance(chord[k], points[1]) <= 10 && distance(chord[j], points[2]) <= 10))
+            }
+            if !stayed { moved = true }
+            return []
+        }
         let p = center(points)
         let currentSpan = fingers == 2 ? distance(points[0], points[1]) : 0
         if abs(currentSpan - originalSpan) > 4 { pinching = true }
@@ -73,6 +93,11 @@ public struct MobileGesture {
     }
     public mutating func end(time: Double, includeInspectionTaps: Bool = false) -> [Action] {
         guard fingers > 0 else { return [] }
+        if fingers == 3 {
+            let toggle = !moved && time >= began && time - firstDown <= 0.4
+            _ = cancel()
+            return toggle ? [.toggleKeyboard] : []
+        }
         let tap = !moved && time - began < 0.45 && (mode != .inspect || includeInspectionTaps)
         let point = start, secondary = fingers == 2
         let release = cancel()
@@ -83,5 +108,28 @@ public struct MobileGesture {
         let held = drag
         self = Self()
         return held ? [.drag(false)] : []
+    }
+}
+
+/// Measured in the same window coordinates as the projected cursor. Restoring
+/// at the edge pins the controls until the cursor exits their actual bounds.
+public struct DockProximity {
+    public private(set) var dimmed = false
+    private var restored = false
+    public init() {}
+    public mutating func update(cursor: CGPoint?, frame: CGRect, enabled: Bool) {
+        guard enabled, let cursor, cursor.x.isFinite, cursor.y.isFinite,
+              !frame.isEmpty, !frame.isInfinite, frame.contains(cursor) else {
+            dimmed = false
+            restored = false
+            return
+        }
+        dimmed = !restored
+    }
+    public mutating func restore() {
+        if dimmed {
+            restored = true
+            dimmed = false
+        }
     }
 }

@@ -33,18 +33,20 @@ internal fun Context.dp(d: Int) = (resources.displayMetrics.density * d).roundTo
 internal class Palette(context: Context) {
     val dark = context.resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK == Configuration.UI_MODE_NIGHT_YES
     private fun tone(light: String, night: String) = Color.parseColor(if (dark) night else light)
-    val canvas = Color.rgb(11, 13, 17)
-    val base = tone("#F7F9FC", "#101419")
-    val panel = tone("#FFFFFF", "#1C222B")
+    val canvas = Color.rgb(14, 17, 23)
+    val base = tone("#F7F9FC", "#0E1117")
+    val panel = tone("#FFFFFF", "#161B24")
     val ink = tone("#111C30", "#F2F6FC")
     val quiet = tone("#495972", "#B4C2D8")
     val edge = tone("#CAD4E3", "#3A4656")
     val key = tone("#E9EFF8", "#273447")
     val action = tone("#064FB9", "#A1C5FF")
-    val primary = tone("#1257C9", "#1A59BB")
+    val primary = Color.rgb(18, 87, 201)
+    val live = tone("#09623D", "#73DFAD")
+    val liveSurface = tone("#E1F5EC", "#123B30")
     val danger = tone("#AC1F2B", "#FFB0AB")
     val dangerSurface = tone("#FCE8E8", "#492326")
-    val warning = tone("#8D4800", "#FFCA76")
+    val warning = tone("#8D4800", "#FFCB79")
     val ripple = tone("#21004190", "#30FFFFFF")
 }
 

@@ -8,10 +8,73 @@ enum TouchMode: String, CaseIterable {
     case trackpad = "Trackpad"
     case direct = "Touch"
 }
+/// Shared by SwiftUI's dock and the native keyboard layout guide.
+struct PhoneDockLayout {
+    let stacked: Bool
+    init(width: CGFloat, large: Bool) {
+        stacked = width < 354 || (width < 550 && large)
+    }
+    var height: CGFloat { stacked ? 116 : 62 }
+}
+
+/// The pointer is animated by Core Animation, outside SwiftUI. Invalidate
+/// only the floating controls and only when crossing the measured boundary.
+@MainActor final class PhoneDock: ObservableObject {
+    @Published private(set) var dimmed = false
+    private var proximity = DockProximity()
+    private(set) var frame = CGRect.zero
+    private var cursor: CGPoint?
+    private var enabled = false
+    private var pending = false
+
+    func configure(frame: CGRect, enabled: Bool) {
+        self.frame = frame
+        self.enabled = enabled
+        update()
+    }
+    func track(_ point: CGPoint?) {
+        guard point != cursor else { return }
+        cursor = point
+        update()
+    }
+    func restore() {
+        proximity.restore()
+        if dimmed { dimmed = false }
+    }
+    private func update() {
+        proximity.update(cursor: cursor, frame: frame, enabled: enabled)
+        guard dimmed != proximity.dimmed, !pending else { return }
+        pending = true
+        // A resize can paint during updateUIView. Resolve the latest position
+        // after layout and before the next input event, never a stale sample.
+        DispatchQueue.main.async { [weak self] in
+            guard let self else { return }
+            self.pending = false
+            if self.dimmed != self.proximity.dimmed { self.dimmed = self.proximity.dimmed }
+        }
+    }
+}
+
 @MainActor final class PhoneInput: ObservableObject {
+    let dock = PhoneDock()
     @Published var mode = TouchMode.trackpad
     @Published var collapsed = false
     @Published fileprivate(set) var keyboardOpen = false
+    @Published private(set) var typingControlsTop: CGFloat?
+    private var nextControlsTop: CGFloat?
+    private var queuedLayout = false
+
+    func positionTypingControls(at top: CGFloat?) {
+        nextControlsTop = top
+        guard !queuedLayout, top != typingControlsTop else { return }
+        queuedLayout = true
+        DispatchQueue.main.async { [weak self] in
+            guard let self else { return }
+            self.queuedLayout = false
+            let value = self.keyboardOpen ? self.nextControlsTop : nil
+            if value != self.typingControlsTop { self.typingControlsTop = value }
+        }
+    }
     @Published private(set) var dragging = false
     @Published private(set) var keys = DeveloperKeys()
     var sticky: Set<UInt16> { keys.sticky }
@@ -52,12 +115,18 @@ enum TouchMode: String, CaseIterable {
     func openKeyboard() {
         guard !editingLocally, !keyboardOpen, let remote, let session = TypingSession(remote), let pad else { return }
         pad.commitFieldTap()
-        releaseLocal()
+        releasePhysicalKeys()
         showDev = false
         pad.openKeyboard(session)
     }
+    func toggleKeyboard() {
+        if keyboardOpen { pad?.dismissKeyboard() } else { openKeyboard() }
+    }
     func releaseLocal() {
-        pad?.dismissKeyboard()
+        pad?.endKeyboard()
+        releasePhysicalKeys()
+    }
+    private func releasePhysicalKeys() {
         pad?.cancelTap()
         pad?.flush()
         for action in held.release() { remote?.submit(action) }
@@ -224,6 +293,33 @@ struct ControlPad: UIViewRepresentable {
         var update: ((Viewport) -> Void)?
         var toggleChrome: (() -> Void)?
         private var keyboard: TypingDock?
+        // PadView is the single owner of responder changes. A user reversal can
+        // reclaim an empty live proxy until the next frame has been presented.
+        // Authority changes never go through this reversible handoff.
+        private var retiring: TypingDock?
+        private var retirementFrame: CFTimeInterval?
+        private var parked: TypingDock?
+        private var waitingForHide: Task<Void, Never>?
+
+        private func cancelHandoff() {
+            waitingForHide?.cancel()
+            waitingForHide = nil
+        }
+        @objc private func keyboardDidHide() {
+            guard waitingForHide != nil else { return }
+            cancelHandoff()
+            updateResponder()
+        }
+        private func waitForKeyboardHide() {
+            cancelHandoff()
+            // A physical keyboard or interrupted scene may not post didHide.
+            // This fallback only restores physical keys, never delays an open.
+            waitingForHide = Task { @MainActor [weak self] in
+                do { try await Task.sleep(for: .milliseconds(600)) } catch { return }
+                guard !Task.isCancelled else { return }
+                self?.keyboardDidHide()
+            }
+        }
         private var unobscured: Viewport?
         private var targetPan: CGSize?
         private var lastTick: CFTimeInterval?
@@ -245,21 +341,69 @@ struct ControlPad: UIViewRepresentable {
             // Reopening during restoration must keep the original resting
             // pan, not an intermediate frame of the outgoing animation.
             if unobscured == nil { unobscured = viewport }
+            cancelHandoff()
             input.keyboardOpen = true
+            if let dock = retiring, dock.canResume {
+                retiring = nil
+                retirementFrame = nil
+                keyboard = dock
+                dock.resume(session)
+                return
+            }
+            finishRetirement()
+            if let dock = parked {
+                parked = nil
+                keyboard = dock
+                // Restore first responder while its delegate and input lease
+                // are detached. Reject anything the system inserted meanwhile.
+                if dock.refocus() {
+                    dock.resume(session)
+                    return
+                }
+                dock.retire()
+                keyboard = nil
+            }
+            guard window != nil, session.active, input.keyboardOpen else {
+                session.close()
+                input.keyboardOpen = false
+                return
+            }
             let dock = TypingDock(pad: self, session: session)
             keyboard = dock
             dock.present()
         }
-        func dismissKeyboard() { keyboard?.close() }
-        func keyboardClosed(_ dock: TypingDock) {
+        func dismissKeyboard() { keyboard?.close(reversible: true) }
+        func endKeyboard() {
+            cancelHandoff()
+            keyboard?.close()
+            finishRetirement()
+            parked?.retire()
+            parked = nil
+        }
+        private func finishRetirement(keep: Bool = false) {
+            guard let dock = retiring else { return }
+            if keep && dock.canResume {
+                // Never insert a pad.becomeFirstResponder() into a system
+                // keyboard dismissal. It competes with an immediate reopen.
+                waitForKeyboardHide()
+                parked = dock
+                dock.retire(keep: true)
+            } else { dock.retire() }
+            retiring = nil
+            retirementFrame = nil
+        }
+        func keyboardClosed(_ dock: TypingDock, reversible: Bool) {
             guard keyboard === dock else { return }
             keyboard = nil
+            retiring = dock
+            if reversible, window != nil { wake() } else { finishRetirement() }
             keyboardTop = nil
             if let base = unobscured, base.size == viewport.size {
                 moveTo(base.pan)
             }
             if targetPan == nil { unobscured = nil }
             input.keyboardOpen = false
+            input.positionTypingControls(at: nil)
         }
         func resetTravel() {
             following = false
@@ -313,6 +457,7 @@ struct ControlPad: UIViewRepresentable {
             setViewport(next)
         }
         private var contacts = Set<UITouch>()
+        private var lifted = [CGPoint]()
         private var gesture = MobileGesture()
         private var ownsDrag = false
         private final class FrameTarget: NSObject {
@@ -344,8 +489,18 @@ struct ControlPad: UIViewRepresentable {
             cursor.step(reduceMotion: UIAccessibility.isReduceMotionEnabled)
             if wasCorrecting && following { followCursor() }
             stepPan(link)
+            if retiring != nil {
+                if let barrier = retirementFrame {
+                    if link.targetTimestamp > barrier {
+                        finishRetirement(keep: true)
+                        updateResponder()
+                    }
+                } else {
+                    retirementFrame = link.targetTimestamp
+                }
+            }
             paint()
-            link.isPaused = !frames.pending && !cursor.correcting && targetPan == nil
+            link.isPaused = !frames.pending && !cursor.correcting && targetPan == nil && retiring == nil
         }
         func flush(edge: Bool = true, at now: UInt64 = Mono.ns) {
             guard mode != .inspect, let action = frames.take(at: now, fps: input.pointerFPS(), edge: edge) else { return }
@@ -367,7 +522,7 @@ struct ControlPad: UIViewRepresentable {
             lastMove = 0
             following = false
             focusPoint = nil
-            if targetPan == nil { clock?.isPaused = true }
+            if targetPan == nil && retiring == nil { clock?.isPaused = true }
             paint()
         }
         func paint() {
@@ -376,12 +531,16 @@ struct ControlPad: UIViewRepresentable {
             if mode == .trackpad, let p = cursor.marker(in: viewport, radius: 9, following: following) {
                 marker.position = p
                 marker.isHidden = false
-            } else { marker.isHidden = true }
+                input.dock.track(convert(p, to: window))
+            } else {
+                marker.isHidden = true
+                input.dock.track(nil)
+            }
             CATransaction.commit()
         }
         func detach() {
             cancel()
-            dismissKeyboard()
+            endKeyboard()
             resetTravel()
             clock?.invalidate()
             clock = nil
@@ -406,6 +565,8 @@ struct ControlPad: UIViewRepresentable {
             marker.shadowOffset = .zero
             marker.isHidden = true
             layer.addSublayer(marker)
+            NotificationCenter.default.addObserver(self, selector: #selector(keyboardDidHide),
+                                                   name: UIResponder.keyboardDidHideNotification, object: nil)
             isMultipleTouchEnabled = true
             isAccessibilityElement = true
             accessibilityLabel = "Remote pointer"
@@ -416,20 +577,24 @@ struct ControlPad: UIViewRepresentable {
             ]
         }
         required init?(coder: NSCoder) { nil }
-        override var canBecomeFirstResponder: Bool { mode != .inspect && !input.keyboardOpen && !input.editingLocally }
+        override var canBecomeFirstResponder: Bool {
+            mode != .inspect && keyboard == nil && retiring == nil && waitingForHide == nil &&
+                !input.keyboardOpen && !input.editingLocally
+        }
         override func layoutSubviews() {
             super.layoutSubviews()
-            if let keyboard { keyboardChanged(top: keyboard.frame.minY) }
+            keyboard?.layoutGuideMoved()
             paint()
         }
         override func didMoveToWindow() {
             super.didMoveToWindow()
             marker.contentsScale = traitCollection.displayScale
-            if window == nil { dismissKeyboard(); cancel(); clock?.invalidate(); clock = nil }
+            if window == nil { endKeyboard(); cancel(); clock?.invalidate(); clock = nil }
             if window != nil && (frames.pending || cursor.correcting) { wake() }
             updateResponder()
         }
         func updateResponder() {
+            guard keyboard == nil, retiring == nil, waitingForHide == nil else { return }
             if window != nil && canBecomeFirstResponder && !isFirstResponder { becomeFirstResponder() }
             if !canBecomeFirstResponder && isFirstResponder { _ = resignFirstResponder() }
         }
@@ -479,6 +644,8 @@ struct ControlPad: UIViewRepresentable {
                 case .scroll(let delta):
                     flush()
                     input.move(delta, scroll: true)
+                case .toggleKeyboard:
+                    if mode != .inspect && input.lease != nil { input.toggleKeyboard() }
                 case .drag(let down):
                     if down && !input.dragging {
                         input.toggleDrag()
@@ -542,15 +709,21 @@ struct ControlPad: UIViewRepresentable {
             }
             delayedTap = (point, secondary, task, commit)
         }
-        private var points: [CGPoint] { contacts.map { $0.location(in: self) } }
+        private var points: [CGPoint] {
+            let current = contacts.map { $0.location(in: self) }
+            return lifted.isEmpty ? current : current + lifted
+        }
         func cancel() {
             cancelTap()
             flush()
             contacts.removeAll()
+            lifted.removeAll()
             apply(gesture.cancel())
         }
         override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent?) {
             contacts.formUnion(touches)
+            guard lifted.isEmpty else { cancelTap(); apply(gesture.cancel()); return }
+            if contacts.count >= 3 { cancelTap() }
             apply(gesture.begin(points, time: event?.timestamp ?? ProcessInfo.processInfo.systemUptime, mode: mode, zoomed: viewport.zoom > 1))
         }
         override func touchesMoved(_ touches: Set<UITouch>, with event: UIEvent?) {
@@ -559,9 +732,17 @@ struct ControlPad: UIViewRepresentable {
             apply(actions)
         }
         override func touchesEnded(_ touches: Set<UITouch>, with event: UIEvent?) {
+            guard !touches.isDisjoint(with: contacts) else { return }
             flush()
-            apply(gesture.end(time: event?.timestamp ?? ProcessInfo.processInfo.systemUptime, includeInspectionTaps: true))
+            let time = event?.timestamp ?? ProcessInfo.processInfo.systemUptime
+            let chord = contacts.count + lifted.count >= 3
+            if chord { apply(gesture.move(points, time: time)) }
+            lifted.append(contentsOf: contacts.intersection(touches).map { $0.location(in: self) })
             contacts.subtract(touches)
+            if contacts.isEmpty { lifted.removeAll() }
+            if !chord || contacts.isEmpty {
+                apply(gesture.end(time: time, includeInspectionTaps: true))
+            }
         }
         override func touchesCancelled(_ touches: Set<UITouch>, with event: UIEvent?) { cancel() }
         override func resignFirstResponder() -> Bool {

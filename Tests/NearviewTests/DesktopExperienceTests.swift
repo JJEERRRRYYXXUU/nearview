@@ -5,6 +5,7 @@ import HostCore
 import InputCore
 import NativePeer
 import SharedProtocol
+import SwiftUI
 import Testing
 import TransportCore
 @testable import Verification
@@ -22,9 +23,9 @@ extension VerificationTests {
         let armed = state(true, false, false, false, false)
         #expect(armed.phase == .armed && armed.menuTitle == "Armed" && armed.canStop && !armed.canPair)
         let watching = state(true, true, false, true, false)
-        #expect(watching.title == "Sharing — View Only" && watching.menuTitle == "Sharing")
+        #expect(watching.title == "Live • View Only" && watching.menuTitle == "Live")
         let controlling = state(true, true, true, true, true)
-        #expect(controlling.title == "Sharing — Interactive" && controlling.menuTitle == "Interactive")
+        #expect(controlling.title == "Live • Control" && controlling.menuTitle == "Control")
         let paused = state(true, true, false, true, true)
         let returning = state(true, false, false, true, true)
         #expect(paused.phase == .viewing && returning.phase == .waiting)
@@ -33,11 +34,183 @@ extension VerificationTests {
         }
     }
 
+    @Test func desktopStudioWindowsAndPermissionStates() {
+        let content = HostStudioLayout.minimum
+        #expect(content.width == 700 && content.height + 52 == 470)
+        for size in [content, CGSize(width: 883, height: 586), CGSize(width: 1512, height: 900)] {
+            let studio = HostStudioLayout(size: size)
+            let safe = CGRect(origin: .zero, size: size).insetBy(dx: 16, dy: 16)
+            #expect(safe.contains(studio.source))
+            #expect(safe.contains(studio.status))
+            #expect(studio.source.height == studio.status.height && studio.source.height >= 386)
+            #expect(studio.source.width >= 328 && studio.status.width >= 328)
+            #expect(studio.status.minX - studio.source.maxX == 12)
+        }
+        for accessibility in [false, true] {
+            for posting in [false, true] {
+                let permissions = HostPermissions(screen: true, accessibility: accessibility, posting: posting)
+                #expect(permissions.control == (accessibility && posting))
+            }
+        }
+    }
+
+    @Test @MainActor func desktopStudioLabelContrast() throws {
+        func rgb(_ value: Color, _ appearance: NSAppearance) throws -> [Double] {
+            var resolved: NSColor?
+            appearance.performAsCurrentDrawingAppearance {
+                resolved = NSColor(value).usingColorSpace(.sRGB)
+            }
+            let color = try #require(resolved)
+            return [color.redComponent, color.greenComponent, color.blueComponent].map { Double($0) }
+        }
+        func lightness(_ rgb: [Double]) -> Double {
+            zip(rgb, [0.2126, 0.7152, 0.0722]).reduce(0) { result, pair in
+                let c = pair.0
+                let linear = c <= 0.04045 ? c / 12.92 : pow((c + 0.055) / 1.055, 2.4)
+                return result + pair.1 * linear
+            }
+        }
+        func contrast(_ a: [Double], _ b: [Double]) -> Double {
+            let first = lightness(a), second = lightness(b)
+            return (max(first, second) + 0.05) / (min(first, second) + 0.05)
+        }
+        for name: NSAppearance.Name in [.aqua, .darkAqua] {
+            let appearance = try #require(NSAppearance(named: name))
+            let card = try rgb(NearviewStyle.studioCard, appearance)
+            let base = try rgb(NearviewStyle.studioCanvas, appearance)
+            for label in [NearviewStyle.studioAction, NearviewStyle.studioDetail, NearviewStyle.studioLive] {
+                let ink = try rgb(label, appearance)
+                #expect(contrast(ink, base) >= 4.5 && contrast(ink, card) >= 4.5)
+                let badge = zip(ink, card).map { $0 * 0.09 + $1 * 0.91 }
+                #expect(contrast(ink, badge) >= 4.5)
+            }
+            let white = [1.0, 1.0, 1.0]
+            #expect(try contrast(white, rgb(NearviewStyle.accentFill, appearance)) >= 4.5)
+            #expect(try contrast(rgb(NearviewStyle.canvas, appearance), rgb(NearviewStyle.controlFill, appearance)) >= 4.5)
+            // The brightest possible backdrop for a translucent session dock.
+            let overlay = try rgb(NearviewStyle.panel, appearance).map { $0 * 0.92 + 0.08 }
+            #expect(contrast(white, overlay) >= 4.5)
+            #expect(try contrast(rgb(NearviewStyle.exit, appearance), overlay) >= 4.5)
+        }
+    }
+
+    @Test func desktopStudioConnectionLabels() {
+        #expect(TransportRoute.direct.desktopLabel == "Direct P2P")
+        #expect(TransportRoute.lan.desktopLabel == "Wi-Fi")
+        #expect(TransportRoute.customRelay.desktopLabel == "Custom Relay")
+        #expect(TransportRoute.relay.desktopLabel == "Relay")
+        #expect(RelayChoice.automatic.desktopLabel == "Auto")
+        #expect(RelayChoice.custom.desktopLabel == "Custom")
+        #expect(RelayChoice.direct.desktopLabel == "Off")
+    }
+
+    @Test @MainActor func compactTelemetryAndReportKeepOnePathReading() throws {
+        let trace = try Trace()
+        let channel = ClipboardChannel(trace: trace)
+        let tools = SessionTools()
+        trace.features.path.receive(try PathStatistics(
+            link: .wan, targetKbps: 2800, latestUS: 98_000, minimumUS: 81_000,
+            smoothedUS: 95_000, jitterUS: 8400, freshnessDrops: 52))
+        tools.attach(channel, statistics: trace.features)
+        let path = "WAN / Overlay · RTT 98.0 ms"
+        let compact = tools.videoReadings(includingPath: false)
+        #expect(!compact.contains(path))
+        #expect(tools.videoReadings.filter { $0 == path }.count == 1)
+        #expect(tools.videoReadings.filter { $0 != path } == compact)
+        let report = tools.videoReport.components(separatedBy: "\n")
+        #expect(report.filter { $0 == path }.count == 1)
+        #expect(report.contains("Target 2800 kb/s"))
+        tools.detach()
+        #expect(tools.videoReadings.isEmpty && tools.videoReport.isEmpty)
+    }
+
+    @Test @MainActor func desktopPreviewPreservesAspectAndBounds() throws {
+        for size in [CGSize(width: 2476, height: 1600), CGSize(width: 1080, height: 1920),
+                     CGSize(width: 500, height: 300), CGSize(width: 16384, height: 8192)] {
+            let result = try SourcePreview.dimensions(size)
+            #expect(result.width <= min(size.width, 680) && result.height <= min(size.height, 460))
+            #expect(abs(result.width / size.width - result.height / size.height) < 0.001)
+        }
+        #expect(throws: Fault.self) { try SourcePreview.dimensions(.zero) }
+        #expect(throws: Fault.self) { try SourcePreview.dimensions(CGSize(width: 16385, height: 1)) }
+        #expect(throws: Fault.self) { try SourcePreview.dimensions(CGSize(width: CGFloat.nan, height: 1)) }
+    }
+
+    @Test @MainActor func desktopPreviewCancelsStaleImagesAndDeniesPermissionLoss() async throws {
+        func sample(_ width: Int) throws -> CGImage {
+            let surface = try #require(CGContext(data: nil, width: width, height: 8, bitsPerComponent: 8,
+                                                bytesPerRow: 0, space: CGColorSpaceCreateDeviceRGB(),
+                                                bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue))
+            return try #require(surface.makeImage())
+        }
+        func waitUntil(_ ready: () -> Bool) async throws {
+            let deadline = Mono.ns + 2_000_000_000
+            while !ready() {
+                guard Mono.ns < deadline else { throw Fault.timeout }
+                try await Task.sleep(for: .milliseconds(2))
+            }
+        }
+        let preview = SourcePreview()
+        let before = try sample(12)
+        let after = try sample(26)
+        var pending: CheckedContinuation<Void, Never>?
+        var returned = false
+        preview.refresh(.display(1), while: { true }) {
+            await withCheckedContinuation { pending = $0 }
+            returned = true
+            return before
+        }
+        try await waitUntil { pending != nil }
+        #expect(preview.phase == .loading && preview.image == nil)
+        preview.refresh(.window(2), while: { true }) { after }
+        try await waitUntil { preview.phase == .ready }
+        pending?.resume()
+        try await waitUntil { returned }
+        #expect(preview.source == .window(2) && preview.image?.width == 26)
+        preview.clear()
+        #expect(preview.image == nil && preview.phase == .empty && preview.source == nil)
+
+        var captures = 0
+        preview.refresh(.display(9), while: { false }) {
+            captures += 1
+            return before
+        }
+        #expect(preview.phase == .empty && captures == 0)
+        var permission = true
+        preview.refresh(.display(3), while: { permission }) {
+            captures += 1
+            permission = false
+            return before
+        }
+        try await waitUntil { preview.phase == .empty }
+        #expect(captures == 1 && preview.image == nil && preview.source == nil)
+        preview.refresh(.window(7), while: { true }) { throw Fault.stale }
+        try await waitUntil { preview.phase == .unavailable }
+        #expect(preview.image == nil && preview.source == .window(7))
+        returned = false
+        pending = nil
+        preview.refresh(.display(4), while: { true }) {
+            await withCheckedContinuation { pending = $0 }
+            returned = true
+            return before
+        }
+        try await waitUntil { pending != nil }
+        preview.clear()
+        pending?.resume()
+        try await waitUntil { returned }
+        #expect(preview.phase == .empty && preview.image == nil && preview.source == nil)
+    }
+
     @Test func desktopChromeInterruptionAndFocus() {
         var state = DesktopChrome()
         #expect(state.visible && state.mayHide)
         state.expire(state.revision)
         #expect(!state.visible)
+        #expect(state.shouldReveal(atTopDistance: 0) && state.shouldReveal(atTopDistance: 14))
+        #expect(!state.shouldReveal(atTopDistance: 15) && !state.shouldReveal(atTopDistance: -1))
+        #expect(!state.shouldReveal(atTopDistance: .nan))
+        state.reveal()
+        #expect(!state.shouldReveal(atTopDistance: 2))
         for cause: DesktopChrome.Hold in [.hover, .focus, .clipboard, .hud, .menu, .accessibility] {
             let old = state.revision
             state.hold(cause, true)

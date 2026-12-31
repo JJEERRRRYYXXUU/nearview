@@ -12,7 +12,7 @@ public enum RelayChoice: String, CaseIterable {
         switch self {
         case .automatic:
             return
-                "Try a direct connection first. n0 publishes the endpoint ID and relay. Traffic stays encrypted."
+                "Try a direct connection first. Public discovery shares a device ID and relay address. Traffic stays encrypted."
         case .direct:
             return
                 "Use the private address in the code. No relay or public lookup. Both devices need a reachable direct route."

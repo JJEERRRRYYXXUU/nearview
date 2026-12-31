@@ -79,14 +79,14 @@ public enum PhoneTyping {
             self.modifiers = modifiers
         }
         public static let command = [
-            Shortcut("Copy", 6, [227]), Shortcut("Paste", 25, [227]), Shortcut("Cut", 27, [227]),
-            Shortcut("Undo", 29, [227]), Shortcut("Redo", 29, [227, 225]), Shortcut("All", 4, [227]),
-            Shortcut("Spotlight", 44, [227]), Shortcut("Switch App", 43, [227]),
-            Shortcut("Save", 22, [227]), Shortcut("Close", 26, [227]),
+            Shortcut("Copy", 6, [227]), Shortcut("Paste", 25, [227]), Shortcut("Undo", 29, [227]),
+            Shortcut("Search", 44, [227]), Shortcut("Apps", 43, [227]), Shortcut("Save", 22, [227]),
+            Shortcut("Cut", 27, [227]), Shortcut("Redo", 29, [227, 225]), Shortcut("All", 4, [227]),
+            Shortcut("Close", 26, [227]),
         ]
         public static let control = [
-            Shortcut("Ctrl+C", 6, [224]), Shortcut("Ctrl+D", 7, [224]), Shortcut("Ctrl+Z", 29, [224]),
-            Shortcut("Ctrl+L", 15, [224]), Shortcut("Ctrl+R", 21, [224]),
+            Shortcut("^C", 6, [224]), Shortcut("^D", 7, [224]), Shortcut("^Z", 29, [224]),
+            Shortcut("^L", 15, [224]), Shortcut("^R", 21, [224]),
         ]
     }
 }

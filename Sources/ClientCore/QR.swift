@@ -100,20 +100,167 @@ extension Pairing {
 public struct PhoneInvitation: View {
     @ObservedObject private var model: Pairing
     private let setEndpoint: (String, UInt16) -> Void
-    private let entry: FocusState<Bool>.Binding
-    public init(_ model: Pairing, setEndpoint: @escaping (String, UInt16) -> Void, entry: FocusState<Bool>.Binding) {
-        self.entry = entry
+    @Environment(\.dynamicTypeSize) private var typeSize
+    @Environment(\.verticalSizeClass) private var verticalSize
+    @State private var showing = false
+    @State private var scanning = false
+    @State private var cameraUnavailable = false
+
+    public init(_ model: Pairing, setEndpoint: @escaping (String, UInt16) -> Void) {
         self.model = model
         self.setEndpoint = setEndpoint
     }
+
+    private func open(scan: Bool) {
+        model.notice = ""
+        model.invitationText = ""
+        #if !targetEnvironment(simulator) && !targetEnvironment(macCatalyst)
+        scanning = scan && PairScanner.supported
+        #else
+        scanning = false
+        #endif
+        cameraUnavailable = scan && !scanning
+        showing = true
+    }
+    private func label(_ title: String, _ symbol: String, primary: Bool) -> some View {
+        HStack(spacing: 6) {
+            Image(systemName: symbol).accessibilityHidden(true)
+            Text(title).lineLimit(1).minimumScaleFactor(0.8)
+        }
+        .font(.headline).dynamicTypeSize(...DynamicTypeSize.accessibility1)
+        .frame(maxWidth: .infinity, minHeight: 50)
+        .padding(.vertical, 2)
+        .foregroundStyle(primary ? .white : NearviewStyle.studioAction)
+        .background(primary ? NearviewStyle.accentFill : NearviewStyle.studioAction.opacity(0.1),
+                    in: RoundedRectangle(cornerRadius: 15, style: .continuous))
+        .contentShape(.rect)
+    }
+
     public var body: some View {
-        VStack(alignment: .leading, spacing: 14) {
-            if model.directOffer != nil && !model.waiting { RelayPicker(model: model) }
-            InvitationPanel(model: model, route: nil, setEndpoint: setEndpoint, entry: entry)
-            if model.busy && !model.code.isEmpty {
-                Text("This iPhone").font(.headline)
-                Text(model.code).font(.body.monospaced()).fixedSize(horizontal: false, vertical: true)
+        let vertical = verticalSize != .compact && typeSize >= .xxLarge
+        let layout = vertical ? AnyLayout(VStackLayout(spacing: 10)) : AnyLayout(HStackLayout(spacing: 10))
+        layout {
+            Button { open(scan: true) } label: { label("Scan QR", "qrcode.viewfinder", primary: true) }
+            Button { open(scan: false) } label: { label("Paste Code", "doc.on.clipboard", primary: false) }
+        }
+        .buttonStyle(.plain)
+        .sheet(isPresented: $showing, onDismiss: {
+            scanning = false
+            model.invitationText = ""
+            if model.invitationError { model.notice = "" }
+        }) {
+            PhoneInvitationSheet(model: model, setEndpoint: setEndpoint, showing: $showing,
+                                 scanning: $scanning, cameraUnavailable: $cameraUnavailable)
+        }
+    }
+}
+
+/// Keep a full-size Close target above the scrolling setup content.
+public struct SetupSheetHeader: View {
+    private let title: String, symbol: String, closeLabel: String
+    private let close: () -> Void
+
+    public init(_ title: String, symbol: String, closeLabel: String, close: @escaping () -> Void) {
+        self.title = title
+        self.symbol = symbol
+        self.closeLabel = closeLabel
+        self.close = close
+    }
+
+    public var body: some View {
+        SessionSheetHeader(title) {
+            Image(systemName: symbol).foregroundStyle(NearviewStyle.studioAction)
+                .frame(width: 48).accessibilityHidden(true)
+        } trailing: {
+            Button(action: close) {
+                Text("Close").foregroundStyle(NearviewStyle.studioAction)
+                    .frame(minWidth: 48, minHeight: 48).contentShape(.rect)
             }
+            .accessibilityLabel(closeLabel)
+            .keyboardShortcut(.cancelAction)
+        }
+    }
+}
+
+// Own the field focus and its Done inset in the same presentation.
+private struct PhoneInvitationSheet: View {
+    @ObservedObject var model: Pairing
+    let setEndpoint: (String, UInt16) -> Void
+    @Binding var showing: Bool
+    @Binding var scanning: Bool
+    @Binding var cameraUnavailable: Bool
+    @Environment(\.displayScale) private var density
+    @FocusState private var entry: Bool
+
+    var body: some View {
+        VStack(spacing: 0) {
+            SetupSheetHeader(scanning ? "Scan QR" : model.busy ? "Verify ID" : "Paste Code",
+                             symbol: scanning ? "qrcode.viewfinder" : model.busy ? "checkmark.shield" : "doc.on.clipboard",
+                             closeLabel: "Close pairing") {
+                if model.busy { model.cancelInvitation() }
+                showing = false
+            }
+            Group {
+                #if !targetEnvironment(simulator) && !targetEnvironment(macCatalyst)
+                if scanning {
+                    PairScanner { value in
+                        guard showing, scanning else { return }
+                        scanning = false
+                        if let value { model.review(value) } else { cameraUnavailable = true }
+                    }
+                } else { review }
+                #else
+                review
+                #endif
+            }
+            .pairingKeyboardDone(when: entry) { entry = false }
+            .interactiveDismissDisabled(model.busy)
+            .onChange(of: model.busy) { before, busy in
+                entry = false
+                if before && !busy && model.saved != nil { showing = false }
+            }
+        }
+        .tint(NearviewStyle.studioAction)
+    }
+    private var review: some View {
+        ScrollViewReader { scroll in
+            ScrollView {
+                VStack(alignment: .leading, spacing: 18) {
+                    if !model.busy {
+                        if !model.invitationError {
+                            Text(cameraUnavailable
+                                 ? "Camera unavailable. Paste the code instead."
+                                 : "On your Mac, choose Pair Device, then Copy Code.")
+                                .font(.body).fixedSize(horizontal: false, vertical: true)
+                        }
+                    } else if model.directOffer != nil && !model.waiting {
+                        RelayPicker(model: model)
+                    }
+                    InvitationPanel(model: model, route: nil, setEndpoint: setEndpoint, entry: $entry)
+                    if !model.notice.isEmpty {
+                        Text(model.notice)
+                            .foregroundStyle(model.invitationError ? Color.nearviewDisconnect : NearviewStyle.studioDetail)
+                            .font(.callout).fixedSize(horizontal: false, vertical: true)
+                            // Scroll the whole message into view with room below its last line.
+                            .padding(.bottom, 16).id("pairing-note")
+                    }
+                    if model.busy && !model.code.isEmpty {
+                        Divider()
+                        Text("This iPhone").font(.headline)
+                        Text(model.code).font(.body.monospaced()).fixedSize(horizontal: false, vertical: true)
+                    }
+                }
+                .padding(18)
+                .frame(maxWidth: 540, alignment: .leading)
+                .background(NearviewStyle.studioCard, in: RoundedRectangle(cornerRadius: 23))
+                .overlay(RoundedRectangle(cornerRadius: 23).strokeBorder(NearviewStyle.studioBorder, lineWidth: 1 / density))
+                .padding(16).frame(maxWidth: .infinity)
+            }
+            .onChange(of: model.notice) { _, note in
+                if !note.isEmpty { entry = false; scroll.scrollTo("pairing-note", anchor: .bottom) }
+            }
+            .scrollDismissesKeyboard(.interactively)
+            .background(NearviewStyle.studioCanvas)
         }
     }
 }
@@ -124,20 +271,9 @@ struct InvitationPanel: View {
     @ObservedObject var model: Pairing
     let route: LAN?
     let setEndpoint: ((String, UInt16) -> Void)?
-    @State private var scan = false
     #if os(iOS)
     var entry: FocusState<Bool>.Binding? = nil
     @FocusState private var localEntry: Bool
-    private var cameraFallback: some View {
-        HStack(alignment: .firstTextBaseline, spacing: 8) {
-            if !typeSize.isAccessibilitySize {
-                Image(systemName: "qrcode.viewfinder").accessibilityHidden(true)
-            }
-            Text(typeSize.isAccessibilitySize ? "No camera. Paste a URI." : "No camera. Paste the URI from your Mac.")
-                .fixedSize(horizontal: false, vertical: true)
-                .accessibilityLabel("No camera. Paste the URI from your Mac.")
-        }.font(.callout).foregroundStyle(Color.nearviewDetail)
-    }
     #endif
 
     var body: some View {
@@ -216,42 +352,13 @@ struct InvitationPanel: View {
             #if os(macOS)
             Button(action: model.chooseQRImage) { Label("Scan QR image…", systemImage: "qrcode.viewfinder") }
                 .buttonStyle(.borderedProminent).controlSize(.large)
-            #elseif !targetEnvironment(simulator) && !targetEnvironment(macCatalyst)
-            if PairScanner.supported {
-                Button {
-                    scan = true
-                } label: {
-                    HStack(spacing: 6) {
-                        if !typeSize.isAccessibilitySize { Image(systemName: "qrcode.viewfinder").accessibilityHidden(true) }
-                        Text("Scan QR to Pair").lineLimit(2).minimumScaleFactor(0.8)
-                    }.font(.headline).frame(maxWidth: .infinity, minHeight: 44)
-                }.buttonStyle(.borderedProminent).controlSize(.large).tint(NearviewStyle.interactive)
-                .sheet(isPresented: $scan) {
-                    NavigationStack {
-                        PairScanner { result in
-                            scan = false
-                            if let result {
-                                model.review(result)
-                            } else {
-                                model.notice = "Camera unavailable. Paste the pairing code instead."
-                            }
-                        }
-                        .navigationTitle("Scan host code").navigationBarTitleDisplayMode(.inline)
-                        .toolbar { Button("Cancel") { scan = false } }
-                    }
-                }
-            } else if !model.invitationError {
-                cameraFallback
-            }
-            #else
-            if !model.invitationError { cameraFallback }
             #endif
             let layout =
                 typeSize.isAccessibilitySize ? AnyLayout(VStackLayout(alignment: .leading)) : AnyLayout(HStackLayout())
             layout {
                 SecureField(
                     "Paste pairing code", text: $model.invitationText,
-                    prompt: Text(typeSize.isAccessibilitySize ? "Paste URI" : "Paste pairing URI").foregroundColor(.nearviewDetail)
+                    prompt: Text("Pairing code").foregroundColor(.nearviewDetail)
                 )
                 .pairingField().autocorrectionDisabled()
                 #if os(iOS)
@@ -259,8 +366,16 @@ struct InvitationPanel: View {
                 .focused(entry ?? $localEntry)
                 #endif
                 .accessibilityLabel("Pairing code")
-                .onSubmit { model.review(model.invitationText) }
+                .onSubmit {
+                    #if os(iOS)
+                    entry?.wrappedValue = false
+                    #endif
+                    model.review(model.invitationText)
+                }
                 Button {
+                    #if os(iOS)
+                    entry?.wrappedValue = false
+                    #endif
                     if model.invitationText.isEmpty {
                         model.notice = Pairing.emptyCode
                     } else {

@@ -54,9 +54,10 @@ public enum ReadinessChecks {
             "Apps/Host/NearviewHost.swift",
             [
                 "ScreenCaptureKitSource(", "Publisher(", "HostControl(", "ArmedHost(direct:listener)",
-                "enableFromLocalAction(remember:keepInteractive)", "KeepInteractiveacrossreconnects",
+                "enableFromLocalAction(remember:keepInteractive)", "KeepControlonReconnect",
                 "control?.revoke(.local)", "showIndicator()", "ArmedHost(", "arm.start{", "old?.stop()",
-                "Button(\"Stop\")",
+                "Label(\"Stop\",systemImage:\"stop.fill\")", "HostStudioLayout(", "SourcePreview.snapshot(",
+                "clearPreview()", "model.openPairing(pairing)",
             ])
         try expect(
             "Sources/HostCore/Capture.swift",
@@ -121,7 +122,9 @@ public enum ReadinessChecks {
                 "tryprepare(stream)", "PrivacyEvents(model:model)", "window.addSubview(mask)", "disconnect()",
                 "tryawaitVideoCanvas.preparePhoneMetal()", "!model.rendererReady", "model.viewport.zoomIn()",
                 "scene.requestGeometryUpdate(", "PhoneFit.initial(", ".ignoresSafeArea(.keyboard)",
-                "toggleChrome:fold", "input.openKeyboard", "PhoneInvitation(", "pairing.otherMac()",
+                "toggleChrome:fold", "input.toggleKeyboard", "PhoneInvitation(", "pairing.otherMac()",
+                "FloatingDock(dock:input.dock", ".allowsHitTesting(!dim)", ".opacity(dim?0.2:1)",
+                "MobileToolLabel(\"More\"", "showVideoHUD.toggle()", "PhoneDockLayout(",
             ])
         try expect("Apps/PhoneViewer/TypingDock.swift", [
             "editor.inputAccessoryView=accessory", "pad.keyboardLayoutGuide.topAnchor", "session.releaseModifiers()",
@@ -129,7 +132,8 @@ public enum ReadinessChecks {
         ])
         try expect("Apps/PhoneViewer/TouchControls.swift", [
             "cursor.marker(", "viewport.following(", "base.avoidingKeyboard(", "viewport.advancing(",
-            "UIAccessibility.isReduceMotionEnabled", "input.lease==lease",
+            "UIAccessibility.isReduceMotionEnabled", "input.lease==lease", "case.toggleKeyboard:",
+            "waitingForHide?.cancel()", "dock.resume(session)", "UIResponder.keyboardDidHideNotification",
         ])
         try expect("Sources/InputCore/Viewport.swift", [
             "frameForMode(", "followCursor(", "keyboardFrame(", "stepPan(",
@@ -146,14 +150,27 @@ public enum ReadinessChecks {
         try expect("Apps/MacViewer/NearviewMac.swift", ["TelemetryHUD(", "ReportButton(", "DisplaySyncPreference("])
         try expect("Apps/MacViewer/SessionHUD.swift", ["ReportMenuItem(", "CommandMenu(", "latency(.source)"])
         try expect("Apps/Host/NearviewHost.swift", ["ReportButton(", "reports.finish("])
-        try expect("Apps/Host/Application.swift", ["ReportMenuItem("])
+        try expect("Apps/Host/Application.swift", ["ReportMenuItem(", "defaultSize(width:700,height:470)"])
+        try expect("Apps/MacViewer/Application.swift", ["defaultSize(width:700,height:470)"])
+        try expect("Apps/MacViewer/MacCard.swift", ["MacEmblem(", "VerifyID", "Connect", "desktop.label"])
+        try expect("Sources/HostCore/SourcePreview.swift", [
+            "CGPreflightScreenCaptureAccess()", "SCScreenshotManager.captureImage(", "revision==generation",
+            "selected==source", "configuration.capturesAudio=false",
+        ])
+        for surface in ["Apps/Host/NearviewHost.swift", "Apps/MacViewer/MacCard.swift", "Apps/MacViewer/NearviewMac.swift"] {
+            let primary = try read(surface)
+            for label in ["n0publishes", "Text(pin.display)", "Text(pairing.code)", "Text(pairing.customRelay)"] {
+                try require(!primary.contains(label), "technical detail on the primary desktop surface")
+            }
+        }
         try expect("Apps/Host/HostStatusItem.swift", [
-            "NSStatusBar.system.statusItem(", "SwitchtoViewOnly", "CreatePairingCode", "StopSharing",
+            "NSStatusBar.system.statusItem(", "OpenHost", "ViewOnly", "PairDevice", "StopSharing",
             "owner?.viewOnly()", "owner?.stop()",
         ])
         try expect("Apps/MacViewer/NearviewMac.swift", [
             "pairing.preparePeer()", "direct:channel", "coded:dimensions", "MacInputSurface(",
-            "DesktopChrome.idleMS", "accessibilityReduceMotion", "actions?.invalidate()",
+            "DesktopChrome.idleMS", "accessibilityReduceMotion", "actions?.invalidate()", "SavedDesktopCard(",
+            "shouldReveal(atTopDistance:", "DesktopToolLabel(", "PairMac", "Stats", "Disconnect",
         ])
         try expect("Apps/MacViewer/MacInputSurface.swift", [
             "NSWindow.didResignKeyNotification", "input.release()", "window?.firstResponder===self",

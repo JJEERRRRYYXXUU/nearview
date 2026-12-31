@@ -27,7 +27,9 @@ import TransportCore
         guard let defaults = UserDefaults(suiteName: suite) else { throw Fault.missing }
         self.defaults = defaults
         model = MacModel(defaults: defaults, reports: Preview.reports(.viewer))
-        if CommandLine.arguments.contains("--direct-home") {
+        if Preview.studio && !Preview.session {
+            pairing = try Preview.studioPairing(.mac, paired: Preview.ready || Preview.retry)
+        } else if CommandLine.arguments.contains("--direct-home") {
             pairing = Pairing(.mac, vault: .inMemory(), engine: NativePeers.engine)
             pairing.selectDirect(true)
             guard pairing.direct else { throw Fault.validation }
@@ -61,7 +63,7 @@ import TransportCore
                 }
                 pub.start()
             } catch { exit(2) }
-        } else if Preview.retry {
+        } else if Preview.retry && !Preview.studio {
             let address = [192, 168, 20, 2].map(String.init).joined(separator: ".")
             guard pairing.rename("Studio Mac") else { exit(35) }
             pairing.rememberConnection(route: .lan, address: address)
@@ -72,6 +74,27 @@ import TransportCore
             "viewer",
             inspect: { [self] window, theme in
                 if Preview.session { await inspect(window: window, theme: theme) }
+            },
+            afterSnapshots: { [self] in
+                guard Preview.studio, !Preview.session, CommandLine.arguments.contains("--sheets"),
+                      let window = NSApp.windows.first(where: { $0.level == .normal && $0.isVisible }) else { return }
+                let original = pairing.saved
+                for (label, file) in [("Settings", "settings"), ("Pair Mac", "pair-mac")] {
+                    await Preview.pressToolbar(label, in: window)
+                    try? await Task.sleep(for: .milliseconds(320))
+                    guard let panel = NSApp.windows.first(where: { $0.isSheet && $0.isVisible }),
+                          let view = panel.contentView else { exit(66) }
+                    Preview.write(view, name: file)
+                    guard let escape = NSEvent.keyEvent(
+                        with: .keyDown, location: .zero, modifierFlags: [],
+                        timestamp: ProcessInfo.processInfo.systemUptime,
+                        windowNumber: panel.windowNumber, context: nil, characters: "\u{1B}",
+                        charactersIgnoringModifiers: "\u{1B}", isARepeat: false, keyCode: 53) else { exit(67) }
+                    _ = panel.performKeyEquivalent(with: escape)
+                    try? await Task.sleep(for: .milliseconds(460))
+                    guard !panel.isVisible, !pairing.busy, !model.busy, original == pairing.saved else { exit(68) }
+                }
+                print("Mac Settings and Pair toolbars opened and cancelled with Escape")
             },
             afterEscape: { [self] in
                 let stopped =
@@ -135,15 +158,15 @@ import TransportCore
             if CommandLine.arguments.contains("--local-clicks") && CommandLine.arguments.contains("--displays")
                 && !CommandLine.arguments.contains("--wide") {
                 _ = Preview.localControl("Disconnect", in: window)
-                _ = Preview.localControl("View Only", in: window)
+                _ = Preview.localControl("View", in: window)
                 _ = Preview.localControl("Switch display", in: window)
                 _ = Preview.localControl("Video quality", in: window)
-                await Preview.pressLocal("Show Telemetry HUD", in: window)
+                await Preview.pressLocal("Stats", in: window)
                 guard model.showHUD else { exit(48) }
                 verifyDrawable(window, "local HUD")
-                await Preview.pressLocal("Show Telemetry HUD", in: window)
+                await Preview.pressLocal("Stats", in: window)
                 guard !model.showHUD else { exit(49) }
-                await Preview.pressLocal("Clipboard Sync", in: window)
+                await Preview.pressLocal("More", in: window)
                 guard model.showOptions && !model.tools.optedIn else { exit(50) }
                 verifyDrawable(window, "popover")
                 model.showOptions = false

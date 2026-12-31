@@ -41,7 +41,7 @@ import TransportCore
                 .onReceive(NotificationCenter.default.publisher(for: NSApplication.willTerminateNotification)) { _ in
                     viewer.disconnect()
                 }
-        }.defaultSize(width: 620, height: 610)
+        }.defaultSize(width: 700, height: 470)
             .commands {
                 CommandGroup(replacing: .newItem) {}
                 ViewerCommands(model: viewer)

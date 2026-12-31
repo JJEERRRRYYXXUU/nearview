@@ -82,6 +82,11 @@ internal class MobilePointer(
     var edge = 0.18
         set(value) { field = value.coerceIn(0.0, 0.45) }
     var collapse: () -> Unit = {}
+    var toggleKeyboard: () -> Unit = {}
+    private val tapIds = IntArray(3)
+    private val tapX = FloatArray(3)
+    private val tapY = FloatArray(3)
+    private var firstDown = 0L
     private var view: MobileViewport? = null
     private var rendered: MobileFrame? = null
     private var imeBase: MobileViewport? = null
@@ -368,12 +373,43 @@ internal class MobilePointer(
         finish(input)
     }
 
+    // A third contact claims this entire gesture locally. Track each
+    // contact by ID, so opposing movement cannot look like a still centroid.
+    // Finish on the first lift and ignore every subsequent finger-up.
+    private fun threeFingers(e: MotionEvent, input: Controls?) {
+        if (moved || dragging || pinching || e.eventTime - firstDown !in 0L..350L) return cancel(input)
+        if (e.actionMasked == MotionEvent.ACTION_POINTER_DOWN && fingers == 2) {
+            cancelTap()
+            fingers = 3
+            for (i in tapIds.indices) {
+                tapIds[i] = e.getPointerId(i)
+                tapX[i] = e.getX(i)
+                tapY[i] = e.getY(i)
+            }
+            return
+        }
+        if (fingers != 3) return cancel(input)
+        for (i in tapIds.indices) {
+            val index = e.findPointerIndex(tapIds[i])
+            if (index < 0 || !(hypot(e.getX(index) - tapX[i], e.getY(index) - tapY[i]) <= 8 * density)) {
+                return cancel(input)
+            }
+        }
+        if (e.actionMasked == MotionEvent.ACTION_POINTER_UP) {
+            finish(input)
+            if (mode != Mode.INSPECT && input?.interactive == true) toggleKeyboard()
+        }
+    }
+
     fun event(e: MotionEvent, input: Controls?) {
         val current = view ?: return
         val n = e.pointerCount
-        if (n !in 1..2 || e.actionMasked == MotionEvent.ACTION_CANCEL) return cancel(input)
+        if (n !in 1..3 || e.actionMasked == MotionEvent.ACTION_CANCEL) return cancel(input)
         if (e.actionMasked != MotionEvent.ACTION_DOWN && fingers == 0) return
+        if (n == 3) return threeFingers(e, input)
+        if (fingers == 3) return cancel(input)
         val t = e.eventTime
+        if (e.actionMasked == MotionEvent.ACTION_DOWN) firstDown = t
         val px = (e.x + e.getX(n - 1)) / (2 * density)
         val py = (e.y + e.getY(n - 1)) / (2 * density)
         val distance = hypot((e.x - e.getX(n - 1)) / density, (e.y - e.getY(n - 1)) / density)

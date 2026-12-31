@@ -141,7 +141,7 @@ public final class MetalRenderer {
         let letterbox = destination != target
         pass.colorAttachments[0].loadAction = letterbox ? .clear : .dontCare
         if letterbox {
-            pass.colorAttachments[0].clearColor = MTLClearColorMake(11.0/255, 13.0/255, 17.0/255, 1)
+            pass.colorAttachments[0].clearColor = MTLClearColorMake(14.0/255, 17.0/255, 23.0/255, 1)
         }
         pass.colorAttachments[0].storeAction = .store
         guard let encoder = command.makeRenderCommandEncoder(descriptor: pass) else { throw Fault.hardware }

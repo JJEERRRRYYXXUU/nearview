@@ -3,6 +3,8 @@ package local.nearview.viewer
 import android.view.View
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.toggleable
@@ -15,8 +17,11 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.ComposeView
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.semantics.*
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
@@ -63,90 +68,174 @@ internal class ViewerHome(
     @Composable
     private fun Home() {
         var options by remember { mutableStateOf(false) }
+        var verifying by remember { mutableStateOf(false) }
         Box(Modifier.fillMaxSize().background(scheme.background), contentAlignment = Alignment.TopCenter) {
             Column(Modifier.widthIn(max = 568.dp).fillMaxWidth().verticalScroll(rememberScrollState())
-                .padding(horizontal = 22.dp, vertical = 18.dp)) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    AndroidView(factory = { Emblem(it) }, modifier = Modifier.size(38.dp))
-                    Text("Nearview", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.SemiBold,
-                        modifier = Modifier.weight(1f).padding(start = 12.dp))
-                    IconButton({ options = true }, Modifier.size(48.dp)) { Icon(Icons.Default.Settings, "Settings and relays", tint = scheme.primary) }
+                .padding(horizontal = 20.dp, vertical = 16.dp)) {
+                BoxWithConstraints(Modifier.fillMaxWidth()) {
+                    val large = LocalDensity.current.fontScale > 1.5f && maxWidth < 380.dp
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        AndroidView(factory = { Emblem(it) }, modifier = Modifier.size(38.dp))
+                        if (!large) Text("Nearview", style = MaterialTheme.typography.titleLarge,
+                            fontWeight = FontWeight.SemiBold, modifier = Modifier.padding(start = 12.dp))
+                        Spacer(Modifier.weight(1f))
+                        TextButton({ options = true }, Modifier.heightIn(min = 48.dp)
+                            .semantics { contentDescription = "Settings and relays" }) {
+                            Icon(Icons.Default.Settings, null, Modifier.size(20.dp))
+                            Spacer(Modifier.width(8.dp))
+                            Text("Settings")
+                        }
+                    }
                 }
-                Spacer(Modifier.height(32.dp))
+                Spacer(Modifier.height(28.dp))
                 Text(if (peer == null) "Pair a Mac" else "Saved Macs", style = MaterialTheme.typography.headlineLarge,
                     fontWeight = FontWeight.SemiBold, modifier = Modifier.semantics { heading() })
                 if (message != null) Text(message, color = scheme.error, modifier = Modifier.padding(top = 12.dp)
                     .semantics { liveRegion = LiveRegionMode.Assertive })
-                Spacer(Modifier.height(20.dp))
-                if (peer == null) Empty() else MacCard(peer)
                 Spacer(Modifier.height(16.dp))
+                if (peer != null) {
+                    MacCard(peer) { verifying = true }
+                    Spacer(Modifier.height(28.dp))
+                    Text("Pair another", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold,
+                        modifier = Modifier.semantics { heading() })
+                    Spacer(Modifier.height(12.dp))
+                } else {
+                    Text("Open Nearview Host on your Mac and choose Pair Device.", color = scheme.onSurfaceVariant)
+                    Spacer(Modifier.height(20.dp))
+                }
+                PairActions()
+                if (peer == null) {
+                    TextButton(manual, Modifier.padding(top = 8.dp).fillMaxWidth().heightIn(min = 48.dp)) {
+                        Icon(Icons.Default.Edit, null, Modifier.size(18.dp))
+                        Spacer(Modifier.width(8.dp))
+                        Text("Enter Manually")
+                    }
+                }
             }
         }
+        if (verifying && peer != null) Verify(peer) { verifying = false }
         if (options) Settings { options = false }
     }
 
     @Composable
-    private fun Empty() {
-        val steps = listOf("Open Nearview Host on your Mac and create a pairing code.",
-            "Scan the code and compare the fingerprints on both devices.",
-            "Start sharing on the Mac, then tap Connect on this phone.")
-        for ((index, text) in steps.withIndex()) {
-            Row(Modifier.padding(bottom = 16.dp)) {
-                Box(Modifier.background(Color(palette.key), CircleShape).sizeIn(minWidth = 30.dp, minHeight = 30.dp),
-                    contentAlignment = Alignment.Center) {
-                    Text((index + 1).toString(), color = scheme.primary, style = MaterialTheme.typography.titleSmall)
+    private fun PairActions() {
+        BoxWithConstraints(Modifier.fillMaxWidth()) {
+            val stack = maxWidth < (272 * LocalDensity.current.fontScale).dp
+            if (stack) {
+                Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                    Scan(Modifier.fillMaxWidth())
+                    Paste(Modifier.fillMaxWidth())
                 }
-                Text(text, Modifier.padding(start = 12.dp), color = scheme.onSurfaceVariant)
+            } else {
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                    Scan(Modifier.weight(1f))
+                    Paste(Modifier.weight(1f))
+                }
             }
-        }
-        Spacer(Modifier.height(10.dp))
-        Primary("Scan QR to Pair", action = scan)
-        OutlinedButton(paste, Modifier.padding(top = 10.dp).fillMaxWidth().heightIn(min = 52.dp),
-            shape = RoundedCornerShape(16.dp), border = BorderStroke(1.dp, Color(palette.edge))) {
-            Text("Paste pairing URI", style = MaterialTheme.typography.titleMedium)
-        }
-        TextButton(manual, Modifier.padding(top = 4.dp).fillMaxWidth().heightIn(min = 48.dp)) {
-            Text("Enter host details")
         }
     }
 
     @Composable
-    private fun MacCard(target: Peer) {
+    private fun Scan(modifier: Modifier) {
+        Button(scan, modifier.heightIn(min = 56.dp), shape = RoundedCornerShape(16.dp),
+            contentPadding = PaddingValues(8.dp), colors = ButtonDefaults.buttonColors(
+                containerColor = Color(palette.primary), contentColor = Color.White)) {
+            StudioIcon(Glyph.SCAN, Modifier.size(21.dp))
+            Spacer(Modifier.width(8.dp))
+            Text("Scan QR", style = MaterialTheme.typography.titleMedium)
+        }
+    }
+
+    @Composable
+    private fun Paste(modifier: Modifier) {
+        OutlinedButton(paste, modifier.heightIn(min = 56.dp), shape = RoundedCornerShape(16.dp),
+            contentPadding = PaddingValues(8.dp), border = BorderStroke(1.dp, Color(palette.edge)),
+            colors = ButtonDefaults.outlinedButtonColors(containerColor = scheme.surface)) {
+            StudioIcon(Glyph.CLIPBOARD, Modifier.size(20.dp))
+            Spacer(Modifier.width(8.dp))
+            Text("Paste Code", style = MaterialTheme.typography.titleMedium)
+        }
+    }
+
+    @Composable
+    private fun MacCard(target: Peer, verify: () -> Unit) {
         val preferred = when {
             !target.direct -> PeerRoute.LAN
             policy.startsWith("https://") -> PeerRoute.CUSTOM_RELAY
             else -> PeerRoute.DIRECT
         }
-        val route = (mac.lastRoute ?: preferred).title()
-        val label = if (mac.lastRoute == null) "Connection" else "Last connection"
-        OutlinedCard(Modifier.fillMaxWidth(), shape = RoundedCornerShape(20.dp),
-            border = BorderStroke(1.dp, Color(palette.edge)),
-            colors = CardDefaults.outlinedCardColors(containerColor = scheme.surface)) {
-            Column(Modifier.fillMaxWidth().padding(18.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                Text(mac.label, style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.SemiBold,
-                    modifier = Modifier.semantics { heading() })
-                Surface(color = Color(palette.key), shape = RoundedCornerShape(16.dp)) {
-                    Text("$label · $route", Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
-                        color = scheme.primary, style = MaterialTheme.typography.labelLarge)
+        val route = mac.lastRoute ?: preferred
+        val direct = route == PeerRoute.DIRECT
+        val label = if (mac.lastRoute == null) "Preferred route" else "Last connection"
+        ElevatedCard(Modifier.fillMaxWidth(), shape = RoundedCornerShape(24.dp),
+            elevation = CardDefaults.elevatedCardElevation(2.dp),
+            colors = CardDefaults.elevatedCardColors(containerColor = scheme.surface)) {
+            Column(Modifier.fillMaxWidth().border(Dp.Hairline, Color(palette.edge), RoundedCornerShape(24.dp))
+                .padding(start = 16.dp, top = 20.dp, end = 16.dp, bottom = 4.dp)) {
+                Row(verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(14.dp)) {
+                    if (LocalDensity.current.fontScale < 1.6f) {
+                        Surface(Modifier.size(64.dp), shape = RoundedCornerShape(16.dp),
+                            color = Color(palette.key), contentColor = scheme.primary) {
+                            Box(contentAlignment = Alignment.Center) { StudioIcon(Glyph.MAC, Modifier.size(38.dp)) }
+                        }
+                    }
+                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Text(mac.label, style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.SemiBold,
+                            modifier = Modifier.semantics { heading() })
+                        val relayAction = if (target.direct) Modifier.heightIn(min = 48.dp).clip(CircleShape)
+                            .clickable(role = Role.Button, onClickLabel = "Relay Settings", onClick = relays) else Modifier
+                        Box(relayAction.semantics(mergeDescendants = true) {
+                            contentDescription = "$label, " + route.title()
+                        }, contentAlignment = Alignment.Center) {
+                            Surface(color = Color(if (direct) palette.liveSurface else palette.key),
+                                contentColor = Color(if (direct) palette.live else palette.ink), shape = CircleShape) {
+                                Row(Modifier.padding(horizontal = 12.dp, vertical = 5.dp),
+                                    verticalAlignment = Alignment.CenterVertically) {
+                                    Text(route.title(), style = MaterialTheme.typography.labelLarge)
+                                    if (target.direct) Icon(Icons.Default.ArrowDropDown, null, Modifier.size(18.dp))
+                                }
+                            }
+                        }
+                    }
                 }
-                Primary("Connect", action = connect)
+                Spacer(Modifier.height(20.dp))
+                Primary("Connect", glyph = Glyph.CONNECT, action = connect)
+                TextButton(verify, Modifier.fillMaxWidth().heightIn(min = 48.dp)) {
+                    StudioIcon(Glyph.VERIFY, Modifier.size(18.dp))
+                    Spacer(Modifier.width(8.dp))
+                    Text("Verify ID")
+                }
             }
         }
-        Text("New shares start in View Only. Approve Interactive on your Mac to use the keyboard and pointer.",
-            modifier = Modifier.padding(top = 16.dp), style = MaterialTheme.typography.bodyMedium, color = scheme.onSurfaceVariant)
-        var reveal by remember { mutableStateOf(false) }
-        TextButton({ reveal = !reveal }, Modifier.fillMaxWidth().heightIn(min = 48.dp)) {
-            Text(if (reveal) "Hide pairing details" else "Show pairing details")
+    }
+
+    @OptIn(ExperimentalMaterial3Api::class)
+    @Composable
+    private fun Verify(target: Peer, dismiss: () -> Unit) {
+        ModalBottomSheet(dismiss, sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
+            containerColor = scheme.surface) {
+            Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(20.dp),
+                verticalArrangement = Arrangement.spacedBy(16.dp)) {
+                Text("Verify ID", style = MaterialTheme.typography.headlineSmall,
+                    modifier = Modifier.semantics { heading() })
+                Text("Compare both codes with the ones on your Mac.", color = scheme.onSurfaceVariant)
+                AndroidView(factory = { ui.fingerprint("Mac", target.fingerprint) }, modifier = Modifier.fillMaxWidth())
+                AndroidView(factory = { ui.fingerprint("This viewer", viewer) }, modifier = Modifier.fillMaxWidth())
+                Primary("Done", action = dismiss)
+            }
         }
-        if (reveal) AndroidView(factory = { ui.fingerprint("Mac fingerprint", target.fingerprint) },
-            modifier = Modifier.fillMaxWidth())
     }
 
     @Composable
-    private fun Primary(title: String, enabled: Boolean = true, action: () -> Unit) {
+    private fun Primary(title: String, enabled: Boolean = true, glyph: Glyph? = null, action: () -> Unit) {
         Button(action, Modifier.fillMaxWidth().heightIn(min = 56.dp), enabled = enabled,
             shape = RoundedCornerShape(16.dp), colors = ButtonDefaults.buttonColors(
                 containerColor = Color(palette.primary), contentColor = Color.White)) {
+            if (glyph != null) {
+                StudioIcon(glyph, Modifier.size(22.dp))
+                Spacer(Modifier.width(10.dp))
+            }
             Text(title, style = MaterialTheme.typography.titleMedium)
         }
     }
@@ -181,7 +270,7 @@ internal class ViewerHome(
                 Preference("Allow HEVC when available", video) { video = it }
                 if (peer?.direct == true) {
                     TextButton({ dismiss(); relays() }, Modifier.fillMaxWidth().heightIn(min = 48.dp), enabled = !changed) {
-                        Text("Relay policy · $relay")
+                        Text("Relay Settings · $relay")
                     }
                     if (changed) Text("Save your changes before opening relay settings.", color = scheme.onSurfaceVariant)
                 }

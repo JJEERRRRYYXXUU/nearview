@@ -44,34 +44,46 @@ final class CompanionControls: XCTestCase {
             }
             XCTAssertTrue(item.isHittable)
         }
-        // Keep the inspected item clear of the translucent navigation bar
-        // and screen edge. Rotation can leave a focused row fully offscreen.
-        func center(_ item: XCUIElement) {
-            for _ in 0..<6 {
-                guard item.exists else { return }
-                let height = app.frame.height
-                let offset = (item.frame.midY - app.frame.midY) / height
-                if abs(offset) < 0.12 { return }
-                let origin: CGFloat = offset > 0 ? 0.77 : 0.34
-                let distance = max(-0.41, min(0.41, offset))
-                let start = app.coordinate(withNormalizedOffset: CGVector(dx: 0.52, dy: origin))
-                let end = app.coordinate(withNormalizedOffset: CGVector(dx: 0.52, dy: origin - distance))
-                let before = item.frame
-                start.press(forDuration: 0.06, thenDragTo: end, withVelocity: .slow, thenHoldForDuration: 0.35)
-                if abs(before.midY - item.frame.midY) < 5 { return }
+        let relay = app.buttons.matching(NSPredicate(format: "label CONTAINS[c] 'Relay policy'")).firstMatch
+        let settings = app.buttons["Settings"]
+        XCTAssertTrue(settings.waitForExistence(timeout: 15))
+        let scan = app.buttons["Scan QR"]
+        let paste = app.buttons["Paste Code"]
+        let closePairing = app.buttons["Close pairing"]
+        func cleanHome() {
+            let text = app.staticTexts.allElementsBoundByIndex.map(\.label).joined(separator: " ")
+            for token in ["n0", "endpoint", "https://", "32 hexadecimal", "RTT", "URI"] {
+                XCTAssertFalse(text.contains(token), token)
+            }
+            XCTAssertNil(text.range(of: #"(?:[0-9A-Fa-f]{4} ){7}[0-9A-Fa-f]{4}"#, options: .regularExpression))
+            XCTAssertFalse(app.secureTextFields.firstMatch.exists)
+            for control in [scan, paste, settings] {
+                XCTAssertGreaterThanOrEqual(control.frame.height, 43.9, control.label)
+                XCTAssertGreaterThanOrEqual(control.frame.width, 43.9, control.label)
             }
         }
-        let relay = app.buttons.matching(NSPredicate(format: "label CONTAINS[c] 'Relay policy'")).firstMatch
-        let settings = app.buttons["Settings and relays"]
-        XCTAssertTrue(settings.waitForExistence(timeout: 15))
         try capture("first-run") {
-            let paste = app.secureTextFields.firstMatch
-            let review = app.buttons["Review"]
-            XCTAssertTrue(paste.isHittable)
-            XCTAssertTrue(review.isHittable)
-            XCTAssertLessThanOrEqual(review.frame.maxY, app.frame.maxY - 34)
+            cleanHome()
+            XCTAssertTrue(scan.isHittable && paste.isHittable)
+            if app.frame.height >= 800 { XCTAssertLessThan(paste.frame.maxY, app.frame.maxY - 32) }
+            if !request.contains("ax5") { XCTAssertEqual(scan.frame.midY, paste.frame.midY, accuracy: 1) }
         }
+        scan.tap()
+        let unavailable = app.staticTexts["Camera unavailable. Paste the code instead."].firstMatch
+        XCTAssertTrue(unavailable.waitForExistence(timeout: 5))
+        XCTAssertTrue(app.secureTextFields.firstMatch.isHittable)
+        XCTAssertTrue(app.buttons["Review"].isHittable)
+        XCTAssertTrue(closePairing.isHittable)
+        XCTAssertGreaterThanOrEqual(closePairing.frame.width, 43.9)
+        XCTAssertGreaterThanOrEqual(closePairing.frame.height, 43.9)
+        try capture("scanner-unavailable")
+        closePairing.tap()
+        reveal(settings)
         settings.tap()
+        let closeSettings = app.buttons["Close settings"]
+        XCTAssertTrue(closeSettings.wait(for: \.isHittable, toEqual: true, timeout: 5))
+        XCTAssertGreaterThanOrEqual(closeSettings.frame.height, 43.9)
+        XCTAssertGreaterThanOrEqual(closeSettings.frame.width, 43.9)
         XCTAssertTrue(relay.waitForExistence(timeout: 10))
         try capture("direct")
         reveal(relay)
@@ -162,7 +174,9 @@ final class CompanionControls: XCTestCase {
         reveal(relay)
         relay.tap()
         app.buttons["Direct only"].tap()
-        app.buttons["Close settings"].tap()
+        closeSettings.tap()
+        reveal(paste)
+        paste.tap()
         let field = app.secureTextFields.firstMatch
         reveal(field)
         field.tap()
@@ -185,21 +199,11 @@ final class CompanionControls: XCTestCase {
         XCTAssertTrue(review.isHittable)
         XCTAssertLessThanOrEqual(failure.frame.maxY, app.frame.maxY - 8)
         try capture("invalid-code")
-        let steps = app.buttons["Pairing steps"].firstMatch
-        reveal(steps)
-        XCTAssertGreaterThanOrEqual(steps.frame.height, 43.9)
-        steps.tap()
-        let stepCopy = app.staticTexts.matching(NSPredicate(format: "label CONTAINS 'Compare codes'")).firstMatch
-        // Verify automatic reveal after disclosure layout, without swiping.
-        XCTAssertTrue(stepCopy.wait(for: \.isHittable, toEqual: true, timeout: 5))
-        try capture("expanded-instructions") {
-            XCTAssertLessThanOrEqual(stepCopy.frame.maxY, app.frame.maxY - 34)
-            XCTAssertTrue(steps.isHittable)
-        }
-        reveal(steps)
-        steps.tap()
+        closePairing.tap()
+        XCTAssertTrue(field.waitForNonExistence(timeout: 4))
         reveal(settings)
         settings.tap()
+        XCTAssertTrue(closeSettings.wait(for: \.isHittable, toEqual: true, timeout: 5))
         let renderer = app.buttons.matching(NSPredicate(format: "label CONTAINS[c] 'Renderer'")).firstMatch
         reveal(renderer)
         renderer.tap()
@@ -210,12 +214,16 @@ final class CompanionControls: XCTestCase {
         XCTAssertEqual(renderer.value as? String, "Metal")
         app.swipeUp()
         try capture("renderer")
-        app.buttons["Close settings"].tap()
+        closeSettings.tap()
         XCUIDevice.shared.orientation = .landscapeLeft
         RunLoop.current.run(until: Date(timeIntervalSinceNow: 0.9))
-        center(review)
-        reveal(review)
-        try capture("direct-landscape")
+        try capture("direct-landscape") {
+            cleanHome()
+            for button in [scan, paste, settings] {
+                XCTAssertTrue(button.isHittable && app.frame.contains(button.frame), button.label)
+            }
+            XCTAssertEqual(scan.frame.midY, paste.frame.midY, accuracy: 1)
+        }
         XCUIDevice.shared.orientation = .portrait
         app.terminate()
         app.launchArguments = [request, "--saved-mac"]
@@ -225,27 +233,116 @@ final class CompanionControls: XCTestCase {
         reveal(connect)
         XCTAssertGreaterThanOrEqual(connect.frame.height, 43.9)
         XCTAssertTrue(app.staticTexts["Study Mac"].exists)
-        try capture("saved")
-        let anotherMac = app.buttons["Pair another Mac"]
-        reveal(anotherMac)
-        XCTAssertFalse(field.exists)
-        anotherMac.tap()
+        try capture("saved") { cleanHome() }
+        reveal(paste)
+        paste.tap()
         reveal(field)
         XCTAssertTrue(field.isHittable)
-        reveal(anotherMac)
-        anotherMac.tap()
+        closePairing.tap()
         XCTAssertTrue(field.waitForNonExistence(timeout: 4))
-        let manage = app.buttons["Manage Study Mac"]
+        let manage = app.buttons["Verify ID"].firstMatch
         reveal(manage)
         manage.tap()
+        let saveName = app.buttons["Save name"]
         let remove = app.buttons["Remove device"].firstMatch
-        reveal(remove)
+        let rename = app.buttons["Rename"]
+        let name = app.textFields["mac-name"].firstMatch
+        XCTAssertTrue(rename.wait(for: \.isHittable, toEqual: true, timeout: 4))
+        XCTAssertTrue(remove.isHittable)
+        for action in [rename, remove, app.buttons["Close verification"]] {
+            XCTAssertGreaterThanOrEqual(action.frame.height, 43.9)
+            XCTAssertGreaterThanOrEqual(action.frame.width, 43.9)
+        }
+        let rows = request.contains("ax5") ? 8 : 2
+        let verificationTop = app.buttons["Close verification"].frame.maxY
+        let verificationBottom = remove.frame.minY
+        func fullyVisible(_ line: XCUIElement) -> Bool {
+            let frame = line.frame
+            return app.frame.contains(frame) && frame.minY >= verificationTop && frame.maxY <= verificationBottom
+        }
+        try capture("verify-id") {
+            XCTAssertFalse(name.exists)
+            for device in ["mac", "phone"] {
+                var codes = [String]()
+                for i in 0..<rows {
+                    let line = app.staticTexts["verify-\(device)-\(i)"]
+                    XCTAssertTrue(line.exists)
+                    if device == "mac" { XCTAssertTrue(fullyVisible(line), "Mac row \(i) is obscured") }
+                    codes.append(contentsOf: line.label.split(separator: " ").map(String.init))
+                }
+                XCTAssertEqual(codes.count, 8)
+                XCTAssertTrue(codes.allSatisfy { $0.count == 4 && $0.allSatisfy(\.isHexDigit) })
+            }
+        }
+        // Both IDs must fit at once even on the short phone. Scrolling
+        // to read the comparison hint must leave the actions reachable.
+        let lastRow = app.staticTexts["verify-phone-\(rows - 1)"]
+        XCTAssertTrue(fullyVisible(lastRow))
+        try capture("verify-phone") {
+            for i in 0..<rows {
+                XCTAssertTrue(fullyVisible(app.staticTexts["verify-phone-\(i)"]), "Phone row \(i) is obscured")
+            }
+            XCTAssertTrue(remove.isHittable && rename.isHittable)
+        }
+        let comparison = app.staticTexts["verification-hint"]
+        XCTAssertTrue(comparison.label.contains("Study Mac"))
+        if !fullyVisible(comparison) { app.swipeUp(velocity: .slow) }
+        try capture("verify-hint") {
+            XCTAssertTrue(fullyVisible(comparison))
+            XCTAssertTrue(remove.isHittable && rename.isHittable)
+        }
         remove.tap()
         let prompt = app.alerts.firstMatch
         XCTAssertTrue(prompt.waitForExistence(timeout: 4))
         prompt.buttons["Cancel"].tap()
-        app.buttons["Close settings"].tap()
+        app.buttons["Close verification"].tap()
         XCTAssertTrue(app.staticTexts["Study Mac"].waitForExistence(timeout: 5))
+        // Renaming is a separate local draft. Closing it must preserve both IDs.
+        reveal(manage)
+        manage.tap()
+        reveal(rename)
+        rename.tap()
+        XCTAssertTrue(name.wait(for: \.isHittable, toEqual: true, timeout: 4))
+        XCTAssertEqual(name.value as? String, "Study Mac")
+        XCTAssertGreaterThanOrEqual(name.frame.height, 43.9)
+        XCTAssertFalse(saveName.exists, "An unchanged Mac name must have no pending save")
+        try capture("verify-name")
+        name.tap()
+        name.typeText("2")
+        let edited = try XCTUnwrap(name.value as? String)
+        XCTAssertNotEqual(edited, "Study Mac")
+        XCTAssertTrue(finish.wait(for: \.isHittable, toEqual: true, timeout: 4))
+        finish.tap()
+        reveal(saveName)
+        XCTAssertGreaterThanOrEqual(saveName.frame.height, 43.9)
+        app.buttons["Close verification"].tap()
+        reveal(manage)
+        manage.tap()
+        reveal(rename)
+        rename.tap()
+        reveal(name)
+        XCTAssertEqual(name.value as? String, "Study Mac")
+        XCTAssertFalse(saveName.exists)
+        name.tap()
+        name.typeText("2")
+        XCTAssertEqual(name.value as? String, edited)
+        XCTAssertTrue(finish.wait(for: \.isHittable, toEqual: true, timeout: 4))
+        finish.tap()
+        reveal(saveName)
+        try capture("rename")
+        reveal(saveName)
+        saveName.tap()
+        XCTAssertTrue(app.staticTexts[edited].waitForExistence(timeout: 6))
+        // Only the isolated in-memory enrollment may be removed in this run.
+        reveal(manage)
+        manage.tap()
+        reveal(remove)
+        remove.tap()
+        XCTAssertTrue(prompt.waitForExistence(timeout: 4))
+        prompt.buttons["Remove device"].tap()
+        XCTAssertTrue(connect.waitForNonExistence(timeout: 5))
+        XCTAssertTrue(scan.waitForExistence(timeout: 5))
+        XCTAssertFalse(app.staticTexts[edited].exists)
     }
 
     @MainActor func testMetalParity() throws {
@@ -295,7 +392,7 @@ final class CompanionControls: XCTestCase {
             XCTAssertTrue(keyboard.waitForExistence(timeout: 6))
             // New Simulators can cover QuickPath with a one-time iOS tip.
             let tutorial = app.buttons["Continue"].firstMatch
-            if tutorial.exists && tutorial.isHittable { tutorial.tap() }
+            if tutorial.wait(for: \.isHittable, toEqual: true, timeout: 4) { tutorial.tap() }
             capture(title + " keyboard")
             let key = app.buttons["Dismiss keyboard"].firstMatch
             XCTAssertTrue(key.wait(for: \.isHittable, toEqual: true, timeout: 4), app.debugDescription)
@@ -309,7 +406,7 @@ final class CompanionControls: XCTestCase {
                 let resize = toggle.exists ? toggle : app.buttons["Expand draft"].firstMatch
                 for field in [resize, draft, app.buttons["Send"].firstMatch] {
                     XCTAssertTrue(field.isHittable, field.label)
-                    for name in ["Interactive", "Disconnect", "Audio and clipboard"] {
+                    for name in ["Pause control", "Disconnect", "Show Telemetry HUD"] {
                         let top = app.buttons[name].firstMatch
                         XCTAssertTrue(top.isHittable, name)
                         XCTAssertFalse(field.frame.intersects(top.frame), "\(field.label) covered \(name)")
@@ -334,18 +431,23 @@ final class CompanionControls: XCTestCase {
         tap("Pointer mode")
         measure("portrait touch", portrait)
         tap("Viewport mode")
+        checkMode("Fit")
+        measure("portrait fit", portrait)
+        tap("Viewport mode")
         checkMode("Actual, one to one")
         measure("portrait actual", portrait)
         tap("Viewport mode")
-        checkMode("Fit")
-        measure("portrait fit", portrait)
+        tap("Viewport mode")
+        tap("More controls")
         tap("Zoom in")
         tap("Zoom in")
         measure("portrait 3x", portrait)
-        tap("Interactive")
+        tap("Control")
         measure("portrait 3x paused", portrait)
         tap("View Only")
         measure("portrait 3x resumed", portrait)
+        tap("Fewer controls")
+        tap("Viewport mode")
         tap("Viewport mode")
         tap("Viewport mode")
         checkMode("Readable")
@@ -363,6 +465,7 @@ final class CompanionControls: XCTestCase {
         XCTAssertTrue(app.buttons["Drop"].isHittable)
         tap("Keyboard")
         keyboard("portrait live")
+        XCTAssertTrue(app.buttons["Pointer mode"].firstMatch.isHittable)
         measure("portrait live", portrait, captureImage: true)
         for name in ["Command", "Control", "Option", "Shift", "Escape", "Tab", "Dismiss keyboard"] {
             let button = app.buttons[name].firstMatch
@@ -376,7 +479,7 @@ final class CompanionControls: XCTestCase {
         tap("Command")
         XCTAssertTrue(app.buttons["Copy"].waitForExistence(timeout: 3))
         measure("portrait shorts", portrait, captureImage: true)
-        let chips = ["Copy", "Paste", "Cut"].map { app.buttons[$0].firstMatch.frame }
+        let chips = ["Copy", "Paste", "Undo"].map { app.buttons[$0].firstMatch.frame }
         for chip in chips {
             XCTAssertGreaterThanOrEqual(chip.width, 43.9)
             XCTAssertGreaterThanOrEqual(chip.height, 43.9)
@@ -391,8 +494,8 @@ final class CompanionControls: XCTestCase {
         c.tap()
         XCTAssertTrue(app.buttons["Copy"].waitForNonExistence(timeout: 3))
         tap("Control")
-        tap("Ctrl+C")
-        tap("Compose / Dictate")
+        tap("^C")
+        tap("Type / Dictate")
         let editor = app.textViews["Text for the Mac"].firstMatch
         XCTAssertTrue(editor.wait(for: \.isHittable, toEqual: true, timeout: 5))
         editor.typeText("near\nview")
@@ -425,7 +528,7 @@ final class CompanionControls: XCTestCase {
         XCTAssertEqual(cmd.value as? String, "Locked")
         tap("Dismiss keyboard")
         measure("portrait dismissed", portrait)
-        tap("Interactive")
+        tap("Control")
         measure("portrait paused", portrait)
         tap("Rotate")
         RunLoop.current.run(until: Date(timeIntervalSinceNow: 0.6))
@@ -456,7 +559,7 @@ final class CompanionControls: XCTestCase {
         XCTAssertTrue(f2.wait(for: \.isHittable, toEqual: true, timeout: 5))
         f2.tap()
         XCTAssertTrue(f2.waitForNonExistence(timeout: 4))
-        tap("Compose / Dictate")
+        tap("Type / Dictate")
         XCTAssertTrue(editor.wait(for: \.isHittable, toEqual: true, timeout: 4))
         editor.typeText("a")
         keyboard("landscape compose")
@@ -469,8 +572,12 @@ final class CompanionControls: XCTestCase {
         tap("Collapse draft")
         tap("Dismiss keyboard")
         tap("Viewport mode")
+        checkMode("Actual, one to one")
+        measure("landscape actual", landscape)
+        tap("Viewport mode")
+        checkMode("Readable")
         measure("landscape readable", landscape)
-        tap("Interactive")
+        tap("Control")
         measure("landscape zoomed paused", landscape)
         tap("View Only")
         measure("landscape zoomed resumed", landscape)
@@ -507,7 +614,7 @@ final class CompanionControls: XCTestCase {
             picture.name = title
             picture.lifetime = .keepAlways
             add(picture)
-            for name in ["Interactive", "Disconnect", "Switch display", "Pointer mode", "Zoom in", "Video quality"] {
+            for name in ["Control", "Disconnect", "Switch display", "Pointer mode", "Zoom in", "Video quality"] {
                 let target = item(name)
                 XCTAssertGreaterThanOrEqual(target.frame.width, 43.9, name)
                 XCTAssertGreaterThanOrEqual(target.frame.height, 43.9, name)
@@ -520,7 +627,7 @@ final class CompanionControls: XCTestCase {
             }
         }
         XCTAssertTrue(app.buttons["Disconnect"].waitForExistence(timeout: 20))
-        XCTAssertFalse(app.buttons["Pointer mode"].exists)
+        XCTAssertTrue(app.buttons["Pointer mode"].exists && !app.buttons["Pointer mode"].isEnabled)
         let locked = app.buttons["View Only (Approve on Mac)"]
         XCTAssertTrue(locked.exists && !locked.isEnabled)
         XCTAssertEqual(item("Viewport mode").value as? String, "Readable")
@@ -535,6 +642,7 @@ final class CompanionControls: XCTestCase {
         item("Show Telemetry HUD").tap()
         XCTAssertTrue(app.staticTexts["Sharp Text · Text refined"].waitForExistence(timeout: 3))
         item("Hide Telemetry HUD").tap()
+        item("More controls").tap()
         item("Switch display").tap()
         item("Display 2").tap()
         XCTAssertEqual(item("Viewport mode").value as? String, "Fit")
@@ -545,7 +653,7 @@ final class CompanionControls: XCTestCase {
         func cycle() {
             item("Drag").tap()
             XCTAssertTrue(item("Drop").isHittable)
-            let pause = app.buttons["Interactive"]
+            let pause = app.buttons["Control"]
             if !pause.isHittable {
                 let screen = XCTAttachment(screenshot: XCUIScreen.main.screenshot())
                 screen.name = "PausedTarget"
@@ -556,7 +664,7 @@ final class CompanionControls: XCTestCase {
             XCTAssertTrue(pause.wait(for: \.isHittable, toEqual: true, timeout: 3))
             pause.tap()
             XCTAssertTrue(app.buttons["View Only"].waitForExistence(timeout: 3))
-            XCTAssertFalse(app.buttons["Pointer mode"].exists)
+            XCTAssertTrue(app.buttons["Pointer mode"].exists && !app.buttons["Pointer mode"].isEnabled)
             XCTAssertTrue(item("Zoom in").isHittable)
             app.buttons["View Only"].tap()
             XCTAssertTrue(item("Drag").isHittable)
@@ -574,7 +682,7 @@ final class CompanionControls: XCTestCase {
         center.tap()
         RunLoop.current.run(until: Date(timeIntervalSinceNow: 0.45))
         XCUIDevice.shared.orientation = .landscapeLeft
-        XCTAssertTrue(item("Interactive").isHittable)
+        XCTAssertTrue(item("Control").isHittable)
         cycle()
         try audit("TouchLandscape")
         item("Zoom in").tap()
@@ -634,11 +742,17 @@ final class CompanionControls: XCTestCase {
             XCTAssertGreaterThanOrEqual(element.frame.height, 43.9, name)
         }
         XCTAssertTrue(buttons["Disconnect"].waitForExistence(timeout: 20))
-        tap("Audio and clipboard")
-        target("session-end")
-        target("Done")
-        try audit("Session")
-        tap("Done")
+        tap("More controls")
+        for action in ["Audio", "Clipboard", "Report"] {
+            if action == "Report" { tap("Stats") }
+            target(action)
+            tap(action)
+            try audit(action)
+            target("session-end")
+            target("Done")
+            tap("Done")
+        }
+        tap("Hide Telemetry HUD")
         tap("Grant mock input")
         tap("More controls")
         tap("Dev bar")
@@ -740,23 +854,38 @@ final class CompanionControls: XCTestCase {
         let disconnect = buttons["Disconnect"]
         XCTAssertTrue(disconnect.waitForExistence(timeout: 20))
         XCTAssertFalse(buttons["Dev bar"].exists)
-        tap("Audio and clipboard")
+        tap("More controls")
+        tap("Audio")
         let mute = app.switches["Mute audio"].firstMatch
         XCTAssertTrue(mute.waitForExistence(timeout: 5))
         let volume = app.sliders["Volume"]
         XCTAssertTrue(volume.isHittable)
+        let output = app.descendants(matching: .any).matching(identifier: "audio-output").firstMatch
+        XCTAssertTrue(output.waitForExistence(timeout: 4))
+        XCTAssertEqual(output.value as? String, "Speaker")
         XCTAssertEqual(volume.normalizedSliderPosition, 1, accuracy: 0.02)
         XCTAssertEqual(mute.value as? String, "0")
         volume.adjust(toNormalizedSliderPosition: 0.4)
         XCTAssertEqual(volume.normalizedSliderPosition, 0.4, accuracy: 0.08)
         mute.coordinate(withNormalizedOffset: CGVector(dx: 0.9, dy: 0.5)).tap()
         XCTAssertEqual(mute.value as? String, "1")
+        XCTAssertFalse(app.switches["Sync clipboard text"].firstMatch.exists)
+        XCTAssertFalse(app.staticTexts["Audio QUIC connected"].exists)
+        XCTAssertTrue(buttons["session-end"].isHittable)
+        tap("Done")
+        tap("Clipboard")
+        XCTAssertFalse(mute.exists)
         let clipboard = app.switches["Sync clipboard text"].firstMatch
         XCTAssertEqual(clipboard.value as? String, "0")
         clipboard.coordinate(withNormalizedOffset: CGVector(dx: 0.9, dy: 0.5)).tap()
         XCTAssertTrue(app.staticTexts["Waiting for the other device"].waitForExistence(timeout: 4))
         XCTAssertFalse(buttons["Send Clipboard"].exists)
-        app.swipeUp()
+        XCTAssertTrue(buttons["session-end"].isHittable)
+        tap("Done")
+        tap("Stats")
+        XCTAssertTrue(app.staticTexts["HW · WAN · 98.0 ms RTT"].waitForExistence(timeout: 4))
+        XCTAssertFalse(app.staticTexts["WAN / Overlay · RTT 98.0 ms"].exists)
+        tap("Report")
         for line in [
             "WAN / Overlay · RTT 98.0 ms", "High RTT / Possible Relay", "Target 2800 kb/s",
             "Queue 14.0 ms · Jitter 8.4 ms", "Dropped for freshness 52",
@@ -766,8 +895,10 @@ final class CompanionControls: XCTestCase {
         ] {
             XCTAssertTrue(app.staticTexts[line].firstMatch.waitForExistence(timeout: 3), line)
         }
+        XCTAssertEqual(app.staticTexts.matching(identifier: "WAN / Overlay · RTT 98.0 ms").count, 1)
         XCTAssertTrue(buttons["session-end"].isHittable)
         tap("Done")
+        tap("Hide Telemetry HUD")
         tap("Grant mock input")
         tap("More controls")
         tap("Dev bar")
@@ -845,7 +976,7 @@ final class CompanionControls: XCTestCase {
         tap("Dev bar")
         XCTAssertFalse(buttons["Manage macros"].exists)
         XCUIDevice.shared.orientation = .landscapeLeft
-        tap("Audio and clipboard")
+        tap("Audio")
         XCTAssertTrue(mute.waitForExistence(timeout: 5))
         XCTAssertEqual(mute.value as? String, "1")
         XCTAssertTrue(buttons["session-end"].isHittable)
@@ -901,7 +1032,7 @@ extension CompanionControls {
         tap("Keyboard")
         XCTAssertTrue(app.keyboards.firstMatch.waitForExistence(timeout: 6))
         let tutorial = app.buttons["Continue"].firstMatch
-        if tutorial.exists && tutorial.isHittable { tutorial.tap() }
+        if tutorial.wait(for: \.isHittable, toEqual: true, timeout: 4) { tutorial.tap() }
         tap("Dismiss keyboard")
         let deadline = Date(timeIntervalSinceNow: 35)
         while read().hasPrefix("pending") && Date() < deadline {
@@ -934,7 +1065,7 @@ extension CompanionControls {
         tap("Keyboard")
         tap("Command")
         tap("Copy")
-        tap("Compose / Dictate")
+        tap("Type / Dictate")
         let editor = app.textViews["Text for the Mac"].firstMatch
         XCTAssertTrue(editor.wait(for: \.isHittable, toEqual: true, timeout: 4))
         editor.typeText("near\nview")
@@ -961,13 +1092,205 @@ extension CompanionControls {
         XCTAssertGreaterThan(try field("zoom", in: snapshot("Touch pinch")), 2)
         tap("Keyboard")
         tap("Control")
-        tap("Interactive")
+        tap("Pause control")
         XCTAssertTrue(app.buttons["View Only"].waitForExistence(timeout: 5))
         XCTAssertTrue(app.keyboards.firstMatch.waitForNonExistence(timeout: 5))
         tap("View Only")
         XCTAssertTrue(snapshot("Resume").hasSuffix("focus=pad"))
         tap("Disconnect")
         XCTAssertTrue(app.staticTexts["Verified keyboard cleanup"].waitForExistence(timeout: 5))
+    }
+}
+
+extension CompanionControls {
+    @MainActor func testDockProximity() throws {
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        let request = ProcessInfo.processInfo.environment["NEARVIEW_REQUEST"] ?? "mock"
+        app.launchArguments = ["--precision", "--retina", "--dock", request]
+        if request.hasSuffix("-reduce") {
+            print("Nearview motion check ready")
+            fflush(stdout)
+            RunLoop.current.run(until: Date(timeIntervalSinceNow: 3))
+        }
+        app.launch()
+        defer { XCUIDevice.shared.orientation = .portrait }
+        let probe = app.staticTexts["Drawable audit"]
+        func measure(_ title: String, matches: String? = nil) -> String {
+            let value = probe.value as? String ?? "missing"
+            print("Drawable", title, value)
+            let image = XCTAttachment(screenshot: XCUIScreen.main.screenshot())
+            image.name = title
+            image.lifetime = .keepAlways
+            add(image)
+            XCTAssertTrue(value.hasPrefix("Retina "), value)
+            if let matches { XCTAssertEqual(value, matches) }
+            return value
+        }
+        func tap(_ name: String) {
+            let element = app.buttons[name].firstMatch
+            XCTAssertTrue(element.wait(for: \.isHittable, toEqual: true, timeout: 6), name)
+            XCTAssertGreaterThanOrEqual(element.frame.width, 43.9, name)
+            XCTAssertGreaterThanOrEqual(element.frame.height, 43.9, name)
+            element.tap()
+        }
+        let wait = app.buttons["Grant mock input"]
+        XCTAssertTrue(wait.waitForExistence(timeout: 20))
+        let portrait = measure("View")
+        let key = app.buttons["Keyboard"].firstMatch
+        XCTAssertTrue(key.exists && !key.isEnabled)
+        tap("Grant mock input")
+        let primary = ["Control", "Pointer mode", "Keyboard", "Viewport mode", "Rotate", "More controls"]
+        var bounds = [CGRect]()
+        for label in primary {
+            let action = app.buttons[label].firstMatch
+            XCTAssertTrue(action.isHittable && app.frame.contains(action.frame), label)
+            XCTAssertGreaterThanOrEqual(action.frame.width, 43.9, label)
+            XCTAssertGreaterThanOrEqual(action.frame.height, 43.9, label)
+            XCTAssertFalse(bounds.contains(where: { $0.insetBy(dx: 1, dy: 1).intersects(action.frame) }), label)
+            bounds.append(action.frame)
+        }
+        _ = measure("Control", matches: portrait)
+        app.buttons["Remote pointer"].tap(withNumberOfTaps: 1, numberOfTouches: 3)
+        let keyboard = app.keyboards.firstMatch
+        XCTAssertTrue(keyboard.waitForExistence(timeout: 6))
+        let tutorial = app.buttons["Continue"].firstMatch
+        if tutorial.wait(for: \.isHittable, toEqual: true, timeout: 4) { tutorial.tap() }
+        XCTAssertTrue(key.wait(for: \.isHittable, toEqual: true, timeout: 4))
+        XCTAssertLessThanOrEqual(key.frame.maxY, app.buttons["Dismiss keyboard"].firstMatch.frame.minY)
+        _ = measure("Keyboard shortcut", matches: portrait)
+        tap("Command")
+        tap("Keyboard")
+        XCTAssertTrue(keyboard.waitForNonExistence(timeout: 5))
+        tap("Rotate")
+        RunLoop.current.run(until: Date(timeIntervalSinceNow: 0.5))
+        XCTAssertGreaterThan(app.frame.width, app.frame.height)
+        let landscape = measure("Trackpad")
+        XCTAssertNotEqual(portrait, landscape)
+        let target = key.frame
+        let cursor = app.buttons["Position cursor"]
+        func move(_ dim: Bool) {
+            tap("Position cursor")
+            let value = dim ? "Dimmed" : "Visible"
+            let state = XCTNSPredicateExpectation(predicate: NSPredicate(format: "value == %@", value), object: cursor)
+            XCTAssertEqual(XCTWaiter.wait(for: [state], timeout: 4), .completed)
+        }
+        move(true)
+        _ = measure("Dimmed", matches: landscape)
+        let origin = app.coordinate(withNormalizedOffset: .zero)
+        origin.withOffset(CGVector(dx: target.midX - app.frame.minX, dy: target.midY - app.frame.minY)).tap()
+        XCTAssertFalse(keyboard.exists)
+        tap("Restore toolbar")
+        XCTAssertTrue(key.wait(for: \.isHittable, toEqual: true, timeout: 4))
+        _ = measure("Edge restore", matches: landscape)
+        move(false)
+        move(true)
+        move(false)
+        XCTAssertTrue(key.isHittable)
+        _ = measure("Pointer exit", matches: landscape)
+        tap("Disconnect")
+        XCTAssertTrue(app.staticTexts["Verified dock"].waitForExistence(timeout: 5), app.debugDescription)
+    }
+
+    /// Exercise the system keyboard on every presentation. XCTest waits for
+    /// quiescence between taps, so the immediate reversals have a separate probe.
+    @MainActor func testKeyboardCycles() throws {
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        let request = ProcessInfo.processInfo.environment["NEARVIEW_REQUEST"] ?? "mock"
+        app.launchArguments = ["--retina", "--keyboard-cycles", request]
+        if request.hasSuffix("-reduce") {
+            print("Nearview motion check ready")
+            fflush(stdout)
+            RunLoop.current.run(until: Date(timeIntervalSinceNow: 3))
+        }
+        app.launch()
+        func tap(_ label: String) {
+            let button = app.buttons[label].firstMatch
+            XCTAssertTrue(button.wait(for: \.isHittable, toEqual: true, timeout: 8), label)
+            button.tap()
+        }
+        tap("Grant mock input")
+        let drawable = app.staticTexts["Drawable audit"].firstMatch
+        let portrait = try XCTUnwrap(drawable.value as? String)
+        XCTAssertTrue(portrait.hasPrefix("Retina "), portrait)
+        let keyboard = app.keyboards.firstMatch
+        let command = app.buttons["Command"].firstMatch
+        let c = app.keyboards.keys["c"].firstMatch
+        for cycle in 1...10 {
+            if cycle.isMultiple(of: 2) {
+                app.buttons["Remote pointer"].tap(withNumberOfTaps: 1, numberOfTouches: 3)
+            } else {
+                tap("Keyboard")
+            }
+            XCTAssertTrue(keyboard.waitForExistence(timeout: 5))
+            if cycle == 1 {
+                let tutorial = app.buttons["Continue"].firstMatch
+                if tutorial.wait(for: \.isHittable, toEqual: true, timeout: 4) { tutorial.tap() }
+            }
+            XCTAssertTrue(c.wait(for: \.isHittable, toEqual: true, timeout: 5))
+            XCTAssertEqual(command.value as? String, "Released")
+            c.tap()
+            command.doubleTap()
+            XCTAssertEqual(command.value as? String, "Locked")
+            XCTAssertEqual(drawable.value as? String, portrait)
+            tap(cycle.isMultiple(of: 2) ? "Keyboard" : "Dismiss keyboard")
+            XCTAssertTrue(keyboard.waitForNonExistence(timeout: 5))
+            XCTAssertEqual(drawable.value as? String, portrait)
+            print("Keyboard cycle", cycle, portrait)
+        }
+        tap("Disconnect")
+        XCTAssertTrue(app.staticTexts["Verified keyboard cycles"].waitForExistence(timeout: 5), app.debugDescription)
+    }
+
+    @MainActor func testRapidKeyboard() throws {
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        let request = ProcessInfo.processInfo.environment["NEARVIEW_REQUEST"] ?? "mock"
+        app.launchArguments = ["--precision", "--retina", "--rapid", request]
+        if request.hasSuffix("-reduce") {
+            print("Nearview motion check ready")
+            fflush(stdout)
+            RunLoop.current.run(until: Date(timeIntervalSinceNow: 3))
+        }
+        app.launch()
+        func tap(_ label: String) {
+            let b = app.buttons[label].firstMatch
+            XCTAssertTrue(b.wait(for: \.isHittable, toEqual: true, timeout: 12), label)
+            b.tap()
+        }
+        func key() {
+            let c = app.keyboards.keys["c"].firstMatch
+            XCTAssertTrue(c.wait(for: \.isHittable, toEqual: true, timeout: 8))
+            c.tap()
+        }
+        tap("Grant mock input")
+        let probe = app.staticTexts["Rapid keyboard audit"].firstMatch
+        XCTAssertTrue(probe.waitForExistence(timeout: 8))
+        tap("Keyboard")
+        XCTAssertTrue(app.keyboards.firstMatch.waitForExistence(timeout: 6))
+        let tutorial = app.buttons["Continue"].firstMatch
+        if tutorial.wait(for: \.isHittable, toEqual: true, timeout: 4) { tutorial.tap() }
+        key()
+        tap("Dismiss keyboard")
+        let deadline = Date(timeIntervalSinceNow: 40)
+        while (probe.value as? String ?? "pending").hasPrefix("pending") && Date() < deadline {
+            RunLoop.current.run(until: Date(timeIntervalSinceNow: 0.4))
+        }
+        let report = probe.value as? String ?? "missing"
+        print("Rapid keyboard audit", report)
+        let shot = XCTAttachment(screenshot: XCUIScreen.main.screenshot())
+        shot.name = "Rapid keyboard"
+        shot.lifetime = .keepAlways
+        add(shot)
+        XCTAssertTrue(report.hasPrefix("pass cycles=20 "), report)
+        tap("Keyboard")
+        key()
+        tap("Dismiss keyboard")
+        XCTAssertTrue(app.keyboards.firstMatch.waitForNonExistence(timeout: 5))
+        if !app.buttons["Disconnect"].firstMatch.isHittable { tap("More controls") }
+        tap("Disconnect")
+        XCTAssertTrue(app.staticTexts["Verified rapid cleanup"].waitForExistence(timeout: 5))
     }
 }
 #endif

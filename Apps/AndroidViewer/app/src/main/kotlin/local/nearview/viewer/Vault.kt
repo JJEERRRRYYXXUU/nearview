@@ -57,7 +57,7 @@ internal data class SavedMac(val label: String = "My Mac", val lastRoute: PeerRo
 }
 
 internal fun PeerRoute.title() = when (this) {
-    PeerRoute.LAN -> "LAN"
+    PeerRoute.LAN -> "Wi-Fi"
     PeerRoute.DIRECT -> "Direct P2P"
     PeerRoute.RELAY -> "Public Relay"
     PeerRoute.CUSTOM_RELAY -> "Custom Relay"

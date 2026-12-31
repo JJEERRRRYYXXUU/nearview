@@ -5,6 +5,11 @@ import android.content.ContextWrapper
 import android.widget.FrameLayout
 import androidx.activity.ComponentActivity
 import androidx.compose.ui.platform.ComposeView
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.compositeOver
+import androidx.core.graphics.Insets
+import androidx.core.view.WindowInsetsCompat
+import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.createEmptyComposeRule
 import androidx.compose.ui.unit.dp
@@ -13,6 +18,7 @@ import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.view.View
 import android.view.KeyEvent
+import android.view.MotionEvent
 import android.view.InputDevice
 import android.view.ViewGroup
 import android.widget.Button
@@ -90,6 +96,7 @@ class PreviewTest {
         compose.waitForIdle()
     }
     private val code = "EFAD 7241 191B AA8C 3095 50DC 174F 9706"
+    private val directMac = Peer("nv3.fixture", 49515u, code)
     private fun capture(view: View, w: Int, h: Int, name: String) {
         val width = view.context.dp(w)
         val height = view.context.dp(h)
@@ -123,15 +130,44 @@ class PreviewTest {
         }
     }
 
+    @Test fun foregroundContrastSurvivesBothPalettesAndBrightVideo() {
+        withViewer { activity ->
+            fun check(foreground: Color, background: Color) {
+                val a = android.graphics.Color.luminance(foreground.toArgb())
+                val b = android.graphics.Color.luminance(background.toArgb())
+                val ratio = (maxOf(a, b) + .05) / (minOf(a, b) + .05)
+                assertTrue("$foreground over $background has ratio $ratio", ratio >= 4.5)
+            }
+            for (appearance in listOf(Configuration.UI_MODE_NIGHT_NO, Configuration.UI_MODE_NIGHT_YES)) {
+                val options = Configuration(activity.resources.configuration).apply {
+                    uiMode = Configuration.UI_MODE_TYPE_NORMAL or appearance
+                }
+                val colors = Palette(activity.createConfigurationContext(options))
+                for (ink in listOf(colors.ink, colors.quiet, colors.action, colors.danger)) {
+                    check(Color(ink), Color(colors.base))
+                    check(Color(ink), Color(colors.panel))
+                }
+                check(Color.White, Color(colors.primary))
+                check(Color(colors.live), Color(colors.liveSurface))
+            }
+            check(SessionColors.onControl, SessionColors.control)
+            for (video in listOf(Color.Black, Color.White)) {
+                val glass = SessionColors.glass.compositeOver(video)
+                for (ink in listOf(Color.White, SessionColors.control, SessionColors.healthy, SessionColors.stop,
+                    SessionColors.secondary, SessionColors.action)) check(ink, glass)
+            }
+        }
+    }
+
     @Test fun pairingButtonsAreDistinctAndManualDataIsLocal() {
         withViewer { activity ->
             val pages = PairPages(Ui(activity))
             var taps = ""
             val welcome = home(Ui(activity)) { taps += it }
             capture(welcome, 390, 820, "pair")
-            click("Scan QR to Pair")
-            click("Paste pairing URI")
-            click("Enter host details")
+            click("Scan QR")
+            click("Paste Code")
+            click("Enter Manually")
             assertEquals("CPM", taps)
             val manual = pages.entry(true, {}) { _, _, _ -> false }
             capture(manual, 390, 760, "manual")
@@ -151,6 +187,13 @@ class PreviewTest {
             assertEquals("fd12::3", target)
             val paired = home(Ui(activity), Peer("workstation.local", 49514u, code)) { taps += it }
             capture(paired, 390, 820, "paired")
+            compose.onNodeWithText(code, substring = true).assertDoesNotExist()
+            for (label in listOf("Connect", "Scan QR", "Paste Code", "Verify ID", "Settings")) {
+                compose.onNodeWithText(label).assertIsDisplayed().assertWidthIsAtLeast(48.dp).assertHeightIsAtLeast(48.dp)
+            }
+            click("Verify ID")
+            compose.onNodeWithText("Compare both codes", substring = true).assertIsDisplayed()
+            click("Done")
             click("Connect")
             assertEquals("CPMConnect", taps)
         }
@@ -170,11 +213,11 @@ class PreviewTest {
             var epoch = 17uL
             page.reflect(SessionEvent.Access(epoch, emptyList(), false, true))
             repeat(5) {
-                click("Interactive")
-                compose.onNodeWithText("View Only").assertIsNotEnabled()
+                control("Control. Switch to View").performClick()
+                compose.onNodeWithContentDescription("View").assertIsNotEnabled()
                 assertFalse(page.screen.isClickable)
                 page.reflect(SessionEvent.Access(++epoch, emptyList(), true, true))
-                click("View Only")
+                control("View. Switch to Control").performClick()
                 page.reflect(SessionEvent.Access(++epoch, emptyList(), false, true))
                 assertTrue(page.screen.isClickable)
             }
@@ -288,7 +331,7 @@ class PreviewTest {
             frame("live")
             val dismiss = control("Dismiss keyboard").assertHeightIsAtLeast(48.dp).assertWidthIsAtLeast(48.dp)
             val dockBottom = dismiss.getUnclippedBoundsInRoot().bottom
-            assertTrue("Dismiss key must clear the IME: $dockBottom", dockBottom in 490.dp..496.dp)
+            assertTrue("Dismiss key must clear the IME: $dockBottom", dockBottom in 440.dp..448.dp)
             control("Command, tap once").performClick()
             control("Command, latched").assertIsSelected()
             frame("command")
@@ -302,7 +345,7 @@ class PreviewTest {
             control("Control, tap once").performClick()
             control("Control, latched").performClick()
             control("Control, locked").assertIsSelected()
-            click("Ctrl+L")
+            click("^L")
             assertEquals(true, page.sticky[224])
             frame("locked")
             control("Control, locked").performClick()
@@ -319,7 +362,7 @@ class PreviewTest {
             compose.mainClock.advanceTimeBy(300)
             assertEquals(released, calls.count { it.first == "tapKey" })
             control("Function keys").performClick()
-            control("Compose or dictate").performClick()
+            control("Type / Dictate").performClick()
             assertFalse(current.commitText("stale", 1))
             page.changeDraft("x".repeat(8193))
             compose.onNodeWithText("Send").assertIsNotEnabled()
@@ -379,6 +422,286 @@ class PreviewTest {
             frame("wide-revoked", 820, 390)
             page.end()
             assertEquals(android.content.pm.ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED, app.requestedOrientation)
+        }
+    }
+
+
+    @Test fun transientNavigationHomeRegionNeverCoversReopenTarget() {
+        val nav = WindowInsetsCompat.Type.navigationBars()
+        val cutout = WindowInsetsCompat.Type.displayCutout()
+        for (side in listOf(Insets.of(0, 0, 0, 126), Insets.of(126, 0, 0, 0), Insets.of(0, 0, 126, 0))) {
+            for (shown in listOf(true, false)) {
+                val top = Insets.of(0, 96, 0, 0)
+                val frame = WindowInsetsCompat.Builder()
+                    .setInsets(nav, if (shown) side else Insets.NONE)
+                    .setVisible(nav, shown)
+                    .setInsetsIgnoringVisibility(nav, side)
+                    .setInsets(cutout, top).setVisible(cutout, true).build()
+                assertEquals(Insets.max(top, side), frame.sessionControls())
+            }
+        }
+    }
+
+    @Config(shadows = [PlatformSurface::class])
+    @Test fun tenRapidImeReopensKeepExactlyOneFocusedConnectionAndReleaseEveryLock() {
+        withViewer { activity ->
+            local.nearview.core.MobileLedger().use { ledger ->
+                val sent = mutableListOf<String>()
+                val released = mutableListOf<Int>()
+                val wire = Proxy.newProxyInstance(javaClass.classLoader, arrayOf(SessionInterface::class.java)) { _, method, args ->
+                    val values = args.orEmpty()
+                    when (val action = method.name.substringBefore('-')) {
+                        "compose" -> sent += values[1] as String
+                        "modifier" -> assertTrue(ledger.transition((values[1] as Short).toInt(), values[2] as Boolean))
+                        "releaseHeld" -> released += ledger.releaseAll()
+                        else -> fail("Unexpected command during local keyboard toggle: $action")
+                    }
+                    null
+                } as SessionInterface
+                val page = SessionScreen(Ui(activity), {}, {}, {}, { fail(it) })
+                page.attached(Controls(wire), SessionEvent.Connected(2476u, 1600u, 1u, false, true))
+                page.reflect(SessionEvent.Access(99u, emptyList(), false, true))
+                val surface = page.screen.holder.surface
+                val safe = androidx.core.graphics.Insets.of(0, 24, 0, 16)
+                val manager = checkNotNull(activity.getSystemService(android.view.inputmethod.InputMethodManager::class.java))
+                val ime = org.robolectric.Shadows.shadowOf(manager)
+                page.insets(safe, 0)
+                attach(page.root, 390, 820)
+                val restingY = page.screen.translationY
+                fun pinned() {
+                    assertSame(surface, page.screen.holder.surface)
+                    assertEquals(390, page.screen.width)
+                    assertEquals(820, page.screen.height)
+                    assertEquals(390, org.robolectric.util.ReflectionHelpers.getField<Int>(page.screen, "mRequestedWidth"))
+                    assertEquals(820, org.robolectric.util.ReflectionHelpers.getField<Int>(page.screen, "mRequestedHeight"))
+                }
+                fun threeFingerTap() {
+                    val time = android.os.SystemClock.uptimeMillis()
+                    fun touch(at: Long, n: Int, action: Int) {
+                        val ids = Array(n) { MotionEvent.PointerProperties().apply { id = it } }
+                        val coords = Array(n) { MotionEvent.PointerCoords().apply { x = 85f + 70f * it; y = 176f } }
+                        val event = MotionEvent.obtain(time, time + at, action, n, ids, coords, 0, 0, 1f, 1f, 0, 0,
+                            InputDevice.SOURCE_TOUCHSCREEN, 0)
+                        try { assertTrue(page.root.dispatchTouchEvent(event)) } finally { event.recycle() }
+                    }
+                    touch(0, 1, MotionEvent.ACTION_DOWN)
+                    touch(8, 2, MotionEvent.ACTION_POINTER_DOWN or (1 shl MotionEvent.ACTION_POINTER_INDEX_SHIFT))
+                    touch(14, 3, MotionEvent.ACTION_POINTER_DOWN or (2 shl MotionEvent.ACTION_POINTER_INDEX_SHIFT))
+                    touch(35, 3, MotionEvent.ACTION_POINTER_UP or (2 shl MotionEvent.ACTION_POINTER_INDEX_SHIFT))
+                    touch(39, 2, MotionEvent.ACTION_POINTER_UP or (1 shl MotionEvent.ACTION_POINTER_INDEX_SHIFT))
+                    touch(48, 1, MotionEvent.ACTION_UP)
+                }
+                var stale: android.view.inputmethod.InputConnection? = null
+                // No wait for the keyboard return pan or an arbitrary timeout.
+                repeat(10) { cycle ->
+                    if (cycle % 2 == 0) control("Keyboard").performClick() else threeFingerTap()
+                    compose.waitForIdle()
+                    val field = page.root.nodes().filterIsInstance<LiveInput>().single()
+                    assertTrue("Focus stalled on cycle $cycle", field.isAttachedToWindow && field.isFocused)
+                    assertTrue("No IME show on cycle $cycle", ime.isSoftInputVisible)
+                    assertFalse(stale?.commitText("stale", 1) == true)
+                    val connection = checkNotNull(field.onCreateInputConnection(android.view.inputmethod.EditorInfo()))
+                    page.insets(safe, 300)
+                    compose.waitForIdle()
+                    pinned()
+                    assertTrue(connection.commitText("key$cycle", 1))
+                    control("Command, tap once").performClick()
+                    control("Command, latched").performClick()
+                    control("Command, locked").assertIsSelected()
+                    if (cycle % 3 == 0) threeFingerTap()
+                    else if (cycle % 3 == 1) control("Keyboard").performClick()
+                    else control("Dismiss keyboard").performClick()
+                    page.insets(safe, 0)
+                    compose.waitForIdle()
+                    assertFalse("IME still visible at close $cycle", ime.isSoftInputVisible)
+                    assertFalse(connection.commitText("after dismiss", 1))
+                    assertTrue(page.sticky.isEmpty() && page.held.isEmpty() && !page.keyboardOpen)
+                    assertTrue("Stuck modifier at close $cycle", ledger.releaseAll().isEmpty())
+                    assertEquals(cycle + 1, released.size)
+                    assertTrue(page.root.nodes().none { it is LiveInput })
+                    pinned()
+                    stale = connection
+                }
+                assertEquals((0..9).map { "key$it" }, sent)
+                assertEquals(List(10) { 227 }, released)
+                compose.mainClock.advanceTimeBy(620)
+                assertEquals(restingY, page.screen.translationY, .01f)
+                page.end()
+            }
+        }
+    }
+
+    @Config(shadows = [PlatformSurface::class])
+    @Test fun proximityFadesOnlyTheDockRoutesTouchesThroughAndSupportsEdgeOverride() {
+        withViewer { activity ->
+            val calls = mutableListOf<String>()
+            val session = Proxy.newProxyInstance(javaClass.classLoader, arrayOf(SessionInterface::class.java)) { _, method, _ ->
+                calls += method.name.substringBefore('-')
+                null
+            } as SessionInterface
+            val page = SessionScreen(Ui(activity), {}, {}, {}, { fail(it) })
+            page.attached(Controls(session), SessionEvent.Connected(390u, 820u, 1u, false, true))
+            page.reflect(SessionEvent.Access(1u, emptyList(), false, true))
+            val safe = androidx.core.graphics.Insets.of(8, 24, 12, 16)
+            page.insets(safe, 0)
+            attach(page.root, 390, 820)
+            val surface = page.screen.holder.surface
+            val looper = org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper())
+            for (name in listOf("Control. Switch", "Trackpad. Switch", "Keyboard", "Zoom mode.", "Rotate to", "More controls")) {
+                control(name).assertIsDisplayed().assertHeightIsAtLeast(48.dp).assertWidthIsAtLeast(48.dp)
+            }
+            click("Readable")
+            assertEquals("Fit", page.zoom)
+            val target = control("Keyboard").getUnclippedBoundsInRoot()
+            val x = safe.left + (target.left.value + target.right.value) / 2f
+            val y = safe.top + (target.top.value + target.bottom.value) / 2f
+            var seq = 0u
+            fun cursor(yPx: Float) {
+                page.reconcile(SessionEvent.Cursor((1e6 * x / 390).toUInt(),
+                    (1e6 * yPx / 820).toUInt(), 390u, 820u, ++seq))
+            }
+            fun pinned() {
+                assertSame(surface, page.screen.holder.surface)
+                assertEquals(390, org.robolectric.util.ReflectionHelpers.getField<Int>(page.screen, "mRequestedWidth"))
+                assertEquals(820, org.robolectric.util.ReflectionHelpers.getField<Int>(page.screen, "mRequestedHeight"))
+                assertEquals(1f, page.screen.scaleX, .001f)
+                assertEquals(1f, page.screen.scaleY, .001f)
+            }
+            fun tap(xPx: Float, yPx: Float) {
+                val time = android.os.SystemClock.uptimeMillis()
+                for (action in 0..1) {
+                    val event = MotionEvent.obtain(time, time + action * 10L, action, xPx, yPx, 0)
+                    try { assertTrue(page.root.dispatchTouchEvent(event)) } finally { event.recycle() }
+                }
+            }
+            // The Android SDK exposes a read-only animation scale. Change
+            // only the isolated Robolectric process, never device settings.
+            fun setDurationScale(value: Float) {
+                org.robolectric.util.ReflectionHelpers.callStaticMethod<Void?>(
+                    android.animation.ValueAnimator::class.java, "setDurationScale",
+                    org.robolectric.util.ReflectionHelpers.ClassParameter.from(Float::class.java, value))
+            }
+            val scale = android.animation.ValueAnimator.getDurationScale()
+            try {
+                setDurationScale(1f)
+                capture(page.root, 390, 820, "dock-before")
+                val role = control("Control. Switch").getUnclippedBoundsInRoot()
+                val pixelX = safe.left + role.left.value.toInt() + 10
+                val pixelY = safe.top + ((role.top.value + role.bottom.value) / 2).toInt()
+                var savedMidpoint = false
+                fun amber(): Int {
+                    val image = Bitmap.createBitmap(390, 820, Bitmap.Config.ARGB_8888)
+                    page.root.draw(Canvas(image))
+                    val red = android.graphics.Color.red(image.getPixel(pixelX, pixelY))
+                    if (!savedMidpoint && red in 100..210) {
+                        val dir = File(checkNotNull(System.getProperty("nearview.captures")))
+                        File(dir, "dock-mid.png").outputStream().use { image.compress(Bitmap.CompressFormat.PNG, 100, it) }
+                        savedMidpoint = true
+                    }
+                    image.recycle()
+                    return red
+                }
+                val full = amber()
+                assertTrue("Expected the amber control fill, got red $full", full > 240)
+                compose.mainClock.autoAdvance = false
+                cursor(y)
+                assertTrue("Cursor at $x, $y", page.dockDimmed)
+                // Down before the visual transition even starts must cross
+                // the Compose overlay to the existing remote trackpad.
+                tap(x, y)
+                pinned()
+                val samples = List(16) {
+                    compose.mainClock.advanceTimeByFrame()
+                    compose.waitForIdle()
+                    amber()
+                }
+                assertTrue("Expected intermediate frames: $samples", savedMidpoint && samples.distinct().size >= 4)
+                assertTrue("Fade reversed: $samples", samples.zipWithNext().all { (a, b) -> b <= a })
+                assertTrue("Dock did not settle near 20%: $samples", samples.last() in 57..68)
+                compose.mainClock.autoAdvance = true
+                compose.waitForIdle()
+                looper.idleFor(java.time.Duration.ofMillis(365))
+                control("Restore controls").assertHeightIsAtLeast(48.dp)
+                control("Keyboard").assertDoesNotExist()
+                assertFalse(page.keyboardOpen)
+                assertEquals(listOf("pointerClick"), calls)
+                capture(page.root, 390, 820, "dock-dimmed")
+                pinned()
+                control("Restore controls").performClick()
+                assertFalse(page.dockDimmed)
+                cursor(y)
+                compose.waitForIdle()
+                assertFalse("Edge override dropped while still inside", page.dockDimmed)
+                control("Keyboard").assertIsEnabled()
+                cursor(300f)
+                looper.idleFor(java.time.Duration.ofMillis(450))
+                cursor(y)
+                looper.idleFor(java.time.Duration.ofMillis(450))
+                assertTrue(page.dockDimmed)
+                cursor(300f)
+                looper.idleFor(java.time.Duration.ofMillis(450))
+                assertFalse(page.dockDimmed)
+                capture(page.root, 390, 820, "dock-restored")
+                pinned()
+                setDurationScale(0f)
+                cursor(y)
+                looper.idleFor(java.time.Duration.ofMillis(17))
+                assertTrue(page.dockDimmed)
+                control("Restore controls").performClick()
+                click("Trackpad")
+                cursor(y)
+                assertFalse(page.dockDimmed)
+                assertEquals(1, calls.count { it == "pointerClick" })
+                pinned()
+            } finally {
+                compose.mainClock.autoAdvance = true
+                setDurationScale(scale)
+                page.end()
+            }
+        }
+    }
+
+    @Test fun moreShowsAvailableToolsAndClipboardRequiresAnExplicitDraftAndSend() {
+        withViewer { activity ->
+            val sent = mutableListOf<String>()
+            val session = Proxy.newProxyInstance(javaClass.classLoader, arrayOf(SessionInterface::class.java)) { _, method, args ->
+                when (val action = method.name.substringBefore('-')) {
+                    "releaseHeld" -> Unit
+                    "compose" -> sent += args!![1] as String
+                    else -> fail("Unexpected action $action")
+                }
+                null
+            } as SessionInterface
+            val page = SessionScreen(Ui(activity), {}, {}, {}, { fail(it) })
+            page.attached(Controls(session), SessionEvent.Connected(2476u, 1600u, 1u, true, true))
+            attach(page.root, 390, 820)
+            click("More")
+            for (name in listOf("Display", "Quality", "Audio", "Clipboard", "Stats", "Disconnect")) {
+                compose.onNodeWithText(name).assertIsDisplayed().assertHeightIsAtLeast(48.dp)
+            }
+            compose.onNodeWithText("Display").assertIsNotEnabled()
+            compose.onNodeWithText("Quality").assertIsNotEnabled()
+            click("Clipboard")
+            compose.onNodeWithText("Type / Dictate").assertIsNotEnabled()
+            control("Back to More").performClick()
+            click("Stats")
+            assertTrue(page.hud)
+            control("Hide session details").performClick()
+            page.reflect(SessionEvent.Access(17u, emptyList(), false, true))
+            page.quality(SessionEvent.Quality(1u, 2476u, 1600u, 2476u, 1600u, 20u, 3u), true)
+            click("More")
+            capture(page.root, 390, 820, "more")
+            click("Clipboard")
+            capture(page.root, 390, 820, "clipboard")
+            click("Type / Dictate")
+            compose.onNode(hasSetTextAction()).assertIsFocused()
+            assertTrue(page.draft.isEmpty() && sent.isEmpty())
+            compose.onNode(hasSetTextAction()).performTextInput("Check this")
+            assertTrue(sent.isEmpty())
+            click("Send")
+            assertEquals(listOf("Check this"), sent)
+            control("Dismiss keyboard").performClick()
+            page.end()
         }
     }
 
@@ -481,10 +804,15 @@ class PreviewTest {
             page.displays(inventory)
             capture(page.root, 390, 820, "view-only")
             control("More controls").performClick()
+            capture(page.root, 390, 820, "more-view")
             compose.onNodeWithText("Display 1").assertHeightIsAtLeast(48.dp).performClick()
             compose.onNodeWithText("Display 1 (Built-in)", substring = true).assertIsSelected().performClick()
             assertEquals(2f, page.screen.scaleX, 0.01f)
             click("Readable")
+            assertEquals("Fit", page.zoom)
+            assertEquals(1f, page.screen.scaleX, 0.01f)
+            click("Fit")
+            assertEquals("1:1", page.zoom)
             assertEquals(960f, page.screen.width * page.screen.scaleX, 0.01f)
             page.switched(local.nearview.core.SwitchedMonitor(2u, 1920u, 1080u, 1.0))
             assertEquals(2f, page.screen.scaleX, 0.01f)
@@ -503,7 +831,7 @@ class PreviewTest {
             page.path(true, 103u)
             capture(page.root, 390, 820, "controls")
             control("Show session details").performClick()
-            for ((route, label) in listOf(PeerRoute.LAN to "LAN", PeerRoute.DIRECT to "Direct P2P",
+            for ((route, label) in listOf(PeerRoute.LAN to "Wi-Fi", PeerRoute.DIRECT to "Direct P2P",
                 PeerRoute.RELAY to "Public Relay", PeerRoute.CUSTOM_RELAY to "Custom Relay")) {
                 page.path(false, 0u, PeerPath(route, 107.0, 77.0, 30.0, 0.0))
                 compose.onNodeWithText("$label · 107 ms").assertExists()
@@ -524,7 +852,9 @@ class PreviewTest {
             page.reflect(SessionEvent.Access(11u, emptyList(), false, true))
             page.expand(true)
             capture(page.root, 820, 360, "landscape")
-            control("Disconnect").performClick()
+            control("More controls").performClick()
+            capture(page.root, 820, 360, "more-wide")
+            control("Disconnect").assertIsDisplayed().performClick()
             assertTrue(stopped)
         }
     }
@@ -542,6 +872,9 @@ class PreviewTest {
             assertTrue(ui.colors.dark)
             val pages = PairPages(ui)
             capture(home(ui), 320, 640, "large-pair")
+            capture(home(ui, directMac), 320, 740, "large-paired")
+            compose.onNodeWithText("Direct P2P").assertIsDisplayed()
+            compose.onNodeWithText("Connect").assertIsDisplayed()
             val review = pages.review(local.nearview.core.InvitationPreview(
                 listOf("workstation.local", "fd12::3"), 49514u, code, 1u), code.reversed(), true, {}) {}
             capture(review, 320, 660, "large-review")
@@ -552,8 +885,10 @@ class PreviewTest {
             page.attached(Controls(session), SessionEvent.Connected(1920u, 1080u, null, true, true))
             page.macros(Macro.defaults())
             capture(page.root, 320, 590, "large-view")
+            control("More controls").performClick()
             control("Disconnect").assertIsDisplayed().assertWidthIsAtLeast(48.dp)
             assertTrue(control("Disconnect").getUnclippedBoundsInRoot().right <= 320.dp)
+            control("Close menu").performClick()
             page.reflect(SessionEvent.Access(4u, listOf(225u), false, true))
             page.expand(true)
             capture(page.root, 320, 590, "large-controls")
@@ -563,7 +898,7 @@ class PreviewTest {
             control("Command, tap once").performClick()
             capture(page.root, 640, 275, "large-ime")
             control("Dismiss keyboard").assertIsDisplayed().assertHeightIsAtLeast(48.dp)
-            control("Compose or dictate").performClick()
+            control("Type / Dictate").performClick()
             compose.onNode(hasSetTextAction()).performTextInput("line\ntwo")
             capture(page.root, 640, 275, "large-compose")
             control("Dismiss keyboard").assertIsDisplayed().assertHeightIsAtLeast(48.dp).performClick()
@@ -664,19 +999,22 @@ class PreviewTest {
             assertFalse(input.isSaveEnabled)
             input.setText("http://relay.invalid/path")
             assertFalse(relay.button("Test Relays").isEnabled)
-            relay.button("Save relay policy").performClick()
+            relay.button("Save").performClick()
             assertEquals("direct_only", selected)
             capture(relay, 320, 720, "peer-relay")
             input.setText("https://relay.invalid")
-            relay.button("Save relay policy").performClick()
+            relay.button("Save").performClick()
             assertEquals("https://relay.invalid", selected)
-            val paired = home(Ui(activity), Peer("nv3.fixture", 49515u, code), selected) {
+            val paired = home(Ui(activity), directMac, selected) {
                 if (it == "Relays") selected = ""
             }
             capture(paired, 390, 820, "peer-paired")
             assertFalse(paired.nodes().filterIsInstance<TextView>().any { it.text.contains("nv3.") })
+            compose.onNodeWithText("Custom Relay").assertHeightIsAtLeast(48.dp).performClick()
+            assertTrue(selected.isEmpty())
+            selected = "custom"
             control("Settings and relays").performClick()
-            compose.onNodeWithText("Relay policy · Custom Relays").performScrollTo().performClick()
+            compose.onNodeWithText("Relay Settings · Custom Relays").performScrollTo().performClick()
             assertTrue(selected.isEmpty())
         }
     }

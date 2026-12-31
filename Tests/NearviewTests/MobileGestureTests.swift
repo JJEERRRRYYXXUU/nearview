@@ -38,6 +38,60 @@ extension VerificationTests {
         #expect(g.end(time: 4.1).isEmpty)
     }
 
+    @Test func threeFingerTapIsLocalAndRequiresAnUnmovedChord() {
+        let a = CGPoint(x: 30, y: 50), b = CGPoint(x: 90, y: 55), c = CGPoint(x: 140, y: 52)
+        var g = MobileGesture()
+        for mode in [MobileGesture.Mode.touch, .trackpad, .inspect] {
+            for delay in [0.0, 0.15, 0.28] {
+                #expect(g.begin([a], time: 0, mode: mode).isEmpty)
+                #expect(g.begin([b, a], time: delay / 2, mode: mode).isEmpty)
+                #expect(g.begin([b, c, a], time: delay, mode: mode).isEmpty)
+                #expect(g.move([a, c, b], time: 0.3).isEmpty)
+                let allowed = mode != .inspect && delay < 0.22
+                #expect(g.end(time: 0.31, includeInspectionTaps: true) == (allowed ? [.toggleKeyboard] : []))
+                #expect(g.end(time: 0.32).isEmpty)
+            }
+        }
+        for cutoff in 0..<5 {
+            #expect(g.begin([a, b, c], time: 1, mode: .trackpad).isEmpty)
+            switch cutoff {
+            case 0: #expect(g.move([a, b, b], time: 1.01).isEmpty)
+            case 1: #expect(g.begin([a, b, c, .zero], time: 1.05, mode: .trackpad).isEmpty)
+            case 2: #expect(g.cancel().isEmpty)
+            case 3: #expect(g.move([a, b, .zero], time: 1.04).isEmpty)
+            default: break
+            }
+            #expect(g.end(time: cutoff == 4 ? 1.8 : 1.1).isEmpty)
+        }
+    }
+
+    @Test func dockOnlyPassesThroughWhileThePointerIsInside() {
+        var dock = DockProximity()
+        let frame = CGRect(x: 10, y: 705, width: 366, height: 64)
+        let point = CGPoint(x: 21, y: 750)
+        dock.update(cursor: point, frame: frame, enabled: false)
+        #expect(!dock.dimmed)
+        dock.update(cursor: point, frame: frame, enabled: true)
+        #expect(dock.dimmed)
+        dock.restore()
+        dock.update(cursor: CGPoint(x: 40, y: 730), frame: frame, enabled: true)
+        #expect(!dock.dimmed)
+        dock.update(cursor: point, frame: frame.offsetBy(dx: 0, dy: -350), enabled: true)
+        for outside: CGPoint? in [.zero, nil, CGPoint(x: CGFloat.nan, y: 720), CGPoint(x: 100, y: frame.maxY)] {
+            dock.update(cursor: point, frame: frame, enabled: true)
+            #expect(dock.dimmed)
+            dock.update(cursor: outside, frame: frame, enabled: true)
+            #expect(!dock.dimmed)
+        }
+    }
+
+    @Test func studioPhoneViewportOrder() {
+        let portrait = PhoneFit.initial(for: CGSize(width: 390, height: 844))
+        #expect(portrait == .readable && portrait.next == .fit)
+        #expect(portrait.next.next.label == "1:1" && portrait.next.next.next == portrait)
+        #expect(PhoneFit.initial(for: CGSize(width: 844, height: 390)) == .fit)
+    }
+
     @Test func mobileDoubleTapOwnsPrimaryUntilCutoff() {
         let a = CGPoint(x: 100, y: 100), b = CGPoint(x: 108, y: 95)
         for cutoff in 0..<3 {

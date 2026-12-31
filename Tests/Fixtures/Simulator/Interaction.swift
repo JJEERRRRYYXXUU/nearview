@@ -19,6 +19,8 @@ private final class TouchSink: InputInjector {
     let geometry = try! Geometry(12, width: 1920, height: 1080)
     let trace = try! Trace(), inbox = FrameMailbox()
     private let sink = TouchSink()
+    var rapidEvents: [Injection] { sink.received }
+    var rapidHeld: Int { Int(authority.held) }
     private let time = Mono.ns
     private lazy var authority = try! InputAuthority(session: 11, geometry: 12, injector: sink, trace: trace)
     private lazy var sender = RemoteController(session: 11, trace: trace) { [weak self] packet in
@@ -111,6 +113,34 @@ private final class TouchSink: InputInjector {
         }
     }
     func verify(_ model: PhoneModel) {
+        if ProcessInfo.processInfo.arguments.contains("--dock") {
+            // No remote clicks from either the chord, edge handle or any dock button.
+            let edges = sink.received.filter { if case .button = $0 { return true }; return false }
+            let valid = edges == [.button(.primary, true), .button(.primary, false)] &&
+                !model.input.keyboardOpen && authority.held == 0 && authority.releaseFailures == 0
+            proof = valid ? "Verified dock" : "Check dock edges " + String(edges.count)
+            authority.revoke(.stop, terminal: true)
+            return
+        }
+        if ProcessInfo.processInfo.arguments.contains("--keyboard-cycles") {
+            let cycle: [Injection] = [.text("c"), .key(227, true), .key(227, false)]
+            let ordered = sink.received.elementsEqual(Array(repeating: cycle, count: 10).joined())
+            let clean = authority.held == 0 && authority.releaseFailures == 0 &&
+                model.input.sticky.isEmpty && !model.input.dragging && !model.input.keyboardOpen
+            proof = clean && ordered ? "Verified keyboard cycles" : "Check keyboard events \(sink.received.count)"
+            authority.revoke(.stop, terminal: true)
+            return
+        }
+        if ProcessInfo.processInfo.arguments.contains("--rapid") {
+            let noClick = !sink.received.contains { if case .button = $0 { return true }; return false }
+            let clean = rapidHeld == 0 && authority.releaseFailures == 0 && !model.input.dragging &&
+                !model.input.keyboardOpen && model.input.sticky.isEmpty
+            let typed = sink.received.filter { $0 == .text("c") }.count
+            let inserted = sink.received.filter { $0 == .text("x") }.count
+            proof = clean && noClick && typed == 2 && inserted == 20 ? "Verified rapid cleanup" : "Check terminal keyboard state"
+            authority.revoke(.stop, terminal: true)
+            return
+        }
         if ProcessInfo.processInfo.arguments.contains("--retina") {
             let clean = authority.held == 0 && authority.releaseFailures == 0 &&
                 model.input.sticky.isEmpty && !model.input.dragging && !model.input.keyboardOpen
@@ -210,6 +240,31 @@ private struct MetalProbe: UIViewRepresentable {
     func updateUIView(_ view: Probe, context: Context) {}
 }
 
+/// Project one synthetic host sample through the real viewport. The click
+/// comes from XCUITest at the original position of the Keyboard button.
+private struct CursorFixture: View {
+    @ObservedObject var input: PhoneInput
+    @ObservedObject var dock: PhoneDock
+    @State private var inside = false
+    var body: some View {
+        Button {
+            guard let pad = input.pad, let window = pad.window, !dock.frame.isEmpty else { return }
+            let rect = pad.convert(dock.frame, from: window)
+            let point = CGPoint(x: rect.midX, y: inside ? pad.bounds.midY : rect.midY)
+            guard let position = try? pad.viewport.content(at: point),
+                  let sample = try? CursorSample(x: position.x, y: position.y, width: 1920, height: 1080,
+                                                 through: UInt32(clamping: input.lastEvent))
+            else { return }
+            inside.toggle()
+            input.reconcile(sample)
+        } label: {
+            Text(inside ? "Leave" : "Place").font(.caption).frame(width: 70, height: 44)
+        }
+        .accessibilityLabel("Position cursor")
+        .accessibilityValue(dock.dimmed ? "Dimmed" : "Visible")
+    }
+}
+
 @main struct TouchFixture: App {
     @UIApplicationDelegateAdaptor(PhoneOrientation.self) private var orientation
     @StateObject private var session = TouchSession()
@@ -226,16 +281,31 @@ private struct MetalProbe: UIViewRepresentable {
                         selectDisplay: { session.select($0, in: model) },
                         selectQuality: { session.selectQuality($0, in: model) }
                     )
-                    .overlay {
+                    // The test host action fits between the status and exit pills.
+                    // An AX5 label over the center used to intercept real dock taps.
+                    .overlay(alignment: .top) {
                         if !model.interactive && !model.canToggleInput {
                             Button { session.grant(model) } label: {
-                                Text("Grant mock input").frame(minHeight: 44)
-                            }.buttonStyle(.borderedProminent).tint(NearviewStyle.interactive)
+                                Text("Grant").font(.headline).dynamicTypeSize(...DynamicTypeSize.xLarge)
+                                    .frame(width: 88, height: 44).foregroundStyle(.white)
+                                    .background(NearviewStyle.accentFill, in: Capsule()).contentShape(.rect)
+                            }
+                            .buttonStyle(.plain).accessibilityLabel("Grant mock input").padding(.top, 6)
+                        }
+                    }
+                    .overlay(alignment: .top) {
+                        if ProcessInfo.processInfo.arguments.contains("--dock") && model.interactive {
+                            CursorFixture(input: model.input, dock: model.input.dock)
                         }
                     }
                     .background {
                         if ProcessInfo.processInfo.arguments.contains("--retina") {
                             MetalProbe().frame(width: 4, height: 4)
+                        }
+                        if ProcessInfo.processInfo.arguments.contains("--rapid") {
+                            RapidKeyboardProbe(model: model, trace: session.trace,
+                                events: { session.rapidEvents }, held: { session.rapidHeld })
+                                .frame(width: 4, height: 4)
                         }
                         if ProcessInfo.processInfo.arguments.contains("--pan-probe") {
                             PanProbe(model: model, trace: session.trace).frame(width: 4, height: 4)

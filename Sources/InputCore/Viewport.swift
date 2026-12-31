@@ -145,8 +145,9 @@ public struct Viewport {
 public enum PhoneFit: String, CaseIterable, Sendable {
     case fit = "Fit", readable = "Readable", actual = "1×"
     public static func initial(for size: CGSize) -> Self { size.width < size.height ? .readable : .fit }
+    public var label: String { self == .actual ? "1:1" : rawValue }
     public var next: Self {
-        switch self { case .fit: .readable; case .readable: .actual; case .actual: .fit }
+        switch self { case .readable: .fit; case .fit: .actual; case .actual: .readable }
     }
 }
 

@@ -109,13 +109,13 @@ internal data class Shortcut(val name: String, val usage: Int, val mods: List<In
 
 private val commandActions = listOf(
     Shortcut("Copy", 6, listOf(227)), Shortcut("Paste", 25, listOf(227)),
-    Shortcut("Cut", 27, listOf(227)), Shortcut("Undo", 29, listOf(227)),
-    Shortcut("Redo", 29, listOf(227, 225)), Shortcut("All", 4, listOf(227)),
-    Shortcut("Spotlight", 44, listOf(227)), Shortcut("Switch App", 43, listOf(227)),
-    Shortcut("Save", 22, listOf(227)), Shortcut("Close", 26, listOf(227)),
+    Shortcut("Undo", 29, listOf(227)), Shortcut("Search", 44, listOf(227)),
+    Shortcut("Apps", 43, listOf(227)), Shortcut("Save", 22, listOf(227)),
+    Shortcut("Cut", 27, listOf(227)), Shortcut("Redo", 29, listOf(227, 225)),
+    Shortcut("All", 4, listOf(227)), Shortcut("Close", 26, listOf(227)),
 )
 private val controlActions = listOf('C', 'D', 'Z', 'L', 'R').map {
-    Shortcut("Ctrl+$it", 4 + (it - 'A'), listOf(224))
+    Shortcut("^$it", 4 + (it - 'A'), listOf(224))
 }
 
 // Rust validates the whole draft, including its UTF-8 size and event budget.

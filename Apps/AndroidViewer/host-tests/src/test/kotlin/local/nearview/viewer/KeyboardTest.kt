@@ -104,15 +104,15 @@ class KeyboardTest {
             edges.clear()
             assertTrue(input.latch(227, 100))
             assertEquals(false, input.sticky[227])
-            assertEquals(listOf("Copy", "Paste", "Cut", "Undo", "Redo", "All", "Spotlight", "Switch App",
-                "Save", "Close"), input.shortcuts.map { it.name })
+            assertEquals(listOf("Copy", "Paste", "Undo", "Search", "Apps", "Save", "Cut", "Redo",
+                "All", "Close"), input.shortcuts.map { it.name })
             assertTrue(input.type("c"))
             assertTrue(input.sticky.isEmpty())
             assertEquals(listOf(227, 6, -227), edges)
             assertTrue(input.latch(224, 810))
             assertTrue(input.latch(224, 968))
             assertEquals(true, input.sticky[224])
-            assertEquals(listOf("Ctrl+C", "Ctrl+D", "Ctrl+Z", "Ctrl+L", "Ctrl+R"), input.shortcuts.map { it.name })
+            assertEquals(listOf("^C", "^D", "^Z", "^L", "^R"), input.shortcuts.map { it.name })
             input.shortcuts.forEach { assertTrue(input.shortcut(it)) }
             assertTrue(input.softKey(69))
             assertTrue(input.latch(224, 990))

@@ -23,9 +23,9 @@ import HostCore
         menu.delegate = self
         menu.addItem(withTitle: "Nearview Host", action: nil, keyEquivalent: "").isEnabled = false
         menu.addItem(.separator())
-        add("Open Nearview Host", #selector(openHost), "macwindow")
-        add("Switch to View Only", #selector(revoke), "eye")
-        add("Create Pairing Code", #selector(createCode), "qrcode")
+        add("Open Host", #selector(openHost), "macwindow")
+        add("View Only", #selector(revoke), "eye")
+        add("Pair Device", #selector(createCode), "qrcode")
         menu.addItem(.separator())
         add("Stop Sharing", #selector(stop), "stop.fill")
         item.menu = menu
@@ -52,12 +52,14 @@ import HostCore
             let icon = NSImage(systemSymbolName: state.symbol, accessibilityDescription: nil)
             item.button?.image = icon
             item.button?.title = state.phase == .ready && icon != nil ? "" : " " + state.menuTitle
+            item.button?.contentTintColor = state.phase == .interactive ? .systemOrange
+                : state.phase == .viewing ? .systemGreen : .labelColor
             item.button?.toolTip = label
             item.button?.setAccessibilityLabel(label)
             menu.item(at: 0)?.title = label
         }
-        menu.item(withTitle: "Switch to View Only")?.isEnabled = state.canRevoke
-        menu.item(withTitle: "Create Pairing Code")?.isEnabled = state.canPair
+        menu.item(withTitle: "View Only")?.isEnabled = state.canRevoke
+        menu.item(withTitle: "Pair Device")?.isEnabled = state.canPair
         menu.item(withTitle: "Stop Sharing")?.isEnabled = state.canStop
     }
     func remove() {
@@ -72,7 +74,7 @@ import HostCore
     @objc private func createCode() {
         guard let owner, let pairing, owner.dashboard(pairing).canPair else { return }
         openHost()
-        pairing.createPairingCode(on: owner.lan)
+        owner.openPairing(pairing)
     }
     @objc private func stop() { owner?.stop() }
 }

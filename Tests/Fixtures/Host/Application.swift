@@ -6,14 +6,19 @@ import TransportCore
 import SharedProtocol
 import SwiftUI
 
+private let sampleRelays = "https://north.example.com\nhttps://south.example.com"
+
 @MainActor private func previewPairing() throws -> Pairing {
+    if Preview.studio {
+        return try Preview.studioPairing(.host, paired: Preview.ready || Preview.session || Preview.retry)
+    }
     if Preview.enabled && CommandLine.arguments.contains("--peer-setup") {
         let pairing = Pairing(.host, vault: .inMemory(), engine: NativePeers.engine)
         pairing.selectDirect(true)
         guard pairing.direct && !pairing.code.isEmpty else { throw Fault.validation }
         if CommandLine.arguments.contains("--relays") {
             pairing.relay = .custom
-            pairing.customRelay = "https://north.example.com\nhttps://south.example.com"
+            pairing.customRelay = sampleRelays
             guard pairing.validPolicy else { throw Fault.validation }
         }
         return pairing
@@ -23,10 +28,11 @@ import SwiftUI
 
 @main struct FixtureHost: App {
     @StateObject private var owner = HostModel(
-        reports: Preview.reports(.host), permissions: HostPermissions(screen: true, accessibility: true, posting: Preview.session))
+        reports: Preview.reports(.host), permissions: HostPermissions(screen: !Preview.missing, accessibility: !Preview.missing,
+                                                                            posting: Preview.studio && !Preview.missing || Preview.session))
     @StateObject private var pairing = try! previewPairing()
     var body: some Scene {
-        Window("Host – Synthetic fixture", id: "host") {
+        Window("Nearview Host", id: "host") {
             ThemePreview {
                 if CommandLine.arguments.contains("--relay-editor") {
                     RelayEditor(pairing)
@@ -35,14 +41,28 @@ import SwiftUI
                 }
             }
                 .onAppear {
+                    if Preview.studio && !Preview.missing && !CommandLine.arguments.contains("--empty") {
+                        let window = !Preview.session && CommandLine.arguments.contains("--window")
+                        owner.mode = window ? .window : .display
+                        let row = HostChoice(id: 42, label: window ? "Design draft" : "Display 1 (Built-in)",
+                                             resolution: "2476 × 1600")
+                        owner.choices = [row]
+                        owner.selected = row.id
+                        let art = ImageRenderer(content: PreviewArt().frame(width: 650, height: 420)).cgImage!
+                        owner.preview.refresh(window ? .window(row.id) : .display(row.id),
+                                              while: { owner.selected == row.id }) {
+                            if CommandLine.arguments.contains("--preview-failed") { throw Fault.stale }
+                            return art
+                        }
+                    }
                     if Preview.session {
                         owner.active = true
                         owner.viewing = true
                         owner.interactive = true
                         owner.canControl = true
                         owner.mode = .display
-                        owner.status = "Interactive"
-                        owner.route = .lan
+                        owner.status = "Control"
+                        owner.route = Preview.studio ? .direct : .lan
                         owner.audioStatus = "Live"
                         owner.supportsReturn = true
                         owner.remembered = true
@@ -108,17 +128,26 @@ import SwiftUI
                                 guard let status = owner.statusItem, status.visible else { exit(31) }
                                 status.refresh()
                                 let state = owner.dashboard(pairing)
+                                if Preview.studio && owner.selected > 0 {
+                                    guard owner.preview.source == owner.previewSource else { exit(53) }
+                                    if CommandLine.arguments.contains("--preview-failed") {
+                                        guard owner.preview.phase == .unavailable, owner.preview.image == nil else { exit(53) }
+                                    } else {
+                                        guard owner.preview.phase == .ready, owner.preview.image?.width == 650,
+                                              owner.preview.image?.height == 420 else { exit(53) }
+                                    }
+                                }
                                 guard status.accessibilityLabel == "Nearview Host · " + state.title,
                                       status.menu.item(at: 0)?.title.contains(state.title) == true,
-                                      status.menu.item(withTitle: "Open Nearview Host")?.isEnabled == true,
-                                      status.menu.item(withTitle: "Switch to View Only")?.isEnabled == state.canRevoke,
-                                      status.menu.item(withTitle: "Create Pairing Code")?.isEnabled == state.canPair,
+                                      status.menu.item(withTitle: "Open Host")?.isEnabled == true,
+                                      status.menu.item(withTitle: "View Only")?.isEnabled == state.canRevoke,
+                                      status.menu.item(withTitle: "Pair Device")?.isEnabled == state.canPair,
                                       status.menu.item(withTitle: "Stop Sharing")?.isEnabled == state.canStop
                                 else { exit(32) }
                                 print("Verified native status item", state.menuTitle, theme)
                                 if state.canStop && CommandLine.arguments.contains("--local-clicks") {
                                     _ = Preview.localControl("Stop", in: window)
-                                    if state.canRevoke { _ = Preview.localControl("Switch to View Only", in: window) }
+                                    if state.canRevoke { _ = Preview.localControl("View Only", in: window) }
                                     guard let indicator = NSApp.windows.first(where: { $0.level == .statusBar && $0.isVisible })
                                     else { exit(42) }
                                     _ = Preview.localControl("Stop", in: indicator)
@@ -136,10 +165,53 @@ import SwiftUI
                                 guard owner.reports.phase == .saved && owner.active else { exit(22) }
                             }
                         }, afterSnapshots: {
+                            if Preview.studio && CommandLine.arguments.contains("--pair"), let bar = owner.statusItem {
+                                let saved = pairing.saved
+                                bar.menu.performActionForItem(at: bar.menu.indexOfItem(withTitle: "Pair Device"))
+                                try? await Task.sleep(for: .milliseconds(640))
+                                guard owner.sheet == .pair, saved == pairing.saved,
+                                    let panel = NSApp.windows.first(where: { $0.isSheet && $0.isVisible }),
+                                    let view = panel.contentView else { exit(54) }
+                                if CommandLine.arguments.contains("--first-launch") {
+                                    guard !pairing.busy, !pairing.direct, saved == nil else { exit(62) }
+                                    Preview.write(view, name: "pair-network")
+                                    pairing.selectDirect(true)
+                                    try? await Task.sleep(for: .milliseconds(550))
+                                }
+                                if saved == nil && !pairing.busy { exit(55) }
+                                Preview.write(view, name: "pair-device")
+                                owner.sheet = nil
+                                try? await Task.sleep(for: .milliseconds(440))
+                                guard !pairing.busy, pairing.saved == saved else { exit(56) }
+                                print("Pair Device opened and cancelled without changing trust")
+                            }
+                            if Preview.studio && CommandLine.arguments.contains("--sheets") {
+                                for destination: HostSheet in [.verify, .settings, .relay] {
+                                    if destination == .relay {
+                                        pairing.relay = .custom
+                                        pairing.customRelay = sampleRelays
+                                    }
+                                    owner.sheet = destination
+                                    try? await Task.sleep(for: .milliseconds(520))
+                                    guard let panel = NSApp.windows.first(where: { $0.isSheet && $0.isVisible }),
+                                          let view = panel.contentView, owner.sheet == destination else { exit(64) }
+                                    if destination == .relay && CommandLine.arguments.contains("--probe") {
+                                        guard Preview.relayProbes.snapshot == 0 else { exit(70) }
+                                        await Preview.pressLocal("Test Relays", in: panel)
+                                        guard Preview.relayProbes.snapshot == 1 else { exit(71) }
+                                        print("One explicit mock relay test, none on opening")
+                                    }
+                                    Preview.write(view, name: destination.rawValue)
+                                    owner.sheet = nil
+                                    try? await Task.sleep(for: .milliseconds(420))
+                                }
+                                guard !pairing.busy, pairing.saved != nil else { exit(65) }
+                            }
                             if Preview.session, let bar = owner.statusItem {
                                 if owner.canRevoke {
-                                    bar.menu.performActionForItem(at: bar.menu.indexOfItem(withTitle: "Switch to View Only"))
-                                    print("Revocation from the native status menu passed")
+                                    bar.menu.performActionForItem(at: bar.menu.indexOfItem(withTitle: "View Only"))
+                                    guard owner.preview.image == nil else { exit(57) }
+                                    print("Revocation from the native status menu cleared the thumbnail")
                                 } else if owner.viewing {
                                     owner.keepBinding.wrappedValue = false
                                     guard !owner.canRevoke && !owner.keepInteractive else { exit(43) }
@@ -150,7 +222,7 @@ import SwiftUI
                                 }
                                 bar.refresh()
                                 guard owner.active && !owner.interactive && !owner.canRevoke,
-                                      bar.menu.item(withTitle: "Switch to View Only")?.isEnabled == false,
+                                      bar.menu.item(withTitle: "View Only")?.isEnabled == false,
                                       bar.menu.item(withTitle: "Stop Sharing")?.isEnabled == true
                                 else { exit(33) }
                                 if CommandLine.arguments.contains("--panel-stop"),
@@ -181,5 +253,50 @@ import SwiftUI
                         }, afterEscape: { !owner.active && !owner.interactive && !owner.remembered && !owner.allowDisplaySwitching && owner.activeDisplay == nil })
                 }
         }.commands { CommandMenu("Session") { ReportMenuItem(owner.reports) } }
+    }
+}
+
+/// A generated desktop-shaped scene with a window and chart. No OS capture.
+private struct PreviewArt: View {
+    var body: some View {
+        Canvas { context, size in
+            let frame = CGRect(origin: .zero, size: size)
+            let background = Gradient(colors: [Color(red: 0.12, green: 0.23, blue: 0.58),
+                                                 Color(red: 0.29, green: 0.66, blue: 0.99)])
+            context.fill(Path(frame), with: .linearGradient(background, startPoint: .zero,
+                                                           endPoint: CGPoint(x: 650, y: 420)))
+            var wave = Path()
+            wave.move(to: CGPoint(x: 0, y: 235))
+            wave.addCurve(to: CGPoint(x: 660, y: 53), control1: CGPoint(x: 278, y: 570),
+                          control2: CGPoint(x: 448, y: 45))
+            wave.addLine(to: CGPoint(x: 660, y: 430))
+            wave.addLine(to: CGPoint(x: 0, y: 430))
+            wave.closeSubpath()
+            context.fill(wave, with: .color(Color(red: 0.11, green: 0.2, blue: 0.44)))
+            func rect(_ x: CGFloat, _ y: CGFloat, _ w: CGFloat, _ h: CGFloat, _ r: CGFloat, _ color: Color) {
+                context.fill(Path(roundedRect: CGRect(x: x, y: y, width: w, height: h), cornerRadius: r),
+                             with: .color(color))
+            }
+            rect(0, 0, 650, 16, 0, .black.opacity(0.4))
+            rect(71, 56, 508, 295, 15, .white.opacity(0.97))
+            rect(71, 56, 508, 38, 12, .gray.opacity(0.11))
+            for (i, color) in [Color.red, .orange, .green].enumerated() {
+                rect(88 + CGFloat(i) * 16, 71, 10, 10, 5, color)
+            }
+            for i in 0..<6 {
+                rect(92, 118 + CGFloat(i) * 31, 75, 9, 4, i == 0 ? .blue : .gray.opacity(0.28))
+            }
+            rect(198, 128, 345, 174, 10, .blue.opacity(0.08))
+            var curve = Path()
+            for (i, y) in [258, 222, 240, 207, 190, 213, 165, 176, 141].enumerated() {
+                let p = CGPoint(x: 214 + i * 39, y: y)
+                if i == 0 { curve.move(to: p) } else { curve.addLine(to: p) }
+            }
+            context.stroke(curve, with: .color(.blue), lineWidth: 5)
+            rect(205, 373, 240, 38, 10, .white.opacity(0.25))
+            for (i, color) in [Color.blue, .green, .white, .orange, .blue, .mint, .red, .white].enumerated() {
+                rect(214 + CGFloat(i) * 28, 380, 24, 24, 6, color)
+            }
+        }
     }
 }

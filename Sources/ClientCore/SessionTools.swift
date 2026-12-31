@@ -60,7 +60,7 @@ extension PathStatistics {
 
 extension AudioSnapshot {
     private func count(_ value: UInt64?) -> String { value.map(String.init) ?? "—" }
-    private var route: String {
+    fileprivate var route: String {
         switch viewer?.route {
         case .speaker: return "Speaker"
         case .headphones: return "Headphones"
@@ -119,7 +119,10 @@ extension FeatureStatistics {
     private weak var stream: Receiver?
 
     /// Only closed labels and numeric measurements reach the HUD and report.
-    public var videoReadings: [String] {
+    public var videoReadings: [String] { videoReadings(includingPath: true) }
+
+    /// The compact phone heading already includes the path and round trip time.
+    public func videoReadings(includingPath: Bool) -> [String] {
         var lines = [String]()
         let status = meter?.quality.snapshot
         if let spec = stream?.videoSpec {
@@ -130,7 +133,9 @@ extension FeatureStatistics {
             if stream?.videoSpec == nil { lines.append(status.resolutionReading) }
             lines.append(status.detailReading)
         }
-        if let path { lines.append("\(route?.rawValue ?? path.linkReading) · RTT \(path.rttReading)") }
+        if includingPath, let path {
+            lines.append("\(route?.rawValue ?? path.linkReading) · RTT \(path.rttReading)")
+        }
         if let meter { lines += meter.readings(for: .viewer).lines }
         return lines
     }
@@ -402,7 +407,7 @@ public struct EndSessionButton: View {
     public var body: some View {
         Button(role: .destructive, action: action) {
             Text("Disconnect").foregroundStyle(Color.nearviewDisconnect)
-                .fixedSize().frame(minHeight: 44).contentShape(.rect)
+                .fixedSize().frame(minHeight: 48).contentShape(.rect)
         }
         .buttonStyle(.plain)
         .accessibilityHint("Ends this connection and releases held keys and buttons.")
@@ -412,14 +417,29 @@ public struct EndSessionButton: View {
 #endif
 
 public struct SessionOptions: View {
+    public enum Pane {
+        case session, audio, clipboard, report
+
+        fileprivate var title: String {
+            switch self {
+            case .session: "Session"
+            case .audio: "Audio"
+            case .clipboard: "Clipboard"
+            case .report: "Report"
+            }
+        }
+    }
+    private let pane: Pane
     @ObservedObject var tools: SessionTools
     @State private var open = false
     @AccessibilityFocusState private var launcherFocused: Bool
     private let onPresentation: (Bool) -> Void
     private let disconnect: (() -> Void)?
     public init(
-        _ tools: SessionTools, onPresentation: @escaping (Bool) -> Void = { _ in }, disconnect: (() -> Void)? = nil
+        _ tools: SessionTools, pane: Pane = .session,
+        onPresentation: @escaping (Bool) -> Void = { _ in }, disconnect: (() -> Void)? = nil
     ) {
+        self.pane = pane
         self.tools = tools
         self.onPresentation = onPresentation
         self.disconnect = disconnect
@@ -433,20 +453,33 @@ public struct SessionOptions: View {
             onPresentation(!open)
             open.toggle()
         } label: {
+            #if os(iOS)
+            if pane == .report {
+                Label(pane.title, systemImage: "doc.text")
+                    .font(.subheadline.weight(.semibold)).foregroundStyle(NearviewStyle.action)
+                    .dynamicTypeSize(...DynamicTypeSize.xxxLarge)
+                    .frame(minWidth: 44, maxWidth: .infinity, minHeight: 44).contentShape(.rect)
+            } else if pane == .session {
+                Image(systemName: tools.hasAudio && tools.muted ? "speaker.slash.fill" : "slider.horizontal.3")
+                    .font(.system(size: 18, weight: .medium)).foregroundStyle(NearviewStyle.action)
+                    .frame(width: 44, height: 44).contentShape(.rect)
+            } else {
+                MobileToolLabel(pane.title,
+                                pane == .clipboard ? "doc.on.clipboard" :
+                                    tools.muted ? "speaker.slash" : "speaker.wave.2")
+            }
+            #else
             Image(systemName: tools.hasAudio && tools.muted ? "speaker.slash.fill" : "slider.horizontal.3")
-                #if os(iOS)
-            .font(.system(size: 18, weight: .medium)).foregroundStyle(NearviewStyle.action)
-            .frame(width: 44, height: 44).contentShape(Rectangle())
-                #endif
+            #endif
         }
-        .accessibilityLabel("Audio and clipboard")
-        .help("Audio and clipboard")
+        .accessibilityLabel(pane == .session ? "Audio and clipboard" : pane.title)
+        .help(pane == .session ? "Audio and clipboard" : pane.title)
         #if os(iOS)
         .accessibilityFocused($launcherFocused)
-        .accessibilityHint("Opens session activity, sound and clipboard settings. Releases held input.")
+        .accessibilityHint("Releases held input before opening the sheet.")
         .sheet(isPresented: $open, onDismiss: dismissed) {
             VStack(spacing: 0) {
-                SessionSheetHeader("Session") {
+                SessionSheetHeader(pane.title) {
                     if let disconnect {
                         EndSessionButton {
                             open = false
@@ -458,23 +491,42 @@ public struct SessionOptions: View {
                         open = false
                     } label: {
                         Text("Done").foregroundStyle(Color.nearviewAction)
-                        .frame(minWidth: 44, minHeight: 44).contentShape(.rect)
+                            .frame(minWidth: 48, minHeight: 48).contentShape(.rect)
                     }
                     .keyboardShortcut(.cancelAction)
                     .accessibilityHint("Returns to the desktop.")
                 }
                 Form {
-                    Section {
-                        audioControls
-                    } header: {
-                        Text("Sound").foregroundStyle(Color.nearviewDetail)
+                    if pane == .audio || pane == .session {
+                        Section {
+                            audioControls
+                            if pane == .audio, tools.hasAudio {
+                                TimelineView(.periodic(from: .now, by: 1)) { _ in
+                                    if let status = tools.audioStatus, let viewer = status.viewer, viewer.route != .unknown {
+                                        LabeledContent("Output") {
+                                            Text(status.route).foregroundStyle(NearviewStyle.studioDetail)
+                                        }
+                                        .accessibilityElement(children: .ignore)
+                                        .accessibilityLabel("Output")
+                                        .accessibilityValue(status.route)
+                                        .accessibilityIdentifier("audio-output")
+                                    }
+                                }
+                            }
+                        } header: {
+                            if pane == .session { Text("Audio").foregroundStyle(NearviewStyle.studioDetail) }
+                        } footer: {
+                            if pane == .audio, tools.hasAudio {
+                                Text("Volume changes apply only to Nearview on this iPhone.")
+                                    .foregroundStyle(NearviewStyle.studioDetail)
+                                    .fixedSize(horizontal: false, vertical: true)
+                            }
+                        }
                     }
-                    Section {
-                        ClipboardOptions(tools)
-                    } header: {
-                        Text("Clipboard").foregroundStyle(Color.nearviewDetail)
-                    }
-                    if tools.statistics() != nil {
+                    if pane == .clipboard || pane == .session { clipboardSection }
+                    if pane == .report && tools.statistics() == nil {
+                        Text("Stats will appear when the stream starts.").foregroundStyle(NearviewStyle.studioDetail)
+                    } else if (pane == .session || pane == .report) && tools.statistics() != nil {
                         Section {
                             activity
                             DisclosureGroup("Session Report") {
@@ -489,9 +541,12 @@ public struct SessionOptions: View {
                         }
                     }
                 }
+                .scrollContentBackground(.hidden).background(NearviewStyle.studioCanvas)
             }
-            // Use the native sheet palette independently of the video controls.
-            .foregroundStyle(.primary).tint(Color.nearviewAction)
+            .foregroundStyle(Color(uiColor: .label)).tint(NearviewStyle.studioAction)
+            // A floating medium sheet scales the entire form on narrow
+            // iPhones, including the glyphs and accessibility hit regions.
+            .presentationDetents([.large])
         }
         #else
         .popover(isPresented: $open) {
@@ -514,9 +569,15 @@ public struct SessionOptions: View {
     @ViewBuilder private var audioControls: some View {
         if tools.hasAudio {
             Toggle("Mute audio", isOn: $tools.muted)
+                #if os(iOS)
+                .frame(minHeight: 44)
+                #endif
             HStack {
                 Image(systemName: "speaker.wave.1").accessibilityHidden(true)
                 Slider(value: $tools.volume, in: 0...1)
+                    #if os(iOS)
+                    .frame(minHeight: 44)
+                    #endif
                     .accessibilityLabel("Volume")
                     .accessibilityValue(Text(Double(tools.volume), format: .percent.precision(.fractionLength(0))))
                 Image(systemName: "speaker.wave.3").accessibilityHidden(true)
@@ -528,14 +589,19 @@ public struct SessionOptions: View {
     }
 
     #if os(iOS)
+    private var clipboardSection: some View {
+        Section {
+            ClipboardOptions(tools)
+        } header: {
+            if pane == .session { Text("Clipboard").foregroundStyle(NearviewStyle.studioDetail) }
+        }
+    }
     private var activity: some View {
         TimelineView(.periodic(from: .now, by: 1)) { _ in
             if let f = tools.statistics() {
                 VStack(alignment: .leading, spacing: 4) {
                     ForEach(tools.videoReadings, id: \.self) { Text($0) }
                     if let path = tools.path {
-                        Text("\(tools.route?.rawValue ?? path.linkReading) · RTT \(path.rttReading)").fontWeight(
-                            .semibold)
                         if tools.route == nil && path.highRTT {
                             HStack(alignment: .firstTextBaseline, spacing: 4) {
                                 Image(systemName: "exclamationmark.triangle").accessibilityHidden(true)

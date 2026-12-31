@@ -1,6 +1,33 @@
 import SharedProtocol
 import SwiftUI
 
+#if os(iOS)
+/// Keep menu launchers and adjacent actions on the same baseline and hit grid.
+public struct MobileToolLabel: View {
+    let title: String
+    let symbol: String
+    let active: Bool
+    let tint: Color
+    public init(_ title: String, _ symbol: String, active: Bool = false, tint: Color = .white) {
+        self.title = title
+        self.symbol = symbol
+        self.active = active
+        self.tint = tint
+    }
+    public var body: some View {
+        VStack(spacing: 3) {
+            Image(systemName: symbol).font(.system(size: 18, weight: .medium)).frame(height: 21)
+            Text(title).font(.caption.weight(.semibold)).lineLimit(1).minimumScaleFactor(0.78)
+        }
+        .dynamicTypeSize(...DynamicTypeSize.accessibility1)
+        .foregroundStyle(active ? NearviewStyle.canvas : tint)
+        .frame(minWidth: 44, maxWidth: .infinity, minHeight: 52)
+        .background(active ? NearviewStyle.controlFill : .clear, in: RoundedRectangle(cornerRadius: 22))
+        .contentShape(.rect)
+    }
+}
+#endif
+
 public struct DisplaySwitcher: View {
     private let list: DisplayInventory
     private let choose: (UInt32) -> Void
@@ -20,11 +47,11 @@ public struct DisplaySwitcher: View {
                     .accessibilityAddTraits(display.isActive ? .isSelected : [])
                 }
             } label: {
-                HStack(spacing: 4) {
-                    Image(systemName: "display.2")
-                    Text("\((list.displays.firstIndex(of: list.active) ?? 0) + 1)").monospacedDigit()
-                }.font(.subheadline.weight(.medium)).fixedSize()
-                    .frame(minWidth: 44, minHeight: 44).contentShape(Rectangle())
+                #if os(macOS)
+                DesktopToolLabel("Display", symbol: "display.2")
+                #else
+                MobileToolLabel("Display", "display.2")
+                #endif
             }
             .accessibilityLabel("Switch display")
             .accessibilityValue(list.label(for: list.active))
@@ -33,7 +60,7 @@ public struct DisplaySwitcher: View {
             .dynamicTypeSize(...DynamicTypeSize.xxxLarge)
             .accessibilityShowsLargeContentViewer()
             #else
-            .menuStyle(.button).buttonStyle(.plain).menuIndicator(.visible)
+            .menuStyle(.button).buttonStyle(.plain).menuIndicator(.hidden)
             .frame(minWidth: 44, minHeight: 44).contentShape(.rect).fixedSize()
             #endif
         }
@@ -58,8 +85,11 @@ public struct QualitySwitcher: View {
                 .accessibilityAddTraits(preset == status.preset ? .isSelected : [])
             }
         } label: {
-            Image(systemName: "textformat.size")
-                .frame(minWidth: 44, minHeight: 44).contentShape(.rect)
+            #if os(macOS)
+            DesktopToolLabel("Quality", symbol: "slider.horizontal.3")
+            #else
+            MobileToolLabel("Quality", "slider.horizontal.3")
+            #endif
         }
         .accessibilityLabel("Video quality")
         .accessibilityValue(status.preset.label)
@@ -67,7 +97,7 @@ public struct QualitySwitcher: View {
         #if os(iOS)
         .accessibilityShowsLargeContentViewer()
         #else
-        .menuStyle(.button).buttonStyle(.plain).menuIndicator(.visible)
+        .menuStyle(.button).buttonStyle(.plain).menuIndicator(.hidden)
         .frame(minWidth: 44, minHeight: 44).contentShape(.rect).fixedSize()
         #endif
     }

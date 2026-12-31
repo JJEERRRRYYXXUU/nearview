@@ -3,6 +3,7 @@ package local.nearview.viewer
 import android.app.Activity
 import android.content.pm.ActivityInfo
 import android.graphics.Color
+import android.graphics.RectF
 import android.view.Gravity
 import android.view.KeyEvent
 import android.view.MotionEvent
@@ -31,7 +32,7 @@ import kotlin.math.roundToInt
 /** Presentation preferences only. No grant, modifier, draft or queued action. */
 internal data class SessionLayout(val trackpad: Boolean = true, val dev: Boolean = false)
 internal enum class KeyboardMode { OFF, LIVE, COMPOSE }
-internal enum class SessionMenu { MORE, QUALITY, DISPLAY }
+internal enum class SessionMenu { MORE, QUALITY, DISPLAY, CLIPBOARD }
 
 /** A session owns one secure decoder target and one unscaled input stage.
  * Compose is an independent overlay. Neither chrome nor IME insets enter
@@ -49,7 +50,20 @@ internal class SessionScreen(
         setBackgroundColor(colors.canvas)
         isSaveFromParentEnabled = false
     }
-    private val content = FrameLayout(context)
+    private val dockFrame = RectF()
+    private var cursor: Pair<Double, Double>? = null
+    private var restoredAtEdge = false
+    private val content = object : FrameLayout(context) {
+        private var throughDock = false
+        override fun dispatchTouchEvent(event: MotionEvent): Boolean {
+            // Decide on down, before Compose can claim a disabled button.
+            // A drag stays with its original target through the entire fade.
+            if (event.actionMasked == MotionEvent.ACTION_DOWN) {
+                throughDock = dockDimmed && dockFrame.contains(event.x, event.y)
+            }
+            return if (throughDock) stage.dispatchTouchEvent(event) else super.dispatchTouchEvent(event)
+        }
+    }
     private val stage: FrameLayout = object : FrameLayout(context) {
         private val secondary = Runnable {
             if (connected && !editing && isAttachedToWindow) pointer.longPress(input)
@@ -103,6 +117,8 @@ internal class SessionScreen(
     private var stages = ""
     private var coded: String? = null
     private var activeIme = false
+    private var priorHide = false
+    private var liveInput: LiveInput? = null
     var keyboardToken by mutableLongStateOf(0L)
         private set
     private var safe = Insets.NONE
@@ -119,6 +135,8 @@ internal class SessionScreen(
     var canToggle by mutableStateOf(false)
         private set
     var collapsed by mutableStateOf(false)
+        private set
+    var dockDimmed by mutableStateOf(false)
         private set
     var expanded by mutableStateOf(false)
         private set
@@ -183,7 +201,7 @@ internal class SessionScreen(
         zoom = when (pointer.preset) {
             ViewportMode.FIT -> "Fit"
             ViewportMode.READABLE -> "Readable"
-            ViewportMode.ACTUAL -> "1×"
+            ViewportMode.ACTUAL -> "1:1"
             null -> "${(100 * scale).roundToInt()}%"
         }
     }
@@ -195,6 +213,8 @@ internal class SessionScreen(
         val diameter = ui.dp(16)
         stage.addView(marker, FrameLayout.LayoutParams(diameter, diameter, Gravity.TOP or Gravity.START))
         pointer.paint = { point ->
+            cursor = point
+            updateDock()
             if (point == null || point.first !in 0.0..stage.width.toDouble() ||
                 point.second !in 0.0..stage.height.toDouble()) marker.visibility = View.INVISIBLE
             else {
@@ -204,6 +224,7 @@ internal class SessionScreen(
             }
         }
         pointer.collapse = ::collapse
+        pointer.toggleKeyboard = ::toggleKeyboard
         stage.addView(veil, FrameLayout.LayoutParams(MATCH, MATCH))
         stage.addOnLayoutChangeListener { _, left, top, right, bottom, oldLeft, oldTop, oldRight, oldBottom ->
             // Only a real window-size change may resize the decoder target.
@@ -212,7 +233,7 @@ internal class SessionScreen(
                     bottom - top != oldBottom - oldTop)) {
                 screen.holder.setFixedSize(right - left, bottom - top)
             }
-            if (landscape != (stage.width > stage.height)) menu = null
+            if (landscape != (stage.width > stage.height)) openMenu(null)
             landscape = stage.width > stage.height
             pointer.layout(stage.width, stage.height, size, false, input)
         }
@@ -220,6 +241,35 @@ internal class SessionScreen(
         chrome.setContent { SessionChrome(this@SessionScreen) }
         configurePointer()
         access(null, 0u, emptyList())
+    }
+
+    // Both bounds are in the stage's unscaled physical pixels, including
+    // cutouts and edge-to-edge system bars. The grab tab stays independent.
+    fun dockBounds(left: Float, top: Float, right: Float, bottom: Float) {
+        val origin = IntArray(2)
+        content.getLocationInWindow(origin)
+        dockFrame.set(left - origin[0], top - origin[1], right - origin[0], bottom - origin[1])
+        updateDock()
+    }
+
+    fun removeDock() {
+        dockFrame.setEmpty()
+        updateDock()
+    }
+
+    private fun updateDock() {
+        val point = cursor
+        val inside = point != null && dockFrame.contains(point.first.toFloat(), point.second.toFloat())
+        if (!inside) restoredAtEdge = false
+        dockDimmed = inside && !restoredAtEdge && approved && trackpad && !collapsed &&
+            !editing && menu == null
+    }
+
+    fun dockHandle() {
+        if (dockDimmed) {
+            restoredAtEdge = true
+            updateDock()
+        } else collapse()
     }
 
     fun insets(bars: Insets, imeBottom: Int) {
@@ -231,11 +281,20 @@ internal class SessionScreen(
         panel?.setPadding(bars.left, bars.top, bars.right, sheetBottom)
     }
 
-    fun keyboardInsets(ime: Int, dock: Int) {
-        if (!keyboardOpen) return
+    fun keyboardInsets(token: Long, ime: Int, dock: Int) {
+        if (!keyboardOpen || token != keyboardToken) return
         if (activeIme && ime == 0) {
-            release()
-            return
+            // A hide requested for the previous connection can finish after
+            // the new editor has focused. Reassert that editor once, only
+            // during the handoff. Back and explicit dismiss always release.
+            if (priorHide) {
+                priorHide = false
+                activeIme = false
+                liveInput?.show()
+            } else {
+                release()
+                return
+            }
         }
         if (ime > 0) activeIme = true
         pointer.keyboard(ime + dock)
@@ -247,7 +306,7 @@ internal class SessionScreen(
         screen.accessibilityDelegate = object : View.AccessibilityDelegate() {
             override fun onInitializeAccessibilityNodeInfo(host: View, info: AccessibilityNodeInfo) {
                 super.onInitializeAccessibilityNodeInfo(host, info)
-                if (approved && !editing) {
+                if (approved && !editing && menu == null) {
                     info.addAction(AccessibilityNodeInfo.AccessibilityAction(AccessibilityNodeInfo.ACTION_CLICK, "Primary click"))
                     info.addAction(AccessibilityNodeInfo.AccessibilityAction(AccessibilityNodeInfo.ACTION_LONG_CLICK, "Secondary click"))
                 }
@@ -256,7 +315,7 @@ internal class SessionScreen(
     }
 
     private fun activate(secondary: Boolean) {
-        if (!editing && connected) input?.let { pointer.activate(secondary, it) }
+        if (!editing && menu == null && connected) input?.let { pointer.activate(secondary, it) }
     }
 
     fun hardware(event: KeyEvent): Boolean {
@@ -290,9 +349,9 @@ internal class SessionScreen(
     fun cycleZoom() {
         if (!connected || editing) return
         pointer.select(when (pointer.preset) {
-            ViewportMode.FIT -> ViewportMode.READABLE
-            ViewportMode.READABLE -> ViewportMode.ACTUAL
-            else -> ViewportMode.FIT
+            ViewportMode.READABLE -> ViewportMode.FIT
+            ViewportMode.FIT -> ViewportMode.ACTUAL
+            else -> ViewportMode.READABLE
         }, input)
     }
 
@@ -310,7 +369,7 @@ internal class SessionScreen(
     }
 
     fun displays(values: List<Monitor>) {
-        if (menu == SessionMenu.DISPLAY) menu = null
+        if (menu == SessionMenu.DISPLAY) openMenu(null)
         inventory = values
         pointer.logicalWidth = values.firstOrNull { it.isActive }?.logicalWidth?.toInt() ?: 0
     }
@@ -370,10 +429,14 @@ internal class SessionScreen(
     fun openMenu(value: SessionMenu?) {
         if (value != null) release()
         menu = value
+        screen.importantForAccessibility = if (value == null) View.IMPORTANT_FOR_ACCESSIBILITY_AUTO
+            else View.IMPORTANT_FOR_ACCESSIBILITY_NO
+        if (value != null) hud = false
+        updateDock()
     }
 
     fun chooseQuality(id: Int) {
-        menu = null
+        openMenu(null)
         if (!connected || editing || quality == null || id == 1 && !canSharpen) return
         if (quality?.preset?.toInt() != id && input?.selectQuality(id) != true) {
             explain("Video quality unavailable. Check sharing on the Mac.")
@@ -381,7 +444,7 @@ internal class SessionScreen(
     }
 
     fun chooseDisplay(item: Monitor) {
-        menu = null
+        openMenu(null)
         if (!connected || editing || item !in inventory) return
         if (!item.isActive && input?.select(item.displayId) != true) {
             explain("Display unavailable. Check sharing on the Mac.")
@@ -394,7 +457,7 @@ internal class SessionScreen(
 
     fun showReport() {
         if (editing || !connected) return
-        menu = null
+        openMenu(null)
         val values = ui.label("", 16).apply { setTextIsSelectable(true) }
         sheet("Session Report", ui.page(ui.body().apply { add(values) }), ::dismiss)
         report = values
@@ -439,7 +502,7 @@ internal class SessionScreen(
         resize(event.width, event.height)
         access(session, 0u, emptyList())
         veil.visibility = View.GONE
-        route = if (event.wan) "WAN" else "LAN"
+        route = if (event.wan) "Anywhere" else "Wi-Fi"
         soundStatus(event.audio, false)
     }
 
@@ -456,7 +519,7 @@ internal class SessionScreen(
         pointer.frames.fps = if (active?.route == PeerRoute.LAN || (active == null && !wan)) 120 else 60
         val ms = active?.rttMs?.roundToInt() ?: rttMs.toInt()
         highDelay = ms >= 80
-        val link = active?.route?.title() ?: if (wan) "WAN" else "LAN"
+        val link = active?.route?.title() ?: if (wan) "Anywhere" else "Wi-Fi"
         route = "$link · $ms ms"
         routeDescription = when {
             active != null -> "$link, round trip $ms milliseconds, minimum " +
@@ -487,7 +550,7 @@ internal class SessionScreen(
             closeKeyboard()
             pointer.cancel(null)
             pointer.clear()
-            menu = null
+            openMenu(null)
         }
         if (changed !== input) input?.revoke()
         input = changed
@@ -529,15 +592,30 @@ internal class SessionScreen(
     fun tapKey(key: Int) { perform { tap(key) } }
     fun editMacros() { if (held.isNotEmpty()) release() else edit() }
 
-    fun openKeyboard() {
-        if (!approved || editing || keyboardOpen) return
+    fun toggleKeyboard() {
+        if (keyboardOpen) release() else openKeyboard()
+    }
+
+    fun openDraft() {
+        openMenu(null)
+        openKeyboard(KeyboardMode.COMPOSE)
+    }
+
+    fun openKeyboard(mode: KeyboardMode = KeyboardMode.LIVE) {
+        if (!approved || editing || menu != null || keyboardOpen) return
         // Resolve a pending field tap before changing input focus.
         pointer.commitTap()
         release()
-        keyboardToken++
-        keyboard = KeyboardMode.LIVE
+        val token = ++keyboardToken
+        priorHide = numericIme > 0 && mode == KeyboardMode.LIVE
+        if (priorHide) root.postOnAnimation {
+            root.postOnAnimation { if (token == keyboardToken) priorHide = false }
+        }
+        keyboard = mode
         expanded = false
+        collapsed = false
         hud = false
+        updateDock()
     }
 
     fun liveEditor(): LiveInput {
@@ -551,7 +629,7 @@ internal class SessionScreen(
                 draft += text
                 true
             } else perform { type(text) }
-        }, { usage -> perform { softKey(usage) } }, { composing = it }, ::release)
+        }, { usage -> perform { softKey(usage) } }, { composing = it }, ::release).also { liveInput = it }
     }
 
     fun latch(key: Int, time: Long) {
@@ -569,7 +647,10 @@ internal class SessionScreen(
     fun compose() {
         if (!keyboardOpen || !approved) return
         keyboardToken++
+        priorHide = false
         activeIme = false
+        liveInput?.retire()
+        liveInput = null
         pointer.cancel(input)
         input?.release()
         updateKeys()
@@ -589,6 +670,10 @@ internal class SessionScreen(
         if (!keyboardOpen) return
         keyboardToken++
         keyboard = KeyboardMode.OFF
+        liveInput?.retire()
+        liveInput = null
+        priorHide = false
+        updateDock()
         draft = ""
         composing = ""
         activeIme = false
@@ -614,6 +699,7 @@ internal class SessionScreen(
     }
 
     fun back(): Boolean = when {
+        menu != null -> { openMenu(null); true }
         keyboardOpen -> { release(); true }
         hud -> { hud = false; true }
         expanded -> { expand(false); true }
@@ -626,6 +712,7 @@ internal class SessionScreen(
         expanded = false
         hud = false
         collapsed = !collapsed
+        updateDock()
     }
 
     fun expand(open: Boolean) {
@@ -652,6 +739,7 @@ internal class SessionScreen(
             add(body, MATCH, 0, 1f)
         }
         panel = page
+        updateDock()
         content.importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS
         content.descendantFocusability = FrameLayout.FOCUS_BLOCK_DESCENDANTS
         root.addView(page, FrameLayout.LayoutParams(MATCH, MATCH))
@@ -663,6 +751,7 @@ internal class SessionScreen(
         context.getSystemService(InputMethodManager::class.java)?.hideSoftInputFromWindow(old.windowToken, 0)
         root.removeView(old)
         panel = null
+        updateDock()
         report = null
         content.importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_AUTO
         content.descendantFocusability = FrameLayout.FOCUS_AFTER_DESCENDANTS

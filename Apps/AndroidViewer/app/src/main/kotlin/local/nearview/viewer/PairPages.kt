@@ -37,7 +37,7 @@ internal class PairPages(private val ui: Ui) {
             setSelectAllOnFocus(true)
         }
         val code = if (manual) ui.field("Mac fingerprint", "Eight groups of four characters", 96)
-            else ui.field("Pairing code", "nearview://pair/…", 2800, true)
+            else ui.field("Pairing code", "One-time code", 2800, true)
         val title = if (manual) "Enter host details" else "Enter pairing code"
         val help = if (manual) "Use the address and fingerprint shown by Nearview Host. Add this viewer’s fingerprint on the Mac."
             else "Paste the one-time code shown by Nearview Host. A code expires after two minutes."
@@ -199,14 +199,14 @@ internal class PairPages(private val ui: Ui) {
             result.visibility = View.GONE
             error.visibility = View.GONE
             description.text = when (selected) {
-                0 -> "Try a direct connection first. n0 publishes the endpoint ID and relay. Traffic stays encrypted."
-                1 -> "Use the private address in the code. No public lookup or relay. Both devices need a reachable direct route."
+                0 -> "Try a direct connection first. Public discovery shares a device ID and relay address. Your session stays encrypted."
+                1 -> "Connect privately on the same network without public discovery or a relay."
                 else -> "Check each relay before pairing. Enter up to eight trusted HTTPS origins, one per line. Testing contacts them."
             }
         }
         if (current.startsWith("https://")) input.setText(current)
         group.check(group.getChildAt(choices.indexOf(relayName(current))).id)
-        ui.labeled(body, "Relay policy", group)
+        ui.labeled(body, "Connection", group)
         body.add(input, top = 6)
         body.add(description, top = 8)
         body.add(test, top = 8)
@@ -238,8 +238,8 @@ internal class PairPages(private val ui: Ui) {
     }
 
     fun relay(current: String, cancel: () -> Unit, save: (String) -> Unit): View {
-        val page = heading("Connection", "Choose how to reach your paired Mac.", cancel)
-        return relayForm(page, current, "Save relay policy", save)
+        val page = heading("Relay Settings", "Choose how to reach your paired Mac.", cancel)
+        return relayForm(page, current, "Save", save)
     }
 
     fun waitForApproval(viewer: String, cancel: () -> Unit): View =

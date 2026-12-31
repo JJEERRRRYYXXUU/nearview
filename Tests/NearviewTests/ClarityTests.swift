@@ -273,7 +273,7 @@ extension VerificationTests {
         let source = try SyntheticFrameSource(VideoSpec()).frame(id: 3)
         let output = try renderer.target(width: 1170, height: 2532)
         let bounds = CGRect(x: 0, y: 0, width: 390, height: 844)
-        let obsidian: [UInt8] = [17, 13, 11, 255]
+        let slateBGRA: [UInt8] = [23, 17, 14, 255]  // #0E1117 in the Metal target
         func pixel(_ x: Int, _ y: Int) -> [UInt8] {
             var result = [UInt8](repeating: 0, count: 4)
             output.getBytes(&result, bytesPerRow: 4, from: MTLRegionMake2D(x, y, 1, 1), mipmapLevel: 0)
@@ -288,13 +288,13 @@ extension VerificationTests {
             #expect(view.pixels == CGSize(width: output.width, height: output.height))
             #expect(try renderer.draw(source, to: output, trace: nil, wait: true, layout: view))
             for column in [0, 400, 1169] {
-                #expect(pixel(column, y * 3 - 1) == obsidian)
-                #expect(pixel(column, y * 3 + 1080) == obsidian)
+                #expect(pixel(column, y * 3 - 1) == slateBGRA)
+                #expect(pixel(column, y * 3 + 1080) == slateBGRA)
             }
             let current = (3...5).map { pixel(80 + 110 * $0 + x * 3, 112 + y * 3) }
             if markers.isEmpty {
                 markers = current
-                #expect(!markers.contains(obsidian))
+                #expect(!markers.contains(slateBGRA))
                 #expect(markers[0] != markers[1])
             } else {
                 #expect(current == markers)

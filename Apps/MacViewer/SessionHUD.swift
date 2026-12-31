@@ -21,7 +21,7 @@ private struct ViewerMenuItems: View {
         Button("Show Session Controls") { model.chrome.reveal() }
             .keyboardShortcut("t", modifiers: [.option, .command])
             .disabled(model.geometry == nil)
-        Button(model.interactive ? "Switch to View Only" : "Resume Interactive", action: model.toggleInput)
+        Button(model.interactive ? "Switch to View" : "Resume Control", action: model.toggleInput)
             .disabled(!model.canToggleInput)
         Divider()
         ReportMenuItem(model.reports)
@@ -108,10 +108,10 @@ struct TelemetryHUD: View {
                 HStack(spacing: 8) {
                     Text("VSync \(mode.label)")
                     Label(
-                        model.interactive ? "Interactive" : "View Only",
+                        model.interactive ? "Control" : "View",
                         systemImage: model.interactive ? "cursorarrow.rays" : "lock.fill"
                     )
-                    .foregroundStyle(model.interactive ? NearviewStyle.action : Color.white)
+                    .foregroundStyle(model.interactive ? NearviewStyle.controlFill : Color.white)
                 }
             }
             .fixedSize()

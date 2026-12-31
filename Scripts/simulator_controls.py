@@ -23,8 +23,11 @@ def main():
     parser.add_argument("--precision", action="store_true", help="Exercise displays, pinch, tap and keyboard release")
     parser.add_argument("--metal-parity", action="store_true", help="Measure actual Retina drawables across control modes")
     parser.add_argument("--pan-probe", action="store_true", help="Check pan reversal and sample native display callbacks")
+    parser.add_argument("--rapid", action="store_true", help="Stress the native keyboard across ten rapid reversals")
+    parser.add_argument("--keyboard-cycles", action="store_true", help="Tap a system key and lock Command in each of ten presentations")
+    parser.add_argument("--dock", action="store_true", help="Test real gesture, cursor pass-through and dock geometry")
     args = parser.parse_args()
-    if sum([args.precision, args.p2p, args.metal_parity, args.pan_probe]) > 1:
+    if sum([args.precision, args.p2p, args.metal_parity, args.pan_probe, args.rapid, args.keyboard_cycles, args.dock]) > 1:
         parser.error("Choose one fixture at a time")
     OUT.mkdir(exist_ok=True, parents=True)
     model = "com.apple.CoreSimulator.SimDeviceType." + args.model.replace(" ", "-")
@@ -52,6 +55,12 @@ def main():
                 test = "testDirectSetup"
             elif args.metal_parity:
                 test = "testMetalParity"
+            elif args.dock:
+                test = "testDockProximity"
+            elif args.keyboard_cycles:
+                test = "testKeyboardCycles"
+            elif args.rapid:
+                test = "testRapidKeyboard"
             elif args.pan_probe:
                 test = "testPanProbe"
             elif args.precision:

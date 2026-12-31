@@ -8,6 +8,18 @@ import SharedProtocol
 import SwiftUI
 import TransportCore
 
+enum HostSheet: String, Identifiable {
+    case pair, verify, settings, relay
+    var id: String { rawValue }
+}
+
+struct HostChoice: Identifiable {
+    let id: UInt32
+    let label: String
+    let resolution: String
+    var windowOwner: pid_t?
+}
+
 enum SourceMode: String, CaseIterable {
     case display = "Display"
     case window = "Window"
@@ -23,20 +35,55 @@ enum SourceMode: String, CaseIterable {
         self.reports = reports ?? SessionReports(.host)
         self.permissions = permissions ?? .current()
     }
-    func refreshPermissions() { permissions = .current() }
+    @Published var sheet: HostSheet?
+    @Published var choices: [HostChoice] = []
+    @Published var liveResolution: String?
+    let preview = SourcePreview()
+    private var catalogLoad: Task<Void, Never>?
+
+    func refreshPermissions() {
+        let latest = HostPermissions.current()
+        if latest != permissions {
+            clearPreview()
+            permissions = latest
+            if !latest.screen {
+                content = nil
+                choices = []
+                selected = 0
+            } else if choices.isEmpty && !active { readDisplays() }
+        }
+    }
+    func openPermission(screen: Bool) {
+        let section = screen ? "Privacy_ScreenCapture" : "Privacy_Accessibility"
+        guard let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?" + section),
+              NSWorkspace.shared.open(url) else {
+            error = "Open Privacy & Security in System Settings and allow access for Nearview Host."
+            return
+        }
+    }
+    func openPairing(_ model: Pairing) {
+        guard dashboard(model).canPair else { return }
+        sheet = .pair
+    }
+    func clearPreview() {
+        if catalogLoad != nil && !active && target == nil { selected = 0 }
+        catalogLoad?.cancel()
+        catalogLoad = nil
+        loading = false
+        preview.clear()
+    }
     func installStatusItem(_ pairing: Pairing, open: @escaping () -> Void) {
         if statusItem == nil { statusItem = HostStatusItem(self, pairing: pairing, open: open) }
     }
     func dashboard(_ pairing: Pairing) -> HostDashboard {
         HostDashboard(active: active, viewing: viewing, interactive: interactive, returning: returning,
                       authorized: canRevoke,
-                      canPair: !pairing.busy && pairing.saved == nil && pairing.validPolicy && !pairing.removalFailed)
+                      canPair: !pairing.busy)
     }
-    @Published var mode = SourceMode.window
+    @Published var mode = SourceMode.display
     @Published var content: SCShareableContent?
     @Published var selected: UInt32 = 0
     @Published var allowDisplaySwitching = false
-    @Published var catalog: DisplayInventory?
     @Published var activeDisplay: String?
     @Published var loading = false
     @Published var active = false
@@ -66,12 +113,13 @@ enum SourceMode: String, CaseIterable {
                 }
                 self.keepInteractive = value
                 self.remembered = self.sharing?.keepsInteractive == true
-            } catch { self.error = "Use this Mac to change Interactive approval." }
+            } catch { self.error = "Use this Mac to change Control approval." }
         })
     }
     func viewOnly() {
         sharing?.forgetInteractive()
         control?.revoke(.local)
+        clearPreview()
         remembered = false
         interactive = false
         viewerPaused = false
@@ -108,32 +156,127 @@ enum SourceMode: String, CaseIterable {
         case .window: return content?.windows.first { $0.windowID == selected }.map(CaptureSelection.window)
         }
     }
-    var selectedSource: Bool { target != nil }
-    func loadSources() {
-        guard !loading, !active else { return }
-        loading = true
+    var source: HostChoice? { choices.first { $0.id == selected } }
+    var previewSource: SourcePreview.Source? {
+        guard selected != 0 else { return nil }
+        if mode == .window { return .window(selected) }
+        if active, viewing, let publisher, publisher.negotiated.contains(.multiDisplay) {
+            return publisher.previewDisplayID.map(SourcePreview.Source.display)
+        }
+        return .display(selected)
+    }
+
+    /// The initial list needs only display geometry. Never read windows or
+    /// capture pixels until the owner asks for a specific source.
+    func readDisplays() {
+        guard mode == .display, !active, permissions.screen else { return }
+        choices = NSScreen.screens.enumerated().compactMap { index, screen in
+            guard let number = screen.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? NSNumber
+            else { return nil }
+            let id = number.uint32Value
+            let label = "Display \(index + 1)" + (CGDisplayIsBuiltin(id) != 0 ? " (Built-in)" : "")
+            let size = screen.convertRectToBacking(screen.frame).size
+            return HostChoice(id: id, label: label, resolution: "\(Int(size.width)) × \(Int(size.height))")
+        }
+        if source == nil { selected = 0 }
+    }
+    func changeMode(_ value: SourceMode) {
+        guard !active, mode != value else { return }
+        clearPreview()
+        selected = 0
+        mode = value
+        content = nil
         error = ""
         allowDisplaySwitching = false
-        catalog = nil
-        selected = 0
-        Task {
-            defer { loading = false; refreshPermissions() }
-            do {
-                let available = try await SCShareableContent.excludingDesktopWindows(true, onScreenWindowsOnly: true)
-                content = available
-                catalog = try? CaptureSelection.catalog(available.displays)
-            } catch {
-                reports.begin(SessionMetrics())
-                reports.finish(.fault(.unauthorized))
-                self.error = "Allow Screen Recording for Nearview Host in Privacy & Security, then reopen this app."
+        choices = []
+        if mode == .display { readDisplays() }
+        else { loadSources() }
+    }
+    func chooseSource(_ value: UInt32) {
+        guard !active, choices.contains(where: { $0.id == value }), NSApp.isActive, SessionGuard.onConsole,
+              CGPreflightScreenCaptureAccess() else { return }
+        clearPreview()
+        selected = value
+        allowDisplaySwitching = false
+        loadSources()
+    }
+    func screensChanged() {
+        clearPreview()
+        if !active && mode == .display {
+            selected = 0
+            content = nil
+            allowDisplaySwitching = false
+            readDisplays()
+        }
+    }
+    func loadSources() {
+        guard !loading, permissions.screen, NSApp.isActive, SessionGuard.onConsole,
+            CGPreflightScreenCaptureAccess(), !active || viewing else { return }
+        clearPreview()
+        loading = true
+        error = ""
+        let request = previewSource
+        let windowOwner = source?.windowOwner
+        catalogLoad = Task { [weak self] in
+            let available = try? await SCShareableContent.excludingDesktopWindows(true, onScreenWindowsOnly: true)
+            guard !Task.isCancelled else { return }
+            self?.applyCatalog(available, for: request, windowOwner: windowOwner)
+        }
+    }
+    private func applyCatalog(_ available: SCShareableContent?, for requested: SourcePreview.Source?,
+                              windowOwner: pid_t?) {
+        catalogLoad = nil
+        loading = false
+        guard NSApp.isActive, SessionGuard.onConsole, CGPreflightScreenCaptureAccess() else {
+            clearPreview()
+            refreshPermissions()
+            return
+        }
+        guard let available else {
+            if !active && target == nil { selected = 0 }
+            clearPreview()
+            error = "Can’t refresh the source. Check Screen Recording permission and try again."
+            return
+        }
+        if case .window(let id) = requested {
+            // A closed window's numeric ID could be reassigned to a different app.
+            guard let windowOwner, let chosen = available.windows.first(where: { $0.windowID == id }),
+                  Self.windowChoice(chosen)?.windowOwner == windowOwner else {
+                if !active {
+                    selected = 0
+                    choices = available.windows.compactMap(Self.windowChoice)
+                    content = available
+                }
+                error = "Window unavailable. Choose a window again."
+                return
             }
         }
+        if !active {
+            content = available
+            if mode == .display { readDisplays() }
+            else { choices = available.windows.compactMap(Self.windowChoice) }
+            if source == nil { selected = 0 }
+        }
+        guard let requested, requested == previewSource else { return }
+        preview.refresh(requested, while: { [weak self] in
+            guard let self else { return false }
+            return self.previewSource == requested && self.permissions.screen && NSApp.isActive
+                && SessionGuard.onConsole && CGPreflightScreenCaptureAccess()
+        }, capture: { try await SourcePreview.snapshot(requested, in: available) })
+    }
+    private static func windowChoice(_ window: SCWindow) -> HostChoice? {
+        guard window.isOnScreen, window.windowLayer == 0, let app = window.owningApplication,
+              app.processID != ProcessInfo.processInfo.processIdentifier else { return nil }
+        let label = window.title.flatMap { $0.isEmpty ? nil : $0 } ?? app.applicationName
+        let size = try? CaptureSelection.window(window).backingSize
+        let resolution = size.map { "\($0.width) × \($0.height)" } ?? ""
+        return HostChoice(id: window.windowID, label: label, resolution: resolution, windowOwner: app.processID)
     }
     @Published private(set) var peerMode = false
     private var opening: Task<Void, Never>?
 
     func start(_ pairing: Pairing) {
-        guard !active, !pairing.busy, pairing.validPolicy, let peer = pairing.saved,
+        guard !active, !loading, permissions.screen, !pairing.busy, pairing.validPolicy, let peer = pairing.saved,
             pairing.localPin != nil, let target
         else { return }
         let multiple = allowDisplaySwitching && mode == .display
@@ -221,10 +364,14 @@ enum SourceMode: String, CaseIterable {
         bridge.onPermission = { [weak self, weak pub, weak bridge] _ in
             DispatchQueue.main.async {
                 guard let self, let pub, self.publisher === pub, self.viewing else { return }
+                if (self.interactive && bridge?.interactive != true)
+                    || (self.canRevoke && bridge?.hostInteractiveAuthorized != true) {
+                    self.clearPreview()
+                }
                 self.interactive = bridge?.interactive == true
                 self.remembered = self.sharing?.keepsInteractive == true
                 self.viewerPaused = self.control?.hostInteractiveAuthorized == true && !self.interactive
-                self.status = self.interactive ? "Interactive" : (self.viewerPaused ? "Viewer paused" : "View Only")
+                self.status = self.interactive ? "Control" : (self.viewerPaused ? "Viewer paused" : "View Only")
             }
         }
         bridge.onCriticalCutoff = { [weak self, weak pub] reason in
@@ -236,6 +383,7 @@ enum SourceMode: String, CaseIterable {
         pub.onActiveDisplay = { [weak self, weak pub] label in
             DispatchQueue.main.async {
                 guard let self, let pub, self.publisher === pub else { return }
+                if self.activeDisplay != label { self.clearPreview() }
                 self.activeDisplay = label
             }
         }
@@ -247,7 +395,7 @@ enum SourceMode: String, CaseIterable {
                 self.returning = true
                 self.interactive = self.control?.interactive == true
                 self.viewerPaused = self.control?.hostInteractiveAuthorized == true && !self.interactive
-                self.status = self.interactive ? "Interactive" : (self.viewerPaused ? "Viewer paused" : "View Only")
+                self.status = self.interactive ? "Control" : (self.viewerPaused ? "Viewer paused" : "View Only")
                 self.supportsReturn = pub.negotiated.contains(.sessionStateV1)
                 self.canControl = pub.acceptsInput && self.mode == .display && (self.peerMode || !self.lan.loopback)
             }
@@ -268,6 +416,8 @@ enum SourceMode: String, CaseIterable {
         }
     }
     private func clearViewer() {
+        clearPreview()
+        liveResolution = nil
         tools.detach()
         route = nil
         audioStatus = "Off"
@@ -303,6 +453,8 @@ enum SourceMode: String, CaseIterable {
             audioStatus = publisher.negotiated.contains(.audioOpusV1) ? "Unavailable" : "Off"
         }
         let activeSpec = publisher.publishedSpec
+        let resolution = "\(activeSpec.width) × \(activeSpec.height)"
+        if resolution != liveResolution { liveResolution = resolution }
         let hw = publisher.hardware.map { $0 ? "Hardware" : "Software" } ?? "Encoder unconfirmed"
         details =
             "\(activeSpec.codecLabel) · \(hw) · \(activeSpec.width) × \(activeSpec.height) · \(trace.total(.encoded)) encoded · \(publisher.dropped) skipped"
@@ -357,6 +509,7 @@ enum SourceMode: String, CaseIterable {
         control?.revoke(cutoff)
         old?.stop()
         clearViewer()
+        sheet = nil
         returning = false
         keepInteractive = true
         remembered = false
@@ -398,24 +551,13 @@ enum SourceMode: String, CaseIterable {
         badge.titlebarAppearsTransparent = true
         badge.level = .statusBar
         badge.hidesOnDeactivate = false
+        badge.worksWhenModal = true
         badge.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .stationary]
         badge.isMovable = false
         badge.contentView = IndicatorView(rootView: StopBar(owner: self))
         positionIndicator(badge)
         badge.orderFrontRegardless()
         panel = badge
-    }
-}
-private struct StopStyle: ButtonStyle {
-    func makeBody(configuration: Configuration) -> some View {
-        configuration.label
-            .font(.headline)
-            .foregroundStyle(Color.white)
-            .padding(.horizontal, 15).frame(minHeight: 32)
-            .background(
-                Color(red: 0.78, green: 0.1, blue: 0.11).opacity(configuration.isPressed ? 0.78 : 1), in: Capsule()
-            )
-            .contentShape(Capsule())
     }
 }
 /// The safety control must work without first activating a background host.
@@ -428,9 +570,11 @@ struct StopBar: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 4) {
             HStack {
-                Image(systemName: owner.interactive ? "cursorarrow.rays" : "display")
-                    .foregroundStyle(owner.canRevoke ? Color.orange : Color.accentColor)
-                    .font(.title3).accessibilityHidden(true)
+                Image(systemName: owner.canRevoke ? "cursorarrow.rays" : "display")
+                    .font(.title3).frame(width: 26, height: 26)
+                    .foregroundStyle(owner.canRevoke ? NearviewStyle.canvas : NearviewStyle.studioLive)
+                    .background(owner.canRevoke ? NearviewStyle.controlFill : .clear, in: Circle())
+                    .accessibilityHidden(true)
                 VStack(alignment: .leading, spacing: 1) {
                     Text(owner.status).font(.headline).lineLimit(1).minimumScaleFactor(0.86)
                     if let display = owner.activeDisplay { Text(display).font(.callout).lineLimit(1) }
@@ -439,111 +583,362 @@ struct StopBar: View {
                 if owner.canRevoke {
                     Button("View Only", action: owner.viewOnly).accessibilityLabel("Switch to View Only")
                 }
-                Button("Stop") { owner.stop() }.buttonStyle(StopStyle()).accessibilityHint("Ends viewing and control")
+                Button { owner.stop() } label: { Label("Stop", systemImage: "stop.fill") }
+                    .buttonStyle(DesktopAction(.stop)).accessibilityHint("Ends viewing and control")
             }
             if owner.canRevoke && (owner.supportsReturn || owner.remembered) {
-                Toggle("Keep Interactive across reconnects", isOn: owner.keepBinding)
+                Toggle("Keep Control on Reconnect", isOn: owner.keepBinding)
                     .toggleStyle(.checkbox)
             } else {
-                Text("New connections start in View Only").font(.callout).foregroundStyle(.secondary)
+                Text("Starts in View Only").font(.callout).foregroundStyle(.secondary)
             }
         }.padding(.horizontal, 16).frame(width: 402, height: 78).background(Color(nsColor: .windowBackgroundColor))
     }
 }
-private struct HostSession: View {
+private struct SourceThumbnail: View {
     @ObservedObject var model: HostModel
-    private var scope: String {
-        if model.viewerPaused { return "The viewer paused control. Choose View Only to revoke the grant." }
-        if model.remembered { return "This viewer can control any app until you choose View Only or Stop." }
-        if model.supportsReturn && model.keepInteractive {
-            return "Interactive allows keyboard and pointer access to all apps, including after reconnecting."
-        }
-        return "Control ends on disconnect, display change or after five minutes."
+    @ObservedObject var preview: SourcePreview
+
+    private var title: String {
+        if !model.permissions.screen { return "Screen access needed" }
+        if model.loading || preview.phase == .loading { return "Refreshing…" }
+        if preview.phase == .unavailable { return "Preview unavailable" }
+        if model.source == nil { return model.mode == .display ? "Choose a display" : "Choose a window" }
+        if model.active && !model.viewing { return "Waiting for viewer" }
+        return "Refresh preview"
     }
+    var body: some View {
+        ZStack {
+            NearviewStyle.canvas
+            if let image = preview.image, preview.source == model.previewSource, model.permissions.screen {
+                Image(decorative: image, scale: 1).resizable().aspectRatio(contentMode: .fit)
+                    .accessibilityHidden(true)
+            } else {
+                VStack(spacing: 12) {
+                    Image(systemName: model.permissions.screen ? (model.mode == .window ? "macwindow" : "display") : "lock")
+                        .font(.system(size: 35, weight: .light)).foregroundStyle(NearviewStyle.action)
+                    Text(title).font(.system(size: 13, weight: .medium)).foregroundStyle(.white)
+                }
+            }
+        }
+        .overlay(alignment: .bottomTrailing) {
+            if let resolution = model.liveResolution ?? model.source?.resolution, !resolution.isEmpty {
+                Text(resolution).font(.system(size: 11, weight: .medium).monospacedDigit())
+                    .padding(.horizontal, 9).padding(.vertical, 5).foregroundStyle(.white)
+                    .background(NearviewStyle.canvas.opacity(0.89), in: Capsule()).padding(9)
+            }
+        }
+        .clipShape(RoundedRectangle(cornerRadius: 10))
+        .accessibilityElement(children: .combine)
+        .accessibilityLabel(preview.image == nil ? title : "Selected source preview")
+        .accessibilityValue(model.liveResolution ?? model.source?.resolution ?? "")
+    }
+}
+
+private struct HostSourceCard: View {
+    @ObservedObject var model: HostModel
+    private var chosen: String {
+        model.activeDisplay ?? model.source?.label ?? (model.mode == .display ? "Choose a display" : "Choose a window")
+    }
+    var body: some View {
+        DesktopCard {
+            VStack(alignment: .leading, spacing: 10) {
+                HStack {
+                    Text("What You’re Sharing").font(.system(size: 16, weight: .semibold))
+                        .accessibilityAddTraits(.isHeader)
+                    Spacer(minLength: 4)
+                    Button(action: model.loadSources) {
+                        Label("Refresh", systemImage: "arrow.clockwise")
+                    }
+                    .buttonStyle(DesktopAction(.link))
+                    .disabled(!model.permissions.screen || model.loading || (model.active && !model.viewing))
+                    .help("Refresh the selected preview and available sources")
+                }
+                SourceThumbnail(model: model, preview: model.preview)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                DesktopSegments("Source type", selection: Binding(get: { model.mode }, set: model.changeMode),
+                                choices: [("Display", "display", .display), ("Window", "macwindow", .window)])
+                    .disabled(model.active || !model.permissions.screen)
+                sourcePicker
+                if model.mode == .display {
+                    feature("Allow display switching", enabled: $model.allowDisplaySwitching,
+                            locked: model.active || model.source == nil)
+                        .help("Includes all current and future displays on this Mac.")
+                } else {
+                    Label("Windows are view only", systemImage: "eye").foregroundStyle(NearviewStyle.studioDetail)
+                }
+                HStack(spacing: 8) {
+                    feature("Share audio", enabled: $model.audioEnabled, locked: model.active)
+                        .help("Includes other apps, never the microphone.")
+                    Spacer()
+                    if model.viewing && model.tools.canSync {
+                        Button { model.sheet = .settings } label: { Label("Clipboard", systemImage: "doc.on.clipboard") }
+                            .buttonStyle(DesktopAction(.link))
+                    }
+                }
+                if !model.error.isEmpty {
+                    Text(model.error).fixedSize(horizontal: false, vertical: true)
+                        .font(.callout.weight(.medium)).foregroundStyle(NearviewStyle.studioDetail)
+                } else {
+                    Text(model.allowDisplaySwitching
+                        ? "All displays, including newly attached ones, are shared. Control can affect any app."
+                        : model.audioEnabled ? "Audio includes other apps. Your microphone stays off."
+                        : "Only the selected source is shared.")
+                        .font(.callout).foregroundStyle(NearviewStyle.studioDetail)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+            }
+        }
+    }
+    @ViewBuilder private func feature(_ label: String, enabled: Binding<Bool>, locked: Bool) -> some View {
+        if locked {
+            Label(label, systemImage: enabled.wrappedValue ? "checkmark.square.fill" : "square")
+                .foregroundStyle(NearviewStyle.studioDetail)
+                .accessibilityValue(enabled.wrappedValue ? "On" : "Off")
+        } else {
+            Toggle(label, isOn: enabled)
+        }
+    }
+    @ViewBuilder private var sourcePicker: some View {
+        if model.active || !model.permissions.screen {
+            sourceLabel(locked: true)
+                .accessibilityElement(children: .combine)
+                .accessibilityLabel("Share source").accessibilityValue(chosen).help(chosen)
+        } else {
+            Menu {
+                if model.choices.isEmpty {
+                    Button("Refresh Sources", action: model.loadSources)
+                } else {
+                    ForEach(model.choices) { item in
+                        Button { model.chooseSource(item.id) } label: {
+                            if model.selected == item.id { Label(item.label, systemImage: "checkmark") }
+                            else { Text(item.label) }
+                        }
+                    }
+                }
+            } label: { sourceLabel(locked: false) }
+                .menuStyle(.button).buttonStyle(.plain).menuIndicator(.hidden)
+                .accessibilityLabel("Share source").accessibilityValue(chosen).help(chosen)
+        }
+    }
+    private func sourceLabel(locked: Bool) -> some View {
+        HStack(spacing: 8) {
+            Image(systemName: model.mode == .display ? "display" : "macwindow")
+            Text(chosen).lineLimit(1).truncationMode(.middle)
+            Spacer(minLength: 2)
+            Image(systemName: locked ? "lock.fill" : "chevron.up.chevron.down")
+                .font(.system(size: 10, weight: .medium))
+        }
+        .padding(.horizontal, 10).frame(maxWidth: .infinity, minHeight: 32)
+        .background(NearviewStyle.studioCanvas, in: RoundedRectangle(cornerRadius: 8))
+        .overlay { RoundedRectangle(cornerRadius: 8).strokeBorder(NearviewStyle.studioBorder) }
+        .contentShape(Rectangle())
+    }
+}
+
+private struct HostHero: View {
+    @ObservedObject var model: HostModel
+    @ObservedObject var pairing: Pairing
+    let roomy: Bool
     private var approval: Binding<Bool> {
         Binding(get: { model.canRevoke }, set: { enabled in
             if !enabled { model.viewOnly() }
             else if !model.canRevoke { model.toggleControl() }
         })
     }
+    private var startHint: String {
+        if pairing.busy { return "Checking pairing…" }
+        if !model.permissions.screen { return "Allow Screen access to share." }
+        if !pairing.validPolicy { return "Check Relay Settings." }
+        if pairing.saved == nil { return "Pair a device to get started." }
+        if model.source == nil { return "Choose what to share." }
+        return "Starts in View Only."
+    }
     var body: some View {
-        DesktopCard {
-            HStack(spacing: 8) {
-                Label(model.activeDisplay ?? model.mode.rawValue, systemImage: "display")
-                    .font(.headline).lineLimit(1).truncationMode(.middle)
-                Spacer(minLength: 0)
-                if let route = model.route {
-                    DesktopBadge(route.rawValue, symbol: "network").fixedSize()
+        DesktopCard(padding: roomy ? 20 : model.active ? 12 : 14) {
+            VStack(alignment: .leading, spacing: roomy ? 12 : model.active ? 6 : 8) {
+                if model.active {
+                    HStack(spacing: 8) {
+                        if model.interactive {
+                            Image(systemName: "cursorarrow.rays").font(.system(size: 14, weight: .semibold))
+                                .foregroundStyle(NearviewStyle.canvas).frame(width: 26, height: 26)
+                                .background(NearviewStyle.controlFill, in: Circle()).accessibilityHidden(true)
+                        }
+                        Text(model.dashboard(pairing).title).font(.system(size: 21, weight: .semibold))
+                            .lineLimit(1).minimumScaleFactor(0.9).accessibilityAddTraits(.isHeader)
+                        Spacer(minLength: 0)
+                        if model.viewing {
+                            DesktopBadge(model.viewerPaused ? "Paused" : "1 viewer", symbol: "person.fill", tone: .live)
+                                .fixedSize()
+                        }
+                    }
+                    if model.viewing || model.canRevoke {
+                        DesktopSegments("Mac approval", selection: approval, control: true, choices: [
+                            ("View Only", "eye", false), ("Control", "cursorarrow.rays", true)
+                        ])
+                        .disabled(!model.canControl && !model.canRevoke)
+                        .help("Control can affect any app. View Only immediately revokes input.")
+                        .accessibilityHint("Control gives the viewer keyboard and pointer access to any app.")
+                        if model.supportsReturn || model.remembered {
+                            Toggle("Keep Control on Reconnect", isOn: model.keepBinding)
+                                .help("Only for the same paired device during this share.")
+                        } else {
+                            Label("Keep Control on Reconnect", systemImage: "lock")
+                                .foregroundStyle(NearviewStyle.studioDetail)
+                                .accessibilityValue("Unavailable with this viewer")
+                        }
+                    } else {
+                        Text(model.returning ? "Capture is paused." : "Connect from your paired device.")
+                            .foregroundStyle(NearviewStyle.studioDetail)
+                    }
+                    Spacer(minLength: 0)
+                    Button { model.stop() } label: { Label("Stop", systemImage: "stop.fill") }
+                        .buttonStyle(DesktopAction(.stop, wide: true)).keyboardShortcut(.cancelAction)
+                        .accessibilityHint("Ends viewing and control")
+                } else {
+                    Spacer(minLength: 0)
+                    HStack(spacing: 12) {
+                        Image(systemName: "display").font(.system(size: 24, weight: .medium))
+                            .foregroundStyle(NearviewStyle.studioAction)
+                            .frame(width: 48, height: 48)
+                            .background(NearviewStyle.studioAction.opacity(0.08), in: Circle())
+                            .accessibilityHidden(true)
+                        VStack(alignment: .leading, spacing: 4) {
+                            Text(model.dashboard(pairing).title).font(.system(size: 22, weight: .semibold))
+                                .accessibilityAddTraits(.isHeader)
+                            Text(startHint).foregroundStyle(NearviewStyle.studioDetail)
+                        }
+                    }
+                    Spacer(minLength: 0)
+                    Button { model.start(pairing) } label: { Label("Start Sharing", systemImage: "play.fill") }
+                        .buttonStyle(DesktopAction(.primary, wide: true)).keyboardShortcut(.defaultAction)
+                        .disabled(!model.permissions.screen || model.source == nil || pairing.saved == nil
+                                  || pairing.busy || !pairing.validPolicy || model.loading || model.sheet != nil)
                 }
-                if model.viewing {
-                    DesktopBadge(model.audioStatus,
-                                 symbol: model.audioStatus == "Live" ? "speaker.wave.2.fill" : "speaker.slash.fill")
-                        .fixedSize().accessibilityLabel("Audio \(model.audioStatus)")
-                }
-            }
-            if model.canControl || model.canRevoke {
-                Picker("Mac approval", selection: approval) {
-                    Text("View Only").tag(false)
-                    Text("Interactive").tag(true)
-                }
-                .pickerStyle(.segmented)
-                .accessibilityHint("Switch to View Only to immediately revoke keyboard and pointer access.")
-                if model.supportsReturn || model.remembered {
-                    Toggle("Keep Interactive across reconnects", isOn: model.keepBinding)
-                }
-                Text(scope).font(.callout).fixedSize(horizontal: false, vertical: true)
-                    .foregroundStyle(Color.primary.opacity(0.78))
-            } else if model.viewing {
-                Label("View Only", systemImage: "eye").font(.headline)
-                Text("Interactive requires a compatible viewer and a remote display share.")
-                    .font(.callout).fixedSize(horizontal: false, vertical: true)
-            }
-            if model.viewing, model.tools.canSync {
-                Divider()
-                ClipboardOptions(model.tools)
             }
         }
     }
 }
 
-private struct DashboardPermissions: View {
+private struct HostDevice: View {
     @ObservedObject var model: HostModel
     @ObservedObject var pairing: Pairing
-    private func permission(_ name: String, allowed: Bool) -> some View {
-        DesktopBadge(name, symbol: allowed ? "checkmark.circle.fill" : "exclamationmark.triangle.fill",
-                     tone: allowed ? .live : .attention)
-            .fixedSize()
-            .help(allowed ? "Allowed" : "Review in Privacy & Security")
-            .accessibilityLabel(name + (allowed ? ", allowed" : ", needs permission"))
+    let roomy: Bool
+    @State private var removing = false
+    private var name: String {
+        if pairing.saved == nil { return pairing.removalFailed ? "Removal Failed" : "Not Paired" }
+        return pairing.savedName.isEmpty ? "Paired Device" : pairing.savedName
     }
     var body: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            HStack {
-                Label("Permissions & Devices", systemImage: "checkmark.shield").font(.headline)
-                Spacer()
-                Button(action: model.refreshPermissions) {
-                    Label("Refresh permissions", systemImage: "arrow.clockwise").labelStyle(.iconOnly)
-                }.buttonStyle(.borderless).help("Refresh permissions")
-            }
-            ViewThatFits(in: .horizontal) {
-                HStack(spacing: 8) { permissions }
-                VStack(alignment: .leading, spacing: 6) { permissions }
-            }
-            if pairing.saved != nil {
-                DesktopDevice(pairing) {
-                    model.stop(.deviceRemoved)
-                    pairing.revoke()
+        DesktopCard(padding: roomy ? 20 : 13) {
+            VStack(alignment: .leading, spacing: roomy ? 15 : 9) {
+                HStack(spacing: 8) {
+                    Image(systemName: "iphone.and.arrow.forward").font(.system(size: 16))
+                        .foregroundStyle(NearviewStyle.studioAction).accessibilityHidden(true)
+                    Text(name).font(.system(size: 14, weight: .semibold)).lineLimit(1).truncationMode(.middle)
+                        .help(name)
+                    Spacer(minLength: 0)
+                    if pairing.saved != nil {
+                        Image(systemName: "checkmark.circle.fill").foregroundStyle(NearviewStyle.studioLive)
+                            .accessibilityLabel("Paired")
+                    }
                 }
-            } else if !model.active {
-                Text("Pairing never starts a share. Each new session begins in View Only.")
-                    .font(.callout).foregroundStyle(Color.primary.opacity(0.78))
+                HStack(spacing: 8) {
+                    Button { model.openPairing(pairing) } label: { Label("Pair Device", systemImage: "plus") }
+                        .buttonStyle(DesktopAction(pairing.saved == nil ? .primary : .secondary))
+                        .disabled(!model.dashboard(pairing).canPair)
+                    if pairing.saved != nil {
+                        Button { model.sheet = .verify } label: { Label("Verify ID", systemImage: "checkmark.shield") }
+                            .buttonStyle(DesktopAction(.link))
+                        Spacer(minLength: 0)
+                        Button(role: .destructive) { removing = true } label: {
+                            Label("Remove", systemImage: "trash")
+                        }.buttonStyle(.plain).font(.system(size: 12, weight: .medium))
+                    }
+                }.fixedSize(horizontal: false, vertical: true)
             }
         }
+        .alert("Remove this device?", isPresented: $removing) {
+            Button("Cancel", role: .cancel) {}
+            Button("Remove", role: .destructive) {
+                model.stop(.deviceRemoved)
+                pairing.revoke()
+            }
+        } message: { Text("This ends any current share. Pair again to reconnect.") }
     }
-    @ViewBuilder private var permissions: some View {
-        permission("Screen Recording", allowed: model.permissions.screen)
-        permission("Accessibility", allowed: model.permissions.accessibility)
-        permission("Event Posting", allowed: model.permissions.posting)
+}
+
+private struct HostNetwork: View {
+    @ObservedObject var model: HostModel
+    @ObservedObject var pairing: Pairing
+    let pairingSheet: Bool
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack(spacing: 6) {
+                Label("Connection", systemImage: "network").font(.headline)
+                Spacer(minLength: 0)
+                if model.active, let route = model.route {
+                    DesktopBadge(route.desktopLabel, symbol: "circle.fill", tone: .live)
+                } else if pairing.direct && pairingSheet {
+                    DesktopBadge("Relay: " + pairing.relay.desktopLabel, symbol: "network")
+                } else if pairing.direct {
+                    Button { model.sheet = .relay } label: {
+                        HStack(spacing: 5) {
+                            Text("Relay: " + pairing.relay.desktopLabel)
+                            Image(systemName: "chevron.down").imageScale(.small)
+                        }.fixedSize()
+                    }.buttonStyle(DesktopAction(.secondary)).clipShape(Capsule())
+                        .disabled(model.active || pairing.busy)
+                } else {
+                    Menu {
+                        ForEach(model.routes, id: \.address) { route in
+                            Button(route.loopback ? "This Mac Only" : route.label + " · " + route.address) {
+                                model.lan = route
+                            }
+                        }
+                        Divider()
+                        Button("Refresh Networks", action: model.refreshInterfaces)
+                    } label: {
+                        Text(model.lan.loopback ? "This Mac" : model.lan.overlay ? "Private" : "Wi-Fi")
+                    }.fixedSize().disabled(model.active || pairing.busy)
+                }
+            }.frame(height: 28)
+            DesktopSegments("Network", selection: Binding(get: { pairing.direct }, set: { choice in
+                pairing.selectDirect(choice)
+                if pairing.direct { model.advertise = false }
+            }), choices: pairing.supportsDirect
+                ? [("Anywhere", "globe", true), ("Local Wi-Fi", "wifi", false)] : [("Local Wi-Fi", "wifi", false)])
+                .disabled(model.active || pairing.busy || pairing.removalFailed)
+                .help("Anywhere can use public discovery and encrypted relay. Local Wi-Fi uses the network you choose.")
+        }
+    }
+}
+
+private struct PermissionBar: View {
+    @ObservedObject var model: HostModel
+    @ViewBuilder private func permission(_ title: String, _ healthy: Bool, screen: Bool) -> some View {
+        if healthy {
+            HStack(spacing: 6) {
+                Circle().fill(NearviewStyle.studioLive).frame(width: 7, height: 7)
+                Text(title)
+            }.accessibilityElement(children: .ignore).accessibilityLabel(title + " allowed")
+        } else {
+            Button { model.openPermission(screen: screen) } label: {
+                Label("Fix " + title, systemImage: "exclamationmark.triangle.fill")
+            }.buttonStyle(DesktopAction(.link))
+                .help(screen ? "Allow Screen Recording, then reopen Nearview Host."
+                             : "Allow Accessibility and event posting for Nearview Host.")
+        }
+    }
+    var body: some View {
+        HStack(spacing: 20) {
+            permission("Screen", model.permissions.screen, screen: true)
+            permission("Control", model.permissions.control, screen: false)
+        }
+        .font(.system(size: 12, weight: .medium)).foregroundStyle(NearviewStyle.studioDetail)
+        .frame(maxWidth: .infinity).frame(height: 30)
+        .background(model.permissions.screen && model.permissions.control ? Color.clear
+                    : NearviewStyle.controlFill.opacity(0.17), in: RoundedRectangle(cornerRadius: 9))
     }
 }
 
@@ -551,210 +946,138 @@ struct HostView: View {
     @Environment(\.openWindow) private var openWindow
     @ObservedObject var model: HostModel
     @ObservedObject var pairing: Pairing
-    @State private var diagnosticsOpen = false
-
-    private var subheading: String {
-        if model.viewing { return model.viewerPaused ? "The viewer has paused control." : "Stop ends viewing and releases held input." }
-        if model.active {
-            if model.returning {
-                return model.remembered ? "Capture paused. This viewer can return with approval."
-                    : "Capture paused. Your paired viewer can return in View Only."
-            }
-            return "Connect from the paired viewer. Capture begins when the viewer joins."
-        }
-        return pairing.saved == nil ? "Pair a viewer, then choose what to share."
-            : "Choose a source to share with your paired viewer."
-    }
     var body: some View {
-        DesktopShell(model.dashboard(pairing).title, subtitle: subheading, icon: "display.2", error: model.error,
-                     liveViewer: model.viewing) {
-            if model.active {
-                HostSession(model: model)
-            } else {
-                DesktopCard {
-                    transport
-                    if pairing.saved == nil {
-                        Divider()
-                        DevicePairing(pairing, active: false, route: model.lan, offersRelaySettings: false) {
-                            pairing.revoke()
-                        }
+        GeometryReader { proxy in
+            let layout = HostStudioLayout(size: proxy.size)
+            let roomy = layout.status.height >= 506 && layout.status.width >= 356
+            HStack(alignment: .top, spacing: HostStudioLayout.gap) {
+                HostSourceCard(model: model).frame(width: layout.source.width, height: layout.source.height)
+                VStack(spacing: roomy ? 14 : 8) {
+                    HostHero(model: model, pairing: pairing, roomy: roomy)
+                        .frame(maxHeight: roomy ? 226 : 194)
+                    HostDevice(model: model, pairing: pairing, roomy: roomy)
+                    DesktopCard(padding: roomy ? 20 : 12) {
+                        HostNetwork(model: model, pairing: pairing, pairingSheet: false)
                     }
-                }
-                source
+                    PermissionBar(model: model)
+                }.frame(width: layout.status.width, height: layout.status.height, alignment: .top)
             }
-            Divider()
-            DashboardPermissions(model: model, pairing: pairing)
-            Divider()
-            diagnostics
-        } actions: {
-            if model.active {
-                DesktopBadge(model.status, symbol: model.interactive ? "cursorarrow.rays" : "circle.fill",
-                             tone: model.interactive ? .control : .live)
-                Spacer(minLength: 0)
-                if model.canRevoke {
-                    Button("View Only", action: model.viewOnly).accessibilityLabel("Switch to View Only")
-                }
-                Button("Stop") { model.stop() }.keyboardShortcut(.cancelAction).buttonStyle(StopStyle())
-            } else {
-                Label("Sharing is off", systemImage: "circle").foregroundStyle(Color.primary.opacity(0.78))
-                Spacer()
-                Button("Start sharing") { model.start(pairing) }
-                    .buttonStyle(.borderedProminent)
-                    .disabled(!model.selectedSource || pairing.saved == nil || pairing.busy || !pairing.validPolicy
-                              || model.loading)
-                    .keyboardShortcut(.defaultAction)
-            }
+            .padding(HostStudioLayout.inset)
         }
+        .frame(minWidth: HostStudioLayout.minimum.width, minHeight: HostStudioLayout.minimum.height)
+        .background(NearviewStyle.studioCanvas)
         .onAppear {
             let show = openWindow
             model.installStatusItem(pairing) { show(id: "host") }
         }
-        .onChange(of: model.active) { _, _ in diagnosticsOpen = false }
-        .toolbar { ToolbarItem(placement: .primaryAction) { ReportButton(model.reports) } }
+        .toolbar {
+            ToolbarItem(placement: .primaryAction) { ReportButton(model.reports) }
+            ToolbarItem(placement: .primaryAction) {
+                Button { model.sheet = .settings } label: {
+                    HStack(spacing: 6) { Image(systemName: "gearshape"); Text("Settings") }.fixedSize()
+                }.keyboardShortcut(",", modifiers: .command).help("Settings")
+            }
+        }
+        .onChange(of: model.sheet) { previous, current in
+            if previous == .pair && current != .pair { pairing.cancelInvitation() }
+        }
+        .sheet(item: $model.sheet) { sheet in
+            switch sheet {
+            case .pair:
+                DesktopSheet("Pair Device", symbol: "qrcode") {
+                    if !pairing.busy {
+                        HostNetwork(model: model, pairing: pairing, pairingSheet: true)
+                    }
+                    DesktopPairing(pairing, route: model.lan)
+                }
+            case .verify:
+                DesktopSheet("Verify ID", symbol: "checkmark.shield", stop: stopAction) {
+                    DesktopDevice(pairing) {
+                        model.stop(.deviceRemoved)
+                        pairing.revoke()
+                    }
+                }
+            case .relay:
+                DesktopSheet("Relay Settings", symbol: "network") { DesktopRelaySettings(pairing, heading: false) }
+            case .settings:
+                DesktopSheet("Settings", symbol: "gearshape", stop: stopAction) {
+                    HostSettings(model: model, pairing: pairing)
+                }
+            }
+        }
     }
-    private var transport: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            HStack {
-                Picker(
-                    "Transport",
-                    selection: Binding(
-                        get: { pairing.direct ? "p2p" : model.lan.address },
-                        set: { address in
-                            pairing.selectDirect(address == "p2p")
-                            if pairing.direct {
-                                model.advertise = false
-                            } else {
-                                model.lan = model.routes.first { $0.address == address } ?? .loopbackOnly
-                            }
-                        })
-                ) {
-                    if pairing.supportsDirect {
-                        Text("Direct P2P (No VPN)").tag("p2p")
-                    }
-                    ForEach(model.routes, id: \.address) { route in
-                        Text(route.loopback ? "This Mac Only" : route.label + " · " + route.address).tag(
-                            route.address)
-                    }
-                }
-                if !pairing.direct {
-                    Button(action: model.refreshInterfaces) {
-                        Image(systemName: "arrow.clockwise")
-                    }.accessibilityLabel("Refresh addresses").help("Refresh addresses")
-                }
+    private var stopAction: (() -> Void)? { model.active ? { model.stop() } : nil }
+}
+
+private struct HostSettings: View {
+    @ObservedObject var model: HostModel
+    @ObservedObject var pairing: Pairing
+    @State private var section = 0
+    var body: some View {
+        DesktopSegments("Settings", selection: $section, choices: [
+            ("Network", "network", 0), ("Sharing", "display", 1), ("Diagnostics", "waveform.path.ecg", 2)
+        ])
+        if section == 0 {
+            if model.viewing && model.tools.canSync {
+                DesktopCard { ClipboardOptions(model.tools) }
             }
             if pairing.direct {
-                RelayPicker(model: pairing)
-            } else if model.lan.loopback {
-                Text(pairing.saved == nil && pairing.supportsDirect
-                     ? "For a pairing code, choose Direct P2P or a private network address."
-                     : "Choose a private network address to share with another device.")
-                    .font(.callout).foregroundStyle(Color.primary.opacity(0.78)).fixedSize(horizontal: false, vertical: true)
-            }
-            if !pairing.direct && !model.lan.loopback && !model.lan.overlay {
-                Toggle("Let iPhone viewers find this address", isOn: $model.advertise)
-                if model.advertise {
-                    Text(
-                        "Bonjour shares this address on the local network until you stop. Pairing is still required."
-                    )
-                    .font(.callout).foregroundStyle(Color.primary.opacity(0.78)).fixedSize(horizontal: false, vertical: true)
-                }
-            }
-        }.disabled(model.active || pairing.busy)
-    }
-    private var source: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            Label("Share a source", systemImage: "macwindow").font(.headline)
-            Picker("Source", selection: $model.mode) {
-                ForEach(SourceMode.allCases, id: \.self) { Text($0.rawValue).tag($0) }
-            }.labelsHidden().pickerStyle(.segmented)
-                .onChange(of: model.mode) { _, _ in
-                    model.allowDisplaySwitching = false
-                    model.selected = 0
-                    model.error = ""
-                }
-            HStack {
-                Picker("Share", selection: $model.selected) {
-                    Text("Choose a source").tag(UInt32(0))
-                    if model.mode == .display {
-                        if let list = model.catalog {
-                            ForEach(list.displays) { d in
-                                Text("\(list.label(for: d)) · \(d.pixelWidth) × \(d.pixelHeight)").tag(d.id)
-                            }
-                        } else {
-                            ForEach(Array((model.content?.displays ?? []).enumerated()), id: \.element.displayID) { i, d in
-                                Text("Display \(i + 1) · \(d.width) × \(d.height)").tag(d.displayID)
-                            }
-                        }
-                    } else {
-                        ForEach(
-                            model.content?.windows.filter { $0.isOnScreen && $0.windowLayer == 0 } ?? [],
-                            id: \.windowID
-                        ) { w in
-                            Text(w.title ?? w.owningApplication?.applicationName ?? "Window \(w.windowID)")
-                                .tag(w.windowID)
-                        }
-                    }
-                }
-                Button(model.loading ? "Loading…" : "Load sources", action: model.loadSources).disabled(
-                    model.loading)
-            }
-            if model.mode == .display {
-                Toggle("Allow switching between all displays", isOn: $model.allowDisplaySwitching)
-                Text(model.allowDisplaySwitching
-                    ? "Includes displays you connect later. Switching releases held keys and buttons."
-                    : "Only this display is shared.").foregroundStyle(Color.primary.opacity(0.78))
+                DesktopRelaySettings(pairing).disabled(model.active || pairing.busy)
             } else {
-                Text("Windows are always view only.").foregroundStyle(Color.primary.opacity(0.78))
+                DesktopCard {
+                    VStack(alignment: .leading, spacing: 12) {
+                        Label("Local Wi-Fi", systemImage: "wifi").font(.headline)
+                        Picker("Listen on", selection: Binding(get: { model.lan.address }, set: { address in
+                            model.lan = model.routes.first { $0.address == address } ?? .loopbackOnly
+                        })) {
+                            ForEach(model.routes, id: \.address) { route in
+                                Text(route.loopback ? "This Mac Only" : route.label + " · " + route.address).tag(route.address)
+                            }
+                        }
+                        if !model.lan.loopback && !model.lan.overlay {
+                            Toggle("Let iPhone viewers find this Mac", isOn: $model.advertise)
+                            Text("Shares this address on your local network until you stop. Pairing is still required.")
+                                .font(.callout).foregroundStyle(NearviewStyle.studioDetail)
+                        }
+                        Button("Refresh Networks", action: model.refreshInterfaces)
+                    }
+                }.disabled(model.active || pairing.busy)
             }
-            Toggle("Share system audio", isOn: $model.audioEnabled)
-            Text("System audio can include other windows. The microphone stays off.")
-                .font(.callout).foregroundStyle(Color.primary.opacity(0.78)).fixedSize(horizontal: false, vertical: true)
-        }.disabled(model.active || pairing.busy)
-    }
-    private var diagnostics: some View {
-        DisclosureGroup(isExpanded: $diagnosticsOpen) {
-            VStack(alignment: .leading, spacing: 12) {
-                if model.active {
-                    LabeledContent("Source", value: model.activeDisplay ?? model.mode.rawValue)
-                    LabeledContent("Connection", value: model.route?.rawValue ??
-                                   (model.peerMode ? "Direct P2P policy" : model.lan.label))
-                    if !model.peerMode { LabeledContent("Address", value: model.lan.address).monospacedDigit() }
-                    if !model.details.isEmpty {
-                        Text(model.details).monospacedDigit().textSelection(.enabled)
+        } else if section == 1 {
+            DesktopCard {
+                VStack(alignment: .leading, spacing: 12) {
+                    Picker("Encoder", selection: $model.preset) {
+                        Text("Automatic").tag(nil as MediaPreset?)
+                        Text("H.264 RealTime").tag(Optional(MediaPreset.h264Realtime))
+                        Text("H.264 Low Latency").tag(Optional(MediaPreset.h264LowLatency))
+                        Text("HEVC RealTime").tag(Optional(MediaPreset.hevcRealtime))
+                        Text("HEVC Low Latency").tag(Optional(MediaPreset.hevcLowLatency))
+                    }
+                    Picker("Bitrate ceiling", selection: $model.mbps) {
+                        ForEach(VideoSpec.ladder, id: \.self) { Text("\($0) Mb/s").tag($0) }
+                    }
+                    Toggle("Full range (420f)", isOn: $model.full).disabled(model.bgra)
+                    Toggle("BGRA comparison", isOn: $model.bgra).disabled(model.full)
+                    Toggle("Save timing trace locally", isOn: $model.record)
+                    Text("Automatic prefers HEVC for supported long-distance sessions. Viewers can adjust quality within the limit.")
+                        .font(.callout).foregroundStyle(NearviewStyle.studioDetail)
+                }
+            }.disabled(model.active)
+        } else {
+            DesktopCard {
+                VStack(alignment: .leading, spacing: 10) {
+                    LabeledContent("Screen Recording", value: model.permissions.screen ? "Allowed" : "Required")
+                    LabeledContent("Accessibility", value: model.permissions.accessibility ? "Allowed" : "Required")
+                    LabeledContent("Event Posting", value: model.permissions.posting ? "Allowed" : "Required")
+                    if model.active {
+                        Divider()
+                        LabeledContent("Connection", value: model.route?.desktopLabel ?? (model.peerMode ? "Anywhere" : model.lan.label))
+                        Text(model.details).font(.callout).monospacedDigit().textSelection(.enabled)
                             .fixedSize(horizontal: false, vertical: true)
                     }
-                } else {
-                    Text("Viewers can change video quality within your bitrate ceiling.")
-                        .font(.callout)
-                    VStack(alignment: .leading, spacing: 12) {
-                        Picker("Encoder", selection: $model.preset) {
-                            Text("Automatic").tag(nil as MediaPreset?)
-                            Text("H.264 RealTime").tag(Optional(MediaPreset.h264Realtime))
-                            Text("H.264 Low Latency").tag(Optional(MediaPreset.h264LowLatency))
-                            Text("HEVC RealTime").tag(Optional(MediaPreset.hevcRealtime))
-                            Text("HEVC Low Latency").tag(Optional(MediaPreset.hevcLowLatency))
-                        }
-                        if model.preset == nil {
-                            Text("Automatic uses H.264 on LAN and prefers HEVC on supported overlay connections.")
-                                .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
-                        } else if model.preset?.lowLatency == true {
-                            Text("WAN connections use RealTime to limit bursts.")
-                                .font(.callout).foregroundStyle(.secondary)
-                        }
-                        Picker("Bitrate ceiling", selection: $model.mbps) {
-                            ForEach(VideoSpec.ladder, id: \.self) { Text("\($0) Mb/s").tag($0) }
-                        }
-                        Toggle("Full range (420f)", isOn: $model.full).disabled(model.bgra)
-                        Toggle("BGRA live comparison", isOn: $model.bgra).disabled(
-                            model.full)
-                        Toggle("Save timing trace locally", isOn: $model.record)
-                    }.padding(.top, 12).disabled(model.active)
+                    ReportButton(model.reports)
                 }
-                Button("Export Session Report", action: model.reports.export)
-                    .help(model.reports.hint)
-            }.padding(.top, 12)
-        } label: {
-            Label("Diagnostics & Session Report", systemImage: "waveform.path.ecg").font(.headline)
+            }
         }
     }
 }

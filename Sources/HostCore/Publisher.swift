@@ -120,6 +120,8 @@ public final class Publisher: @unchecked Sendable {
     public var onTick: ((UInt64) -> Void)?
     public var hardware: Bool? { encoder.hardware }
     public var spec: VideoSpec { encoder.spec }
+    /// An optional one-shot local preview may only target the currently mapped display.
+    public var previewDisplayID: UInt32? { controlDisplay }
     public var publishedSpec: VideoSpec { state.snapshot.publishedSpec ?? spec }
     public var session: UInt64 { state.snapshot.session }
     public var acceptsInput: Bool { state.snapshot.acceptsInput }

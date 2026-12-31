@@ -29,7 +29,8 @@ def make_project(folder, team, bundle, request, simulator=False, direct=False):
         entry = "PeerSetup.swift" if direct else "Interaction.swift"
         shutil.copyfile(folder / "Tests/Fixtures/Simulator" / entry, folder / "Apps/PhoneViewer/Application.swift")
         if not direct:
-            shutil.copyfile(folder / "Tests/Fixtures/Simulator/PanProbe.swift", folder / "Apps/PhoneViewer/PanProbe.swift")
+            for fixture in ("PanProbe.swift", "RapidKeyboardProbe.swift"):
+                shutil.copyfile(folder / "Tests/Fixtures/Simulator" / fixture, folder / "Apps/PhoneViewer" / fixture)
     previous = Path.cwd()
     try:
         base = runpy.run_path(str(folder / "Scripts/project.py"))

@@ -57,7 +57,7 @@ import TransportCore
     @Published private(set) var canToggleInput = false
     var needsApproval: Bool { offerInput && !canToggleInput && !interactive }
     var inputLabel: String {
-        interactive ? "Interactive" : needsApproval ? "View Only (Approve on Mac)" : "View Only"
+        interactive ? "Control" : needsApproval ? "View (Approve on Mac)" : "View"
     }
     func toggleInput() {
         guard canToggleInput, NSApp.isActive, !minimized, let actions else { return }
@@ -72,7 +72,7 @@ import TransportCore
         !busy && !pairing.busy && pairing.validPolicy && !pairing.removalFailed && pairing.saved != nil
             && (pairing.direct || LAN.validCandidate(host) || host == LAN.loopbackOnly.address)
     }
-    private var access: String { interactive ? "Interactive" : "View Only" }
+    private var access: String { interactive ? "Control" : "View" }
     private var returning = ViewerReturn()
     private var retryTask: Task<Void, Never>?
     private weak var activePairing: Pairing?
@@ -378,205 +378,249 @@ import TransportCore
     }
 }
 
+private enum ViewerSheet: String, Identifiable {
+    case pair, settings, verify, address
+    var id: String { rawValue }
+}
+
 struct MacViewer: View {
     @ObservedObject var model: MacModel
     @ObservedObject var pairing: Pairing
-    @State private var pairingSheet = false
-    @State private var settingsSheet = false
+    @State private var sheet: ViewerSheet?
     @State private var other: Pairing.SavedMac?
+    @State private var settingsSection = 0
+    @State private var pendingControl = false
     @FocusState private var addressFocused: Bool
 
-    private var hasSaved: Bool { pairing.saved != nil || other != nil }
     private var busy: Bool { model.busy || pairing.busy }
+    private var cards: [SavedDesktop] {
+        var result: [SavedDesktop] = []
+        if let pin = pairing.saved {
+            result.append(SavedDesktop(pin: pin, direct: pairing.direct, name: pairing.savedName,
+                                       route: pairing.lastRoute, address: model.host))
+        }
+        if let other {
+            result.append(SavedDesktop(pin: other.pin, direct: other.direct, name: other.card.name,
+                                       route: other.card.route, address: other.card.address))
+        }
+        return result.sorted { $0.direct && !$1.direct }
+    }
     var body: some View {
         if let receiver = model.receiver, let dimensions = model.geometry {
             MacSession(model: model, mailbox: receiver.mailbox, trace: receiver.trace, dimensions: dimensions)
         } else {
-            DesktopShell(
-                hasSaved ? "Saved Macs" : "Connect to a Mac",
-                subtitle: hasSaved ? "Start sharing on the host, then connect here."
-                    : "Pair once with a Mac you trust. Sharing starts in View Only.",
-                icon: "rectangle.on.rectangle", error: model.error
-            ) {
-                if pairing.saved != nil { savedCard.disabled(busy) }
-                if let other { alternateCard(other).disabled(busy) }
-                if pairing.saved == nil { firstRun }
-                if pairing.supportsDirect {
-                    Picker("Connection", selection: Binding(get: { pairing.direct }, set: chooseRoute)) {
-                        Text("Direct P2P (No VPN)").tag(true)
-                        Text("LAN or overlay").tag(false)
+            home
+                .toolbar {
+                    ToolbarItem(placement: .primaryAction) {
+                        Button(action: openPairing) {
+                            HStack(spacing: 6) { Image(systemName: "plus"); Text("Pair Mac") }.fixedSize()
+                        }
+                        .disabled(busy).help("Pair Mac").keyboardShortcut("n", modifiers: [.shift, .command])
                     }
-                    .pickerStyle(.segmented).disabled(busy || pairing.removalFailed)
+                    ToolbarItem(placement: .primaryAction) {
+                        Button { settingsSection = 0; sheet = .settings } label: {
+                            HStack(spacing: 6) { Image(systemName: "gearshape"); Text("Settings") }.fixedSize()
+                        }
+                        .disabled(busy).keyboardShortcut(",", modifiers: .command).help("Settings")
+                    }
                 }
-                if !pairing.notice.isEmpty && pairing.saved == nil {
-                    Text(pairing.notice).font(.callout).fixedSize(horizontal: false, vertical: true)
+                .onAppear { other = pairing.otherMac() }
+                .onChange(of: pairing.saved) { _, _ in other = pairing.otherMac() }
+                .onChange(of: pairing.direct) { _, _ in
+                    other = pairing.otherMac()
+                    model.restoreAddress(pairing)
                 }
-            } actions: {
-                Button { settingsSheet = true } label: {
-                    Label("Settings & Relays", systemImage: "slider.horizontal.3")
+                .onChange(of: sheet) { previous, current in
+                    if previous == .pair && current != .pair { pairing.cancelInvitation() }
                 }
-                .disabled(busy)
+                .sheet(item: $sheet, onDismiss: { other = pairing.otherMac() }) { destination in
+                    sheetContents(destination)
+                }
+        }
+    }
+
+    private var home: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            HStack {
+                Text(cards.isEmpty ? "Connect to a Mac" : "Saved Macs")
+                    .font(.system(size: 22, weight: .semibold)).accessibilityAddTraits(.isHeader)
                 Spacer()
                 if model.busy {
-                    ProgressView().controlSize(.small)
-                    Text(model.status).lineLimit(1)
+                    Text(model.status).foregroundStyle(NearviewStyle.studioDetail)
                     Button("Cancel", action: model.disconnect).keyboardShortcut(.cancelAction)
-                } else {
-                    DesktopBadge(model.status, symbol: "circle")
                 }
             }
-            .toolbar { ToolbarItem(placement: .primaryAction) { ReportButton(model.reports) } }
-            .onAppear { other = pairing.otherMac() }
-            .onChange(of: pairing.saved) { _, pin in
-                other = pairing.otherMac()
-                if pin != nil && pairingSheet { pairingSheet = false }
+            if cards.isEmpty {
+                firstRun.disabled(busy)
+            } else {
+                HStack(alignment: .top, spacing: 16) {
+                    ForEach(cards) { item in
+                        SavedDesktopCard(desktop: item, connect: { connect(item, control: $0) }, manage: {
+                            if select(item) { sheet = .verify }
+                        }, editAddress: {
+                            if select(item) { pendingControl = false; sheet = .address }
+                        }, defaultAction: sheet == nil && (cards.count == 1 || item.direct == pairing.direct))
+                        .disabled(busy || pairing.removalFailed)
+                    }
+                    if cards.count == 1 { additionalMac.disabled(busy) }
+                }.frame(maxHeight: 374)
             }
-            .onChange(of: pairing.direct) { _, _ in
-                other = pairing.otherMac()
-                model.restoreAddress(pairing)
-            }
-            .sheet(isPresented: $pairingSheet, onDismiss: { pairing.cancelInvitation() }) {
-                localSheet("Pair a Mac", dismiss: { pairingSheet = false }) {
-                    DevicePairing(pairing, active: false, setEndpoint: model.setEndpoint) { pairing.revoke() }
-                }
-            }
-            .sheet(isPresented: $settingsSheet) {
-                localSheet("Settings & Relays", dismiss: { settingsSheet = false }) { viewerSettings }
+            if !model.error.isEmpty {
+                Label(model.error, systemImage: "exclamationmark.triangle.fill")
+                    .foregroundStyle(NearviewStyle.studioDetail).font(.callout)
+                    .fixedSize(horizontal: false, vertical: true)
+            } else if !pairing.notice.isEmpty && pairing.saved == nil {
+                Text(pairing.notice).font(.callout).foregroundStyle(NearviewStyle.studioDetail)
             }
         }
-    }
-    private func chooseRoute(_ direct: Bool) {
-        guard !busy else { return }
-        pairing.selectDirect(direct)
-        model.restoreAddress(pairing)
-    }
-    private func localSheet<Content: View>(_ title: String, dismiss: @escaping () -> Void,
-                                           @ViewBuilder content: () -> Content) -> some View {
-        VStack(spacing: 0) {
-            HStack {
-                Text(title).font(.headline)
-                Spacer()
-                Button("Done", action: dismiss).keyboardShortcut(.cancelAction)
-            }.padding(16)
-            Divider()
-            ScrollView {
-                VStack(alignment: .leading, spacing: 16) { content() }
-                    .frame(maxWidth: .infinity, alignment: .leading).padding(20)
-            }
-        }.frame(width: 460, height: 420)
+        .padding(20).frame(maxWidth: 920, maxHeight: 520, alignment: .topLeading)
+        .frame(minWidth: 612, maxWidth: .infinity, minHeight: 394, maxHeight: .infinity, alignment: .top)
+        .background(NearviewStyle.studioCanvas)
     }
     private var firstRun: some View {
-        DesktopCard {
-            Label("Create a code in Nearview Host.", systemImage: "1.circle")
-            Label("Open the QR image or paste the pairing URI.", systemImage: "2.circle")
-            Label("Compare both fingerprints and approve on the Mac.", systemImage: "3.circle")
-            if pairing.removalFailed {
-                Button("Retry removing device", role: .destructive) { pairing.revoke() }
-            } else {
-                Button { pairingSheet = true } label: {
-                    Label("Scan QR or Paste URI…", systemImage: "qrcode.viewfinder")
-                }
-                .controlSize(.large).buttonStyle(.borderedProminent)
-                .keyboardShortcut(.defaultAction)
-            }
+        DesktopCard(padding: 24) {
+            HStack(spacing: 24) {
+                MacEmblem(direct: true).frame(minWidth: 170, maxWidth: 256, maxHeight: 230)
+                VStack(alignment: .leading, spacing: 16) {
+                    Text("Pair your first Mac").font(.system(size: 18, weight: .semibold))
+                    Label("Open Nearview Host on your Mac.", systemImage: "1.circle")
+                    Label("Choose Pair Device.", systemImage: "2.circle")
+                    Label("Scan or paste the code here.", systemImage: "3.circle")
+                    Button(action: openPairing) { Label("Pair Mac", systemImage: "qrcode.viewfinder") }
+                        .buttonStyle(DesktopAction(.primary, wide: true))
+                        .keyboardShortcut(sheet == nil ? .defaultAction : nil)
+                }.frame(maxWidth: .infinity, alignment: .leading)
+            }.frame(maxWidth: .infinity, maxHeight: .infinity)
         }
     }
-    private func cardHeading(name: String, direct: Bool, route: TransportRoute?) -> some View {
-        HStack(spacing: 12) {
-            Image(systemName: "desktopcomputer")
-                .font(.system(size: 25, weight: .medium)).foregroundStyle(.tint)
-                .frame(width: 44, height: 44).accessibilityHidden(true)
-            VStack(alignment: .leading, spacing: 4) {
-                Text(name.isEmpty ? "Paired Mac" : name).font(.headline).lineLimit(1)
-                    .truncationMode(.middle).help(name)
-                if let route {
-                    DesktopBadge(route.rawValue, symbol: "network")
-                        .accessibilityLabel("Last connection, \(route.rawValue)")
-                        .help("Last connection")
+    private var additionalMac: some View {
+        Button(action: openPairing) {
+            VStack(spacing: 12) {
+                Image(systemName: "plus.circle").font(.system(size: 28, weight: .medium))
+                    .foregroundStyle(NearviewStyle.studioAction)
+                Text("Pair Mac").font(.headline)
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .contentShape(Rectangle())
+            .overlay {
+                RoundedRectangle(cornerRadius: 16)
+                    .strokeBorder(NearviewStyle.studioBorder, style: StrokeStyle(lineWidth: 1, dash: [6, 4]))
+            }
+        }.buttonStyle(.plain)
+    }
+    private func openPairing() {
+        guard !busy else { return }
+        if pairing.saved != nil, other == nil, pairing.supportsDirect { chooseRoute(!pairing.direct) }
+        sheet = .pair
+    }
+    private func chooseRoute(_ direct: Bool) {
+        guard !busy, !pairing.removalFailed, direct != pairing.direct else { return }
+        pairing.selectDirect(direct)
+        model.restoreAddress(pairing)
+        other = pairing.otherMac()
+    }
+    private func select(_ item: SavedDesktop) -> Bool {
+        guard !busy, !pairing.removalFailed else { return false }
+        chooseRoute(item.direct)
+        guard pairing.direct == item.direct, pairing.saved == item.pin else {
+            model.error = "Pairing changed. Verify this Mac before connecting."
+            return false
+        }
+        return true
+    }
+    private func connect(_ item: SavedDesktop, control: Bool) {
+        guard select(item) else { return }
+        if !pairing.validPolicy {
+            settingsSection = 0
+            sheet = .settings
+        } else if model.canConnect(pairing) {
+            model.offerInput = control && model.canOfferInput(pairing)
+            model.connect(pairing)
+        } else if !pairing.direct {
+            pendingControl = control
+            sheet = .address
+        }
+    }
+    private func remove() {
+        model.disconnect()
+        model.setEndpoint("", QUICLink.port)
+        pairing.revoke()
+        sheet = nil
+    }
+
+    @ViewBuilder private func sheetContents(_ page: ViewerSheet) -> some View {
+        switch page {
+        case .pair:
+            DesktopSheet("Pair Mac", symbol: "qrcode.viewfinder") {
+                if !pairing.busy { network }
+                DesktopPairing(pairing, setEndpoint: model.setEndpoint)
+            }
+        case .verify:
+            DesktopSheet("Verify ID", symbol: "checkmark.shield") {
+                DesktopDevice(pairing, revoke: remove)
+            }
+        case .address:
+            DesktopSheet("Mac Address", symbol: "network") { addressEditor }
+        case .settings:
+            DesktopSheet("Settings", symbol: "gearshape") {
+                DesktopSegments("Settings", selection: $settingsSection, choices: [
+                    ("Connection", "network", 0), ("Video", "display", 1)
+                ])
+                if settingsSection == 0 {
+                    network
+                    if pairing.direct { DesktopRelaySettings(pairing) }
+                    else { addressEditor }
                 } else {
-                    Text(direct ? "Direct P2P" : "LAN or overlay").font(.callout)
+                    DesktopCard {
+                        VStack(alignment: .leading, spacing: 14) {
+                            Picker("Renderer", selection: $model.path) {
+                                ForEach(RenderPath.allCases) { Text($0.rawValue).tag($0) }
+                            }.pickerStyle(.segmented)
+                            if model.path == .metal {
+                                Toggle("VSync · \(model.syncLabel)", isOn: $model.syncToDisplay)
+                            }
+                            Toggle("Save timing trace locally", isOn: $model.record)
+                            ReportButton(model.reports)
+                        }
+                    }
                 }
             }
         }
     }
-    private var savedCard: some View {
+    @ViewBuilder private var network: some View {
+        if pairing.supportsDirect {
+            DesktopSegments("Network", selection: Binding(get: { pairing.direct }, set: chooseRoute),
+                            choices: [("Anywhere", "globe", true), ("Local Wi-Fi", "wifi", false)])
+                .disabled(pairing.removalFailed)
+        }
+    }
+    private var addressEditor: some View {
         DesktopCard {
-            HStack {
-                cardHeading(name: pairing.savedName, direct: pairing.direct, route: pairing.lastRoute)
-                Spacer(minLength: 4)
-                Button(model.retry ? "Reconnect" : "Connect") { model.connect(pairing) }
-                    .buttonStyle(.borderedProminent).controlSize(.large).keyboardShortcut(.defaultAction)
-                    .disabled(!model.canConnect(pairing))
-            }
-            if !pairing.direct {
+            VStack(alignment: .leading, spacing: 12) {
+                Label("Local Wi-Fi", systemImage: "wifi").font(.headline)
                 HStack {
-                    TextField("Private IP or MagicDNS name", text: $model.host)
-                        .font(.system(.body, design: .monospaced)).textFieldStyle(.roundedBorder).controlSize(.large)
-                        .focused($addressFocused)
-                        .onSubmit { model.connect(pairing) }
+                    TextField("Private address or network name", text: $model.host).controlSize(.large)
+                        .textFieldStyle(.roundedBorder).focused($addressFocused)
                     Button("This Mac") { model.host = LAN.loopbackOnly.address }
                 }
                 if model.host == LAN.loopbackOnly.address {
-                    Text("Same-Mac viewing keeps input off.").font(.callout)
-                } else if !model.host.isEmpty, !LAN.validCandidate(model.host) {
-                    Text("Enter a private IP address or local network name.").font(.callout)
+                    Text("Same-Mac viewing keeps control off.").font(.callout)
+                } else if !model.host.isEmpty && !LAN.validCandidate(model.host) {
+                    Text("Use a private address or local network name.").font(.callout)
                 }
-            }
-            if model.canOfferInput(pairing) {
-                Toggle("Use keyboard and trackpad after host approval", isOn: $model.offerInput)
-                if model.offerInput {
-                    Text("Click the desktop to focus. Escape disconnects. Switching apps releases all held input.")
-                        .font(.callout).fixedSize(horizontal: false, vertical: true)
-                }
-            }
-            DisclosureGroup("Manage this Mac") {
-                DesktopDevice(pairing) {
-                    model.disconnect()
-                    model.setEndpoint("", QUICLink.port)
-                    pairing.revoke()
-                }.padding(.top, 12)
-            }
-        }
-    }
-    private func alternateCard(_ saved: Pairing.SavedMac) -> some View {
-        DesktopCard {
-            HStack {
-                cardHeading(name: saved.card.name, direct: saved.direct, route: saved.card.route)
-                Spacer(minLength: 4)
-                Button("Select") { chooseRoute(saved.direct) }
-                if saved.direct || !saved.card.address.isEmpty {
-                    Button("Connect") {
-                        chooseRoute(saved.direct)
-                        guard pairing.direct == saved.direct, pairing.saved == saved.pin else {
-                            model.error = "Saved pairing changed. Check the fingerprints before connecting."
-                            return
-                        }
+                if sheet == .address {
+                    Toggle("Request control", isOn: $pendingControl).disabled(!model.canOfferInput(pairing))
+                    Button {
+                        model.offerInput = pendingControl && model.canOfferInput(pairing)
+                        sheet = nil
                         model.connect(pairing)
-                    }
-                    .controlSize(.large)
+                    } label: { Label("Connect", systemImage: "arrow.right.circle.fill") }
+                        .buttonStyle(DesktopAction(.primary, wide: true))
+                        .keyboardShortcut(.defaultAction).disabled(!model.canConnect(pairing))
                 }
             }
         }
-    }
-    private var viewerSettings: some View {
-        Group {
-            if pairing.supportsDirect {
-                Picker("Connection", selection: Binding(get: { pairing.direct }, set: chooseRoute)) {
-                    Text("Direct P2P (No VPN)").tag(true)
-                    Text("LAN or overlay").tag(false)
-                }
-                .disabled(pairing.removalFailed)
-                if pairing.direct { RelayPicker(model: pairing) }
-                Divider()
-            }
-            Picker("Renderer", selection: $model.path) {
-                ForEach(RenderPath.allCases) { Text($0.rawValue).tag($0) }
-            }.pickerStyle(.segmented)
-            if model.path == .metal {
-                Toggle("VSync · \(model.syncLabel)", isOn: $model.syncToDisplay)
-            }
-            Toggle("Save timing trace locally", isOn: $model.record)
-        }
+        .onAppear { if sheet == .address { addressFocused = true } }
     }
 }
 
@@ -627,7 +671,7 @@ struct MacSession: View {
             GeometryReader { space in
                 VStack(alignment: .center, spacing: 8) {
                     if model.chrome.visible {
-                        strip(compact: space.size.width < 650, showRoute: space.size.width >= 810)
+                        strip(compact: space.size.width < 580, showRoute: space.size.width >= 740)
                             .localRegion()
                             .focused($toolbarFocused)
                             .onHover { model.chrome.hold(.hover, $0) }
@@ -655,7 +699,9 @@ struct MacSession: View {
         .coordinateSpace(name: "mac-session")
         .onPreferenceChange(LocalRegions.self) { localControls = $0 }
         .onContinuousHover { phase in
-            if case .active(let point) = phase, point.y <= 14, !model.chrome.visible { model.chrome.reveal() }
+            if case .active(let point) = phase, model.chrome.shouldReveal(atTopDistance: point.y) {
+                model.chrome.reveal()
+            }
         }
         .frame(minWidth: 480, minHeight: 320)
         .onChange(of: toolbarFocused) { _, focused in
@@ -692,77 +738,83 @@ struct MacSession: View {
     }
 
     private func strip(compact: Bool, showRoute: Bool) -> some View {
-        HStack(spacing: compact ? 3 : 8) {
+        HStack(spacing: compact ? 4 : 8) {
             role
             if showRoute, let route = model.route {
-                DesktopBadge(route.rawValue, symbol: "network")
+                DesktopBadge(route.desktopLabel, symbol: "network", tone: route == .direct ? .live : .standard)
             }
-            if let list = model.displays { DisplaySwitcher(list, choose: model.selectDisplay) }
+            if let list = model.displays, list.displays.count > 1 {
+                DisplaySwitcher(list, choose: model.selectDisplay)
+            } else {
+                DesktopToolLabel("Display", symbol: "display")
+                    .foregroundStyle(NearviewStyle.action)
+                    .accessibilityValue("One shared display").help("One shared display")
+            }
             if let quality = model.quality {
                 QualitySwitcher(quality) { model.receiver?.selectQuality($0) }
+            } else {
+                DesktopToolLabel("Quality", symbol: "slider.horizontal.3")
+                    .foregroundStyle(NearviewStyle.action)
+                    .accessibilityValue("Set by host").help("Quality is set by the host")
             }
-            SoundAndClipboard(model: model, tools: model.tools, compact: compact)
+            SessionAudio(tools: model.tools)
             Button { model.showHUD.toggle() } label: {
-                Image(systemName: "gauge.with.dots.needle.50percent").foregroundStyle(
-                    model.showHUD ? NearviewStyle.action : .white)
+                DesktopToolLabel("Stats", symbol: "gauge.with.dots.needle.50percent")
+                    .foregroundStyle(model.showHUD ? NearviewStyle.action : .white)
             }
-            .sessionAction("Show Telemetry HUD", help: "Show Telemetry HUD (⌥⌘I)")
+            .sessionAction("Stats", help: "Show statistics (⌥⌘I)")
             .accessibilityValue(model.showHUD ? "Shown" : "Hidden")
-            Button { NSApp.mainWindow?.toggleFullScreen(nil) } label: {
-                Image(systemName: "arrow.up.left.and.arrow.down.right")
+            if !compact {
+                Button { NSApp.mainWindow?.toggleFullScreen(nil) } label: {
+                    DesktopToolLabel("Full Screen", symbol: "arrow.up.left.and.arrow.down.right", width: 68)
+                }
+                .sessionAction("Full Screen", help: "Toggle full screen (⌃⌘F)")
             }
-            .sessionAction("Toggle full screen", help: "Toggle full screen (⌃⌘F)")
+            SessionOptionsButton(model: model, tools: model.tools, compact: compact)
+            Rectangle().fill(.white.opacity(0.24)).frame(width: 1, height: 28)
             Button(role: .destructive, action: model.disconnect) {
-                if compact { Image(systemName: "xmark.circle.fill") }
-                else { Text("Disconnect").fontWeight(.medium) }
+                DesktopToolLabel("Disconnect", symbol: "xmark.circle.fill", width: 70)
+                    .foregroundStyle(NearviewStyle.exit)
             }
             .keyboardShortcut(.cancelAction)
             .sessionAction("Disconnect", help: "Disconnect (Esc)")
-            .foregroundStyle(NearviewStyle.exit)
         }
-        .fixedSize().padding(.horizontal, 10).frame(height: 48)
+        .fixedSize().padding(.leading, 7).padding(.trailing, 14).frame(height: 58)
         .foregroundStyle(.white).buttonStyle(.plain)
-        .background(opaqueControls ? NearviewStyle.canvas : NearviewStyle.panel,
-                    in: RoundedRectangle(cornerRadius: 21))
-        .overlay {
-            RoundedRectangle(cornerRadius: 21).strokeBorder(.white.opacity(0.2)).allowsHitTesting(false)
+        .background {
+            if opaqueControls {
+                Capsule().fill(NearviewStyle.canvas)
+            } else {
+                Capsule().fill(.ultraThinMaterial).overlay { Capsule().fill(NearviewStyle.panel) }
+            }
         }
+        .overlay { Capsule().strokeBorder(.white.opacity(0.2)).allowsHitTesting(false) }
+        .clipShape(Capsule())
         .environment(\.colorScheme, .dark)
     }
     @ViewBuilder private var role: some View {
         if model.canToggleInput {
             Button(action: model.toggleInput) { roleLabel }
-                .accessibilityLabel(model.inputLabel)
-                .help(model.interactive ? "Pause control" : "Resume control")
+                .sessionAction(model.inputLabel, help: model.interactive ? "Pause control" : "Resume control")
         } else {
             roleLabel
                 .accessibilityElement(children: .ignore)
                 .accessibilityLabel(model.inputLabel)
-                .help(model.inputLabel)
+                .help(model.needsApproval ? "Approve control on the Mac" : "View only")
         }
     }
     private var roleLabel: some View {
-        HStack(spacing: 5) {
-            Image(systemName: model.interactive ? "cursorarrow.rays" : model.needsApproval ? "lock.fill" : "eye")
-                .foregroundStyle(model.needsApproval ? NearviewStyle.warning : .white)
-            VStack(alignment: .leading, spacing: 0) {
-                Text(model.interactive ? "Interactive" : "View Only").font(.subheadline.weight(.semibold))
-                if model.needsApproval {
-                    Text("Approve on Mac").font(.caption).foregroundStyle(NearviewStyle.warning)
-                }
-            }
-        }
-        .foregroundStyle(.white)
-        .padding(.horizontal, 10).frame(height: 34)
-        .background(model.interactive ? NearviewStyle.interactive : .white.opacity(0.10), in: Capsule())
-        .contentShape(Capsule())
+        DesktopToolLabel(model.interactive ? "Control" : "View",
+                         symbol: model.interactive ? "cursorarrow.rays" : model.needsApproval ? "lock.fill" : "eye",
+                         width: 68)
+            .foregroundStyle(model.interactive ? NearviewStyle.canvas : model.needsApproval ? NearviewStyle.warning : .white)
+            .background(model.interactive ? NearviewStyle.controlFill : .white.opacity(0.10), in: Capsule())
     }
 }
 
 private struct SessionActionStyle: ButtonStyle {
     func makeBody(configuration: Configuration) -> some View {
         configuration.label
-            .frame(minWidth: 32, minHeight: 34).contentShape(.rect)
             .background(.white.opacity(configuration.isPressed ? 0.16 : 0), in: RoundedRectangle(cornerRadius: 8))
     }
 }
@@ -773,25 +825,33 @@ private extension View {
     }
 }
 
-private struct SoundAndClipboard: View {
+private struct SessionAudio: View {
+    @ObservedObject var tools: SessionTools
+    var body: some View {
+        if tools.hasAudio {
+            Button { tools.muted.toggle() } label: {
+                DesktopToolLabel("Audio", symbol: tools.muted ? "speaker.slash.fill" : "speaker.wave.2.fill")
+            }
+            .sessionAction("Audio", help: tools.muted ? "Unmute audio" : "Mute audio")
+            .accessibilityValue(tools.muted ? "Muted" : "Live")
+        } else {
+            DesktopToolLabel("Audio", symbol: "speaker.slash")
+                .foregroundStyle(NearviewStyle.action)
+                .accessibilityValue("Unavailable").help("Audio is off at the host")
+        }
+    }
+}
+
+private struct SessionOptionsButton: View {
     @ObservedObject var model: MacModel
     @ObservedObject var tools: SessionTools
     let compact: Bool
     var body: some View {
-        Button { tools.muted.toggle() } label: {
-            HStack(spacing: 4) {
-                Image(systemName: !tools.hasAudio || tools.muted ? "speaker.slash.fill" : "speaker.wave.2.fill")
-                if !compact { Text(tools.hasAudio ? tools.muted ? "Muted" : "Live" : "Off").font(.callout) }
-            }
-        }
-        .disabled(!tools.hasAudio)
-        .sessionAction(tools.muted ? "Unmute audio" : "Mute audio", help: tools.hasAudio ? "Mute or unmute" : "Audio off")
-        .accessibilityValue(tools.hasAudio ? tools.muted ? "Muted" : "Live" : "Unavailable")
         Button { model.showOptions.toggle() } label: {
-            Image(systemName: tools.syncing ? "doc.on.clipboard.fill" : "doc.on.clipboard")
+            DesktopToolLabel("More", symbol: "ellipsis.circle")
                 .foregroundStyle(tools.optedIn ? NearviewStyle.action : .white)
         }
-        .sessionAction("Clipboard Sync", help: "Clipboard, volume and session settings")
+        .sessionAction("More", help: "Clipboard, volume and session settings")
         .accessibilityValue(tools.textStatus)
         .popover(isPresented: $model.showOptions, arrowEdge: .bottom) {
             VStack(alignment: .leading, spacing: 12) {
@@ -810,11 +870,14 @@ private struct SoundAndClipboard: View {
                     }
                 }
                 Divider()
-                Toggle("VSync · \(model.syncLabel)", isOn: $model.syncToDisplay).disabled(model.path != .metal)
-                HStack {
-                    Text("Export Session Report")
-                    ReportButton(model.reports)
+                if compact {
+                    Button {
+                        model.showOptions = false
+                        NSApp.mainWindow?.toggleFullScreen(nil)
+                    } label: { Label("Full Screen", systemImage: "arrow.up.left.and.arrow.down.right") }
                 }
+                Toggle("VSync · \(model.syncLabel)", isOn: $model.syncToDisplay).disabled(model.path != .metal)
+                ReportButton(model.reports)
             }
             .padding(16).frame(width: 328).buttonStyle(.automatic)
         }

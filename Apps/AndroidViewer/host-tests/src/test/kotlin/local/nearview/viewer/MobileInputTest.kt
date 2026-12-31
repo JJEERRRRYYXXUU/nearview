@@ -139,6 +139,53 @@ class MobileInputTest {
         assertEquals(2, calls.size)
     }
 
+    @Test fun threeFingerTapIsLocalAndMovementCancellationOrMissingGrantCannotInvokeIt() {
+        val calls = mutableListOf<String>()
+        val wire = Proxy.newProxyInstance(javaClass.classLoader, arrayOf(SessionInterface::class.java)) { _, method, _ ->
+            calls += method.name
+            null
+        } as SessionInterface
+        val input = Controls(wire)
+        val pointer = MobilePointer(2.0) { _, _, _, _, _ -> }
+        pointer.layout(800, 1600, Dimensions(1600, 900), true, input)
+        var changes = 0
+        pointer.toggleKeyboard = { changes++ }
+        fun touch(time: Long, action: Int, n: Int, shift: Int = 0) {
+            val ids = Array(n) { MotionEvent.PointerProperties().apply { id = it } }
+            val coords = Array(n) { MotionEvent.PointerCoords().apply {
+                x = 270f + 100 * it + (it - 1) * shift
+                y = 760f
+            } }
+            val value = MotionEvent.obtain(0L, time, action, n, ids, coords, 0, 0, 1f, 1f, 0, 0,
+                android.view.InputDevice.SOURCE_TOUCHSCREEN, 0)
+            try { pointer.event(value, input) } finally { value.recycle() }
+        }
+        fun gesture(shift: Int = 0, delay: Long = 60, cancel: Boolean = false) {
+            touch(0, MotionEvent.ACTION_DOWN, 1)
+            touch(15, MotionEvent.ACTION_POINTER_DOWN or (1 shl MotionEvent.ACTION_POINTER_INDEX_SHIFT), 2)
+            touch(32, MotionEvent.ACTION_POINTER_DOWN or (2 shl MotionEvent.ACTION_POINTER_INDEX_SHIFT), 3)
+            touch(41, if (cancel) MotionEvent.ACTION_CANCEL else MotionEvent.ACTION_MOVE, 3, shift)
+            touch(delay, MotionEvent.ACTION_POINTER_UP or (2 shl MotionEvent.ACTION_POINTER_INDEX_SHIFT), 3)
+            touch(delay + 12, MotionEvent.ACTION_POINTER_UP or (1 shl MotionEvent.ACTION_POINTER_INDEX_SHIFT), 2)
+            touch(delay + 22, MotionEvent.ACTION_UP, 1)
+            pointer.commitTap()
+        }
+        gesture()
+        assertEquals(0, changes)
+        input.reflect(17u, emptyList())
+        for (mode in listOf(MobilePointer.Mode.TRACKPAD, MobilePointer.Mode.TOUCH)) {
+            pointer.mode(mode, input)
+            val before = changes
+            gesture(shift = 24)
+            gesture(delay = 440)
+            gesture(cancel = true)
+            assertEquals(before, changes)
+            gesture(shift = 5)
+            assertEquals(before + 1, changes)
+        }
+        assertTrue("A local gesture reached the remote", calls.isEmpty())
+    }
+
     @Test fun portraitDefaultsLandscapeResetInsetsAndEdgeRetargetingShareProjection() {
         var visible = DoubleArray(5)
         val pointer = MobilePointer(3.0) { scale, x, y, w, h -> visible = doubleArrayOf(scale, x, y, w, h) }

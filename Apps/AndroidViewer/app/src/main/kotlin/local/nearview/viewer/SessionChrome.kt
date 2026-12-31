@@ -1,8 +1,13 @@
 package local.nearview.viewer
 
+import android.animation.ValueAnimator
 import android.os.SystemClock
-import androidx.compose.foundation.Canvas
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.tween
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.PressInteraction
@@ -13,46 +18,59 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.KeyboardArrowLeft
+import androidx.compose.material.icons.automirrored.filled.Send
 import androidx.compose.material.icons.filled.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
-import androidx.compose.ui.geometry.CornerRadius
-import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.StrokeCap
-import androidx.compose.ui.graphics.drawscope.Stroke
-import androidx.compose.ui.graphics.drawscope.rotate
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.layout.boundsInWindow
+import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.semantics.*
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardCapitalization
+import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.text.style.TextDecoration
+import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.collectLatest
 
-/** Single dark palette over unpredictable video, independent of the system
- * appearance. Text and icons have opaque foregrounds even when disabled. */
+/** Video under the floating controls is untrusted, so the glass has a dark
+ * backing in both appearances. All interactive foregrounds stay opaque. */
 internal object SessionColors {
-    val glass = Color(0xF0141A24)
+    val glass = Color(0xF0161B24)
+    val edge = Color(0xFF394454)
     val key = Color(0xFF293447)
     val action = Color(0xFFA1C5FF)
-    val warning = Color(0xFFFFCB79)
+    val control = Color(0xFFFFCB79)
+    val onControl = Color(0xFF241902)
     val stop = Color(0xFFFFADAA)
     val active = Color(0xFF1257C9)
     val healthy = Color(0xFF73DFAD)
+    val secondary = Color(0xFFB4C2D8)
     val theme = darkColorScheme(primary = action, onPrimary = Color.Black, primaryContainer = active,
-        onPrimaryContainer = Color.White, surface = Color(0xFF141A24), onSurface = Color.White,
-        onSurfaceVariant = Color.White, surfaceVariant = key, error = stop)
+        onPrimaryContainer = Color.White, surface = Color(0xFF161B24), onSurface = Color.White,
+        onSurfaceVariant = secondary, surfaceVariant = key, error = stop)
 }
+
+private val hairline = BorderStroke(Dp.Hairline, SessionColors.edge)
+private val keyLabel = TextStyle(fontSize = 11.5.sp, lineHeight = 15.sp, fontWeight = FontWeight.Medium)
 
 @Composable
 internal fun SessionChrome(page: SessionScreen) {
@@ -61,38 +79,42 @@ internal fun SessionChrome(page: SessionScreen) {
         val ime = maxOf(WindowInsets.ime.getBottom(density), page.numericIme)
         val bottom = with(density) { maxOf(ime, page.bottomBar).toDp() }
         BoxWithConstraints(Modifier.fillMaxSize().padding(bottom = bottom)) {
-            val compact = maxHeight < 182.dp || density.fontScale >= 1.6f && maxHeight < 224.dp
-            var dockHeight by remember { mutableIntStateOf(0) }
-            val stacked = page.approved && (maxWidth < 384.dp ||
-                density.fontScale > 1.08f && maxWidth < 510.dp)
-            val aboveDock = maxHeight - with(density) { dockHeight.toDp() }
-            val hudSpace = if (page.keyboardOpen) aboveDock - 78.dp
-                else maxHeight - 150.dp - (if (page.expanded) 60.dp else 0.dp) - (if (stacked) 48.dp else 0.dp)
-            val fitsStatus = !page.keyboardOpen || aboveDock >= (if (compact) 56.dp else 72.dp)
-            if ((!page.collapsed || !page.connected) && fitsStatus) {
-                Column(Modifier.align(Alignment.TopCenter).padding(horizontal = 8.dp, vertical = if (compact) 0.dp else 8.dp)) {
-                    Status(page, compact, hudSpace >= 80.dp)
-                    if (page.hud && hudSpace >= 80.dp) {
-                        SessionDetails(page, Modifier.heightIn(max = hudSpace))
-                    }
+            var toolsHeight by remember { mutableIntStateOf(0) }
+            val remaining = maxHeight - with(density) { toolsHeight.toDp() }
+            val compact = maxHeight < 215.dp || LocalDensity.current.fontScale > 1.6f && maxHeight < 300.dp
+            val fitsDock = !page.keyboardOpen || (maxHeight >= 320.dp && density.fontScale <= 1.4f) ||
+                maxHeight >= 440.dp
+            val menu = page.menu
+            if (menu != null) {
+                SessionMenuPanel(page, menu, twoColumns = menu == SessionMenu.MORE && maxWidth >= 600.dp)
+                return@BoxWithConstraints
+            }
+            if (!page.collapsed && (!page.keyboardOpen || remaining >= 64.dp)) {
+                Column(Modifier.align(Alignment.TopCenter).padding(horizontal = 8.dp, vertical = 4.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally) {
+                    Status(page)
+                    if (page.hud) SessionDetails(page,
+                        Modifier.heightIn(max = (remaining - 60.dp).coerceAtLeast(80.dp)))
                 }
             }
-            when {
-                !page.connected -> Unit
-                page.keyboardOpen -> key(page.keyboardToken) {
-                    LaunchedEffect(ime, dockHeight) {
-                        if (dockHeight > 0) page.keyboardInsets(ime, dockHeight)
+            if (page.connected) {
+                Column(Modifier.align(Alignment.BottomCenter).fillMaxWidth().onSizeChanged { toolsHeight = it.height },
+                    horizontalAlignment = Alignment.CenterHorizontally) {
+                    when {
+                        page.collapsed -> Surface(Modifier.align(Alignment.End).padding(8.dp),
+                            color = SessionColors.glass, contentColor = Color.White, shape = CircleShape, border = hairline) {
+                            ChromeButton(page::collapse) { Icon(Icons.Default.KeyboardArrowUp, "Show controls") }
+                        }
+                        fitsDock -> Toolbar(page)
                     }
-                    KeyboardDock(page, compact, Modifier.align(Alignment.BottomCenter)
-                        .onSizeChanged { dockHeight = it.height })
+                    val token = page.keyboardToken
+                    if (page.keyboardOpen) key(token) {
+                        LaunchedEffect(ime, toolsHeight) {
+                            if (toolsHeight > 0) page.keyboardInsets(token, ime, toolsHeight)
+                        }
+                        KeyboardDock(page, compact, Modifier.fillMaxWidth())
+                    }
                 }
-                page.collapsed -> Surface(Modifier.align(Alignment.BottomEnd).padding(8.dp),
-                    color = SessionColors.glass, shape = CircleShape) {
-                    ChromeButton(page::collapse) { Icon(Icons.Default.KeyboardArrowUp, "Show controls") }
-                }
-                else -> Toolbar(page, Modifier.align(Alignment.BottomCenter).padding(8.dp),
-                    wide = maxWidth >= 710.dp && density.fontScale <= 1.2f,
-                    stacked = stacked)
             }
         }
     }
@@ -102,160 +124,111 @@ internal fun SessionChrome(page: SessionScreen) {
 private fun ChromeButton(
     action: () -> Unit,
     modifier: Modifier = Modifier,
-    enabled: Boolean = true,
     content: @Composable () -> Unit,
 ) {
-    IconButton(action, modifier.size(48.dp), enabled,
-        colors = IconButtonDefaults.iconButtonColors(contentColor = SessionColors.action,
-            disabledContentColor = SessionColors.warning), content = content)
+    IconButton(action, modifier.size(48.dp), colors = IconButtonDefaults.iconButtonColors(
+        contentColor = SessionColors.action), content = content)
 }
 
 @Composable
-private fun Status(page: SessionScreen, compact: Boolean, canShowDetails: Boolean) {
-    val locked = !page.authorized
-    val name = if (page.approved) "Interactive" else "View Only"
-    val role = if (locked) "View Only. Approve on Mac" else name
-    val dot = when {
-        !page.connected || page.highDelay -> SessionColors.warning
-        else -> SessionColors.healthy
-    }
-    val label = when {
-        !page.connected -> page.route
-        page.hud -> "Hide session details"
-        else -> "Show session details"
-    }
-    Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth(),
-        horizontalArrangement = Arrangement.SpaceBetween) {
-        Surface(Modifier.weight(1f, false), shape = RoundedCornerShape(28.dp), color = SessionColors.glass) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                ChromeButton(page::toggleHud, enabled = page.connected && canShowDetails, modifier = Modifier.semantics {
-                    contentDescription = label
-                    stateDescription = page.routeDescription
-                }) {
-                    Box(Modifier.size(10.dp).background(dot, CircleShape))
-                }
-                val color = when {
-                    page.approved -> SessionColors.active
-                    else -> SessionColors.key
-                }
-                val foreground = if (locked) SessionColors.warning else Color.White
-                Button(page::toggleInput,
-                    Modifier.padding(end = 4.dp).heightIn(min = 48.dp).semantics {
-                        contentDescription = role
-                        liveRegion = LiveRegionMode.Polite
-                    },
-                    enabled = page.canToggle,
-                    colors = ButtonDefaults.buttonColors(containerColor = color, contentColor = foreground,
-                        disabledContainerColor = color, disabledContentColor = foreground),
-                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp)) {
-                    if (locked && !compact && LocalDensity.current.fontScale < 1.6f) {
-                        Icon(Icons.Default.Lock, null, Modifier.size(16.dp))
-                        Spacer(Modifier.width(6.dp))
-                    }
-                    Text(name)
-                }
-            }
+private fun Status(page: SessionScreen) {
+    if (!page.connected) {
+        TextButton(page.disconnect, Modifier.heightIn(min = 48.dp)) {
+            Icon(Icons.Default.Close, null)
+            Spacer(Modifier.width(6.dp))
+            Text("Cancel")
         }
-        Spacer(Modifier.width(6.dp))
-        Surface(shape = CircleShape, color = SessionColors.glass) {
-            ChromeButton(page.disconnect) { Icon(Icons.Default.Close, "Disconnect", tint = SessionColors.stop) }
+        return
+    }
+    val mode = if (page.approved) "Control" else "View"
+    val detail = if (page.hud) "Hide session details" else "Show session details"
+    Box(Modifier.heightIn(min = 48.dp).clip(CircleShape).clickable(role = Role.Button, onClick = page::toggleHud)
+        .semantics {
+            contentDescription = detail
+            stateDescription = "Live, $mode"
+            liveRegion = LiveRegionMode.Polite
+        }, contentAlignment = Alignment.Center) {
+        Surface(shape = CircleShape, color = SessionColors.glass, contentColor = Color.White, border = hairline) {
+            Row(Modifier.padding(horizontal = 14.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Box(Modifier.size(9.dp).background(SessionColors.healthy, CircleShape))
+                Text(mode, color = if (page.approved) SessionColors.control else Color.White,
+                    style = MaterialTheme.typography.labelLarge)
+            }
         }
     }
 }
 
 @Composable
 private fun SessionDetails(page: SessionScreen, modifier: Modifier) {
-    Surface(modifier.padding(top = 6.dp).widthIn(max = 380.dp), shape = RoundedCornerShape(18.dp),
-        color = SessionColors.glass) {
-        Column(Modifier.verticalScroll(rememberScrollState()).padding(horizontal = 14.dp, vertical = 8.dp),
-            verticalArrangement = Arrangement.spacedBy(4.dp)) {
-            Text(page.route, color = if (page.highDelay) SessionColors.warning else SessionColors.healthy,
+    Surface(modifier.widthIn(max = 380.dp), shape = RoundedCornerShape(20.dp),
+        color = SessionColors.glass, contentColor = Color.White, border = hairline) {
+        Column(Modifier.verticalScroll(rememberScrollState()).padding(horizontal = 16.dp, vertical = 12.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            Text(page.route, color = if (page.highDelay) SessionColors.control else SessionColors.healthy,
                 style = MaterialTheme.typography.titleSmall, modifier = Modifier.semantics {
                     contentDescription = page.routeDescription
                 })
             if (!page.approved) Text(if (page.authorized) "Control paused" else "Approve on Mac",
-                color = SessionColors.warning, style = MaterialTheme.typography.labelLarge)
+                color = SessionColors.control, style = MaterialTheme.typography.labelLarge)
             if (page.telemetry.isNotEmpty()) Text(page.telemetry, style = MaterialTheme.typography.bodySmall)
             Row(Modifier.horizontalScroll(rememberScrollState())) {
-                Key("Session Report", action = page::showReport)
+                Key("Report", action = page::showReport)
                 Key(page.sound, name = "Sound controls. " + page.sound, action = page::audio)
-                if (page.rotationLocked) Key("Use device rotation", action = page::unlockRotation)
             }
         }
     }
 }
 
+/** Only this layer fades. The opaque edge target sits above its hit frame.
+ * Hit testing in SessionScreen changes immediately, including mid-fade. */
 @Composable
-private fun Toolbar(page: SessionScreen, modifier: Modifier, wide: Boolean, stacked: Boolean) {
-    Column(modifier.widthIn(max = 780.dp), horizontalAlignment = Alignment.CenterHorizontally,
-        verticalArrangement = Arrangement.spacedBy(4.dp)) {
-        if (page.expanded && page.approved) {
-            Surface(shape = RoundedCornerShape(20.dp), color = SessionColors.glass) {
-                Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(4.dp)) {
-                    Row(Modifier.weight(1f).horizontalScroll(rememberScrollState())) {
-                        for ((name, usage) in modifiers) {
-                            val held = usage in page.held
-                            Key(name, if (held) "$name held. Activate to release" else "Hold $name",
-                                highlighted = held) { page.toggleKey(usage) }
-                        }
-                        for ((name, usage) in specialKeys) Key(name, keyName(name)) { page.tapKey(usage) }
-                        for (macro in page.macros) Key(macro.label, "Run " + macro.label) { page.runMacro(macro) }
-                    }
-                    val held = modifiers.filterValues { it in page.held }.keys.joinToString(", ")
-                    if (page.held.isEmpty()) Key("Edit", "Edit macros", action = page::editMacros)
-                    else Key("Clear", "Release held keys, $held", highlighted = true, action = page::editMacros)
-                    if (!wide) ChromeButton({ page.expand(false) }) {
-                        Icon(Icons.Default.Close, "Hide developer keys")
-                    }
-                }
+private fun Toolbar(page: SessionScreen) {
+    val dimmed = page.dockDimmed
+    val target = if (dimmed) 0.2f else 1f
+    val opacity = if (ValueAnimator.areAnimatorsEnabled()) {
+        animateFloatAsState(target, tween(130, easing = FastOutSlowInEasing), label = "Cursor over dock")
+    } else rememberUpdatedState(target)
+    DisposableEffect(page) { onDispose { page.removeDock() } }
+    Column(Modifier.widthIn(max = 676.dp).padding(horizontal = 8.dp).padding(bottom = 8.dp),
+        horizontalAlignment = Alignment.CenterHorizontally) {
+        Box(Modifier.size(84.dp, 48.dp).clip(CircleShape)
+            .clickable(role = Role.Button, onClick = page::dockHandle)
+            .semantics { contentDescription = if (dimmed) "Restore controls" else "Hide controls" },
+            contentAlignment = Alignment.BottomCenter) {
+            Box(Modifier.size(58.dp, 18.dp).background(SessionColors.glass, RoundedCornerShape(12.dp, 12.dp, 0.dp, 0.dp)),
+                contentAlignment = Alignment.Center) {
+                Box(Modifier.size(32.dp, 4.dp).background(SessionColors.secondary, CircleShape))
             }
         }
-        Surface(shape = RoundedCornerShape(28.dp), color = SessionColors.glass) {
-            Column(Modifier.padding(4.dp), horizontalAlignment = Alignment.CenterHorizontally) {
-                if (stacked) Row(Modifier.horizontalScroll(rememberScrollState())) {
-                    Zoom(page)
-                    InputMode(page)
-                }
-                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.Center) {
-                    if (page.approved) {
-                        ChromeButton(page::openKeyboard, Modifier.semantics { contentDescription = "Keyboard" }) {
-                            KeyboardIcon()
+        Column(Modifier.graphicsLayer { alpha = opacity.value }.onGloballyPositioned { coordinates ->
+            val frame = coordinates.boundsInWindow()
+            page.dockBounds(frame.left, frame.top, frame.right, frame.bottom)
+        }.then(if (dimmed) Modifier.clearAndSetSemantics { } else Modifier),
+            horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            if (page.expanded && page.approved) DeveloperKeys(page)
+            Surface(shape = RoundedCornerShape(32.dp), color = SessionColors.glass, contentColor = Color.White, border = hairline) {
+                BoxWithConstraints(Modifier.padding(4.dp)) {
+                    val measurer = rememberTextMeasurer()
+                    val density = LocalDensity.current
+                    val cell = remember(measurer, density) {
+                        val widest = listOf("Keyboard", "Trackpad", "Readable").maxOf {
+                            measurer.measure(it, keyLabel).size.width
+                        }
+                        with(density) { (widest.toDp() + 6.dp).coerceAtLeast(48.dp) }
+                    }
+                    val columns = when {
+                        maxWidth >= cell * 6 -> 6
+                        maxWidth >= cell * 3 -> 3
+                        else -> 2
+                    }
+                    Column(Modifier.fillMaxWidth()) {
+                        repeat(6 / columns) { row ->
+                            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                                repeat(columns) { col -> DockButton(page, row * columns + col) }
+                            }
                         }
                     }
-                    if (!stacked) Zoom(page)
-                    ChromeButton(page::rotate, Modifier.semantics {
-                        contentDescription = if (page.landscape) "Rotate to portrait" else "Rotate to landscape"
-                    }) { RotateIcon() }
-                    if (!stacked && page.approved) InputMode(page)
-                    if (wide) {
-                        Row(Modifier.weight(1f, fill = false).horizontalScroll(rememberScrollState()),
-                            verticalAlignment = Alignment.CenterVertically) {
-                            val active = page.inventory.firstOrNull { it.isActive }
-                            if (active != null && page.inventory.size > 1) Box {
-                                Key(active.label.substringBefore(" ("), "Switch display. ${active.label} active") {
-                                    page.openMenu(SessionMenu.DISPLAY)
-                                }
-                                DropdownMenu(page.menu == SessionMenu.DISPLAY, { page.openMenu(null) }) {
-                                    Displays(page)
-                                }
-                            }
-                            page.quality?.let { quality ->
-                                Box {
-                                    Key("Quality", "Video quality. " + page.presets[quality.preset.toInt() - 1]) {
-                                        page.openMenu(SessionMenu.QUALITY)
-                                    }
-                                    DropdownMenu(page.menu == SessionMenu.QUALITY, { page.openMenu(null) }) {
-                                        Quality(page)
-                                    }
-                                }
-                            }
-                            Key(page.sound, name = "Sound controls. " + page.sound, filled = true, action = page::audio)
-                            if (page.approved) Key(if (page.expanded) "Hide" else "Dev",
-                                if (page.expanded) "Hide developer keys" else "Show developer keys") { page.expand(!page.expanded) }
-                            if (page.rotationLocked) Key("Auto", "Use device rotation", action = page::unlockRotation)
-                        }
-                    } else MoreControls(page)
-                    ChromeButton(page::collapse) { Icon(Icons.Default.KeyboardArrowDown, "Hide controls") }
                 }
             }
         }
@@ -263,49 +236,209 @@ private fun Toolbar(page: SessionScreen, modifier: Modifier, wide: Boolean, stac
 }
 
 @Composable
-private fun Zoom(page: SessionScreen) {
-    Key(page.zoom, "Zoom mode. " + page.zoom, filled = true, action = page::cycleZoom)
+private fun RowScope.DockButton(page: SessionScreen, index: Int) {
+    val control = page.approved
+    val input = if (page.trackpad) "Trackpad" else "Touch"
+    val role = if (control) "Control" else "View"
+    when (index) {
+        0 -> DockAction(role, when {
+            !page.authorized -> "View. Approve on Mac"
+            !page.canToggle -> role
+            control -> "Control. Switch to View"
+            else -> "View. Switch to Control"
+        }, when {
+            !page.authorized -> null
+            control -> Glyph.CONTROL
+            else -> Glyph.VIEW
+        }, page.canToggle, control, onClick = page::toggleInput)
+        1 -> DockAction(input, if (page.trackpad) "Trackpad. Switch to Touch" else "Touch. Switch to Trackpad",
+            if (page.trackpad) Glyph.TRACKPAD else Glyph.TOUCH, control, onClick = page::toggleMode)
+        2 -> DockAction("Keyboard", "Keyboard", Glyph.KEYBOARD, control,
+            typing = page.keyboardOpen, onClick = page::toggleKeyboard)
+        3 -> DockAction(page.zoom, "Zoom mode. " + page.zoom, if (page.zoom == "Fit") Glyph.FIT else Glyph.ZOOM,
+            onClick = page::cycleZoom)
+        4 -> DockAction("Rotate", if (page.landscape) "Rotate to portrait" else "Rotate to landscape",
+            Glyph.ROTATE, onClick = page::rotate)
+        5 -> DockAction("More", "More controls", Glyph.MORE) { page.openMenu(SessionMenu.MORE) }
+    }
 }
 
 @Composable
-private fun InputMode(page: SessionScreen) {
-    val title = if (page.trackpad) "Trackpad" else "Touch"
-    Key(title, if (page.trackpad) "Trackpad. Switch to Touch" else "Touch. Switch to Trackpad",
-        action = page::toggleMode)
+private fun RowScope.DockAction(
+    title: String, name: String, glyph: Glyph?, enabled: Boolean = true, controlling: Boolean = false,
+    typing: Boolean = false, onClick: () -> Unit,
+) {
+    val background = when {
+        controlling -> SessionColors.control
+        typing -> SessionColors.active
+        else -> Color.Transparent
+    }
+    val ink = when {
+        controlling -> SessionColors.onControl
+        !enabled -> SessionColors.secondary
+        else -> Color.White
+    }
+    Column(Modifier.weight(1f).heightIn(min = 56.dp).clip(RoundedCornerShape(26.dp)).background(background)
+        .clickable(enabled = enabled, role = Role.Button, onClick = onClick)
+        .semantics {
+            contentDescription = name
+            if (controlling || typing) selected = true
+        }.padding(vertical = 6.dp),
+        horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(3.dp, Alignment.CenterVertically)) {
+        CompositionLocalProvider(LocalContentColor provides ink) {
+            if (glyph == null) Icon(Icons.Default.Lock, null, Modifier.size(22.dp))
+            else StudioIcon(glyph, Modifier.size(22.dp))
+            Text(title, style = keyLabel)
+        }
+    }
+}
+
+// Fade only a continuing strip. Keep pinned actions and the end of the
+// list fully opaque, including with a right-to-left keyboard layout.
+@Composable
+private fun ScrollKeys(
+    modifier: Modifier = Modifier,
+    spacing: Dp = 0.dp,
+    content: @Composable RowScope.() -> Unit,
+) {
+    val scroll = rememberScrollState()
+    Box(modifier.drawWithContent {
+        drawContent()
+        if (scroll.canScrollForward) {
+            val end = if (layoutDirection == LayoutDirection.Rtl) 0f else size.width
+            val start = end + (if (end == 0f) 1 else -1) * 22.dp.toPx()
+            drawRect(Brush.horizontalGradient(listOf(Color.Transparent, SessionColors.glass), start, end))
+        }
+    }) {
+        Row(Modifier.horizontalScroll(scroll), horizontalArrangement = Arrangement.spacedBy(spacing), content = content)
+    }
 }
 
 @Composable
-private fun MoreControls(page: SessionScreen) {
-    Box {
-        ChromeButton({ page.openMenu(SessionMenu.MORE) }) { Icon(Icons.Default.MoreVert, "More controls") }
-        DropdownMenu(page.menu != null, { page.openMenu(null) }) {
-            when (page.menu) {
-                SessionMenu.DISPLAY -> Displays(page)
-                SessionMenu.QUALITY -> Quality(page)
-                else -> {
-                    val active = page.inventory.firstOrNull { it.isActive }
-                    if (active != null && page.inventory.size > 1) {
-                        DropdownMenuItem(text = { Text(active.label.substringBefore(" (")) },
-                            modifier = Modifier.semantics { contentDescription = "Switch display. ${active.label} active" },
-                            onClick = { page.openMenu(SessionMenu.DISPLAY) })
+private fun DeveloperKeys(page: SessionScreen) {
+    Surface(shape = RoundedCornerShape(20.dp), color = SessionColors.glass, contentColor = Color.White, border = hairline) {
+        Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(4.dp)) {
+            ScrollKeys(Modifier.weight(1f).padding(end = 6.dp)) {
+                for ((name, usage) in modifiers) {
+                    val held = usage in page.held
+                    Key(name, if (held) "$name held. Activate to release" else "Hold $name",
+                        highlighted = held) { page.toggleKey(usage) }
+                }
+                for ((name, usage) in specialKeys) Key(name, keyName(name)) { page.tapKey(usage) }
+                for (macro in page.macros) Key(macro.label, "Run " + macro.label) { page.runMacro(macro) }
+            }
+            val held = modifiers.filterValues { it in page.held }.keys.joinToString(", ")
+            if (page.held.isEmpty()) Key("Edit", "Edit macros", action = page::editMacros)
+            else Key("Clear", "Release held keys, $held", highlighted = true, action = page::editMacros)
+            ChromeButton({ page.expand(false) }) { Icon(Icons.Default.Close, "Hide developer keys") }
+        }
+    }
+}
+
+/** An in-window popover avoids giving a second Android window IME focus.
+ * The stage ignores input until the menu closes, including outside taps. */
+@Composable
+private fun BoxScope.SessionMenuPanel(page: SessionScreen, menu: SessionMenu, twoColumns: Boolean) {
+    val title = when (menu) {
+        SessionMenu.MORE -> "More"
+        SessionMenu.DISPLAY -> "Display"
+        SessionMenu.QUALITY -> "Quality"
+        SessionMenu.CLIPBOARD -> "Clipboard"
+    }
+    Box(Modifier.matchParentSize().background(Color.Black.copy(alpha = .24f))
+        .clickable(indication = null, interactionSource = remember { MutableInteractionSource() }) { page.openMenu(null) }
+        .clearAndSetSemantics { })
+    Surface(Modifier.align(Alignment.BottomEnd).padding(8.dp)
+        .widthIn(max = if (twoColumns) 680.dp else 368.dp).fillMaxWidth()
+        .semantics { paneTitle = title },
+        shape = RoundedCornerShape(26.dp), color = SessionColors.glass, contentColor = Color.White, border = hairline) {
+        Column(Modifier.padding(horizontal = 12.dp, vertical = 8.dp)) {
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                if (menu != SessionMenu.MORE) ChromeButton({ page.openMenu(SessionMenu.MORE) }) {
+                    Icon(Icons.AutoMirrored.Filled.KeyboardArrowLeft, "Back to More")
+                }
+                Text(title, Modifier.weight(1f).padding(horizontal = 8.dp).semantics { heading() },
+                    style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.SemiBold)
+                ChromeButton({ page.openMenu(null) }) { Icon(Icons.Default.Close, "Close menu") }
+            }
+            key(menu) {
+                Column(Modifier.weight(1f, fill = false).verticalScroll(rememberScrollState())) {
+                    when (menu) {
+                        SessionMenu.MORE -> if (twoColumns) {
+                            Row(horizontalArrangement = Arrangement.spacedBy(16.dp)) {
+                                Column(Modifier.weight(1f)) { MediaControls(page) }
+                                Column(Modifier.weight(1f)) { SessionTools(page) }
+                            }
+                        } else {
+                            MediaControls(page)
+                            SessionTools(page)
+                        }
+                        SessionMenu.DISPLAY -> Displays(page)
+                        SessionMenu.QUALITY -> Quality(page)
+                        SessionMenu.CLIPBOARD -> {
+                            Text(if (page.approved) {
+                                "Touch and hold in the draft to paste text from this phone. Review it, then tap Send to type it on the Mac."
+                            } else "Ask the Mac owner to allow Control to type pasted text.",
+                                Modifier.padding(10.dp), color = SessionColors.secondary)
+                            MenuAction("Type / Dictate", Glyph.KEYBOARD, enabled = page.approved, action = page::openDraft)
+                        }
                     }
-                    page.quality?.let { quality ->
-                        DropdownMenuItem(text = { Text("Quality") },
-                            modifier = Modifier.semantics {
-                                contentDescription = "Video quality. " + page.presets[quality.preset.toInt() - 1]
-                            }, onClick = { page.openMenu(SessionMenu.QUALITY) })
-                    }
-                    DropdownMenuItem(text = { Text(page.sound) },
-                        modifier = Modifier.semantics { contentDescription = "Sound controls. " + page.sound },
-                        onClick = { page.openMenu(null); page.audio() })
-                    if (page.approved) DropdownMenuItem(text = { Text(if (page.expanded) "Hide developer keys" else "Developer keys") },
-                        onClick = { page.openMenu(null); page.expand(!page.expanded) })
-                    if (page.rotationLocked) DropdownMenuItem(text = { Text("Use device rotation") },
-                        onClick = { page.openMenu(null); page.unlockRotation() })
-                    DropdownMenuItem(text = { Text("Session Report") }, onClick = page::showReport)
                 }
             }
+            if (menu == SessionMenu.MORE) {
+                HorizontalDivider(color = SessionColors.edge)
+                MenuAction("Disconnect", Glyph.DISCONNECT, destructive = true, action = page.disconnect)
+            }
         }
+    }
+}
+
+@Composable
+private fun MediaControls(page: SessionScreen) {
+    val active = page.inventory.firstOrNull { it.isActive }
+    val preset = page.quality?.let { page.presets[it.preset.toInt() - 1] }
+    MenuAction("Display", Glyph.MAC, active?.label?.substringBefore(" (") ?: "On Mac",
+        name = active?.let { "Switch display. ${it.label} active" } ?: "Display. Selected on Mac",
+        enabled = page.inventory.isNotEmpty()) { page.openMenu(SessionMenu.DISPLAY) }
+    MenuAction("Quality", Glyph.QUALITY, preset ?: "Auto", name = "Video quality. " + (preset ?: "Auto"),
+        enabled = preset != null) { page.openMenu(SessionMenu.QUALITY) }
+    MenuAction("Audio", Glyph.AUDIO, page.sound.removePrefix("Audio ").replaceFirstChar { it.uppercase() },
+        name = "Sound controls. " + page.sound) { page.openMenu(null); page.audio() }
+    if (page.rotationLocked) MenuAction("Auto Rotate", Glyph.ROTATE) { page.openMenu(null); page.unlockRotation() }
+}
+
+@Composable
+private fun SessionTools(page: SessionScreen) {
+    MenuAction("Clipboard", Glyph.CLIPBOARD) { page.openMenu(SessionMenu.CLIPBOARD) }
+    MenuAction("Stats", Glyph.STATS) { page.openMenu(null); page.toggleHud() }
+    HorizontalDivider(color = SessionColors.edge)
+    MenuAction("Report", Glyph.REPORT, action = page::showReport)
+    if (page.approved) MenuAction(if (page.expanded) "Hide developer keys" else "Developer keys", Glyph.KEYS) {
+        page.openMenu(null)
+        page.expand(!page.expanded)
+    }
+}
+
+@Composable
+private fun MenuAction(title: String, icon: Glyph, value: String? = null, name: String = title,
+                       enabled: Boolean = true, destructive: Boolean = false, action: () -> Unit) {
+    val ink = when {
+        destructive -> SessionColors.stop
+        enabled -> Color.White
+        else -> SessionColors.secondary
+    }
+    Row(Modifier.fillMaxWidth().heightIn(min = 52.dp).clip(RoundedCornerShape(14.dp))
+        .clickable(enabled = enabled, role = Role.Button, onClick = action)
+        .semantics { contentDescription = name }.padding(horizontal = 10.dp, vertical = 8.dp),
+        verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+        CompositionLocalProvider(LocalContentColor provides ink) { StudioIcon(icon, Modifier.size(22.dp)) }
+        val stacked = LocalDensity.current.fontScale > 1.3f
+        Column(Modifier.weight(1f)) {
+            Text(title, style = MaterialTheme.typography.bodyLarge, color = ink)
+            if (stacked && value != null) Text(value, style = MaterialTheme.typography.bodyMedium, color = SessionColors.secondary)
+        }
+        if (!stacked && value != null) Text(value, Modifier.widthIn(max = 144.dp),
+            style = MaterialTheme.typography.bodyMedium, color = SessionColors.secondary)
     }
 }
 
@@ -323,50 +456,16 @@ private fun Quality(page: SessionScreen) {
     val selectedPreset = page.quality?.preset?.toInt() ?: return
     page.presets.forEachIndexed { index, name ->
         val active = selectedPreset == index + 1
-        DropdownMenuItem(text = { Text(name) }, enabled = index != 0 || page.canSharpen,
+        val enabled = index != 0 || page.canSharpen
+        DropdownMenuItem(text = { Text(name, color = if (enabled) Color.White else SessionColors.secondary) }, enabled = enabled,
             onClick = { page.chooseQuality(index + 1) }, modifier = Modifier.semantics { selected = active },
             trailingIcon = { if (active) Icon(Icons.Default.Check, null) })
-    }
-    DropdownMenuItem(text = { Text("Session Report") }, onClick = page::showReport)
-}
-
-@Composable
-private fun RotateIcon() {
-    Canvas(Modifier.size(24.dp)) {
-        val color = SessionColors.action
-        val line = 1.8.dp.toPx()
-        fun point(x: Float, y: Float) = Offset(x * size.width / 24, y * size.height / 24)
-        rotate(-42f) {
-            drawRoundRect(color, point(7f, 3f), androidx.compose.ui.geometry.Size(10.dp.toPx(), 18.dp.toPx()),
-                CornerRadius(2.dp.toPx()), style = Stroke(line))
-            drawLine(color, point(11f, 18f), point(13f, 18f), line, StrokeCap.Round)
-        }
-        for (angle in listOf(0f, 180f)) rotate(angle) {
-            drawArc(color, -86f, 76f, false, point(2f, 2f),
-                androidx.compose.ui.geometry.Size(20.dp.toPx(), 20.dp.toPx()), style = Stroke(line))
-            drawLine(color, point(18.5f, 8f), point(22f, 10.5f), line, StrokeCap.Round)
-            drawLine(color, point(22f, 10.5f), point(23f, 6.5f), line, StrokeCap.Round)
-        }
-    }
-}
-
-@Composable
-private fun KeyboardIcon() {
-    Canvas(Modifier.size(width = 24.dp, height = 18.dp)) {
-        val line = 1.8.dp.toPx()
-        val radius = 3.dp.toPx()
-        drawRoundRect(SessionColors.action, cornerRadius = CornerRadius(radius), style = Stroke(line))
-        for (y in 0..1) for (x in 1..5) {
-            drawCircle(SessionColors.action, line * .62f, Offset(size.width * x / 6, size.height * (y + 1) / 4))
-        }
-        drawLine(SessionColors.action, Offset(size.width * .3f, size.height * .75f),
-            Offset(size.width * .7f, size.height * .75f), line, StrokeCap.Round)
     }
 }
 
 private val stickyNames = listOf(Triple("⌘", "Command", 227), Triple("⌥", "Option", 226),
     Triple("⌃", "Control", 224), Triple("⇧", "Shift", 225))
-private val keys = listOf("Esc" to 41, "Tab" to 43, "←" to 80, "↑" to 82, "↓" to 81, "→" to 79, "Fwd Del" to 76)
+private val keys = listOf("Esc" to 41, "Tab" to 43, "←" to 80, "↑" to 82, "↓" to 81, "→" to 79, "Del" to 76)
 private val functions = (1..12).map { "F$it" to 57 + it } +
     listOf("Home" to 74, "End" to 77, "PgUp" to 75, "PgDn" to 78)
 private fun keyName(symbol: String) = when (symbol) {
@@ -375,67 +474,87 @@ private fun keyName(symbol: String) = when (symbol) {
     "↑" -> "Up arrow"
     "↓" -> "Down arrow"
     "→" -> "Right arrow"
-    "Fwd Del" -> "Forward delete"
+    "Del" -> "Forward delete"
     "PgUp" -> "Page up"
     "PgDn" -> "Page down"
     else -> symbol
 }
 
+
 @Composable
 private fun KeyboardDock(page: SessionScreen, compact: Boolean, modifier: Modifier) {
     var fn by remember { mutableStateOf(false) }
-    val compose = page.keyboard == KeyboardMode.COMPOSE
-    Surface(modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(topStart = 16.dp, topEnd = 16.dp),
-        color = SessionColors.glass) {
-        Column(Modifier.padding(horizontal = 4.dp)) {
-            if (compose) Draft(page, compact)
+    Surface(modifier.fillMaxWidth(), shape = RoundedCornerShape(topStart = 18.dp, topEnd = 18.dp),
+        color = SessionColors.glass, contentColor = Color.White, border = hairline) {
+        Column(Modifier.padding(horizontal = 2.dp)) {
+            if (page.keyboard == KeyboardMode.COMPOSE) Draft(page, compact)
             else {
-                AndroidView(factory = { page.liveEditor().apply { show() } },
-                    modifier = Modifier.size(1.dp))
+                AndroidView(factory = { page.liveEditor().apply { show() } }, modifier = Modifier.size(1.dp))
                 if (page.composing.isNotEmpty()) {
                     Text(page.composing, Modifier.weight(1f, fill = false).padding(horizontal = 10.dp), maxLines = 1)
                 }
                 if (fn || page.shortcuts.isNotEmpty()) {
-                    Row(Modifier.horizontalScroll(rememberScrollState()).padding(vertical = 2.dp),
-                        horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                    ScrollKeys(Modifier.padding(vertical = 2.dp), spacing = 4.dp) {
                         if (fn) RemoteKeys(page, functions)
                         else page.shortcuts.forEach { action ->
-                            Key(action.name, filled = true) { page.shortcut(action) }
+                            val spoken = if (action.name.startsWith("^")) "Control " + action.name.last() else action.name
+                            Key(action.name, spoken, filled = true) { page.shortcut(action) }
                         }
                     }
                 }
                 Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                    ChromeButton(page::compose) { Icon(Icons.Default.Create, "Compose or dictate", tint = SessionColors.action) }
-                    BoxWithConstraints(Modifier.weight(1f)) {
-                        // Show a whole number of keys between the pinned edit
-                        // and dismiss actions, even at larger font scales.
-                        val min = (48 + 22 * (LocalDensity.current.fontScale - 1f)).dp.coerceAtLeast(48.dp)
-                        val cell = (maxWidth / (maxWidth / min).toInt().coerceAtLeast(1)).coerceAtLeast(min)
-                        Row(Modifier.horizontalScroll(rememberScrollState())) {
-                            for ((symbol, name, usage) in stickyNames) {
-                                val state = when (page.sticky[usage]) {
-                                    true -> "locked. Tap to release"
-                                    false -> "latched for one key. Tap again to lock"
-                                    else -> "tap once for next key or twice to lock"
-                                }
-                                Key(symbol, "$name, $state", highlighted = usage in page.sticky,
-                                    locked = page.sticky[usage] == true, minWidth = cell) {
-                                    fn = false
-                                    page.latch(usage, SystemClock.uptimeMillis())
-                                }
-                            }
-                            Key("Fn", "Function keys", highlighted = fn, minWidth = cell) { fn = !fn }
-                            RemoteKeys(page, keys, cell)
+                    val large = LocalDensity.current.fontScale > 1.35f
+                    TextButton(page::compose, Modifier.heightIn(min = 48.dp)
+                        .semantics { contentDescription = "Type / Dictate" },
+                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp)) {
+                        if (!large) {
+                            Icon(Icons.Default.Create, null, Modifier.size(18.dp))
+                            Spacer(Modifier.width(6.dp))
                         }
+                        Text("Type / Dictate", style = MaterialTheme.typography.labelMedium)
+                    }
+                    KeyStrip(Modifier.weight(1f)) { cell ->
+                        for ((symbol, name, usage) in stickyNames) {
+                            val state = when (page.sticky[usage]) {
+                                true -> "locked. Tap to release"
+                                false -> "latched for one key. Tap again to lock"
+                                else -> "tap once for next key or twice to lock"
+                            }
+                            Key(symbol, "$name, $state", highlighted = usage in page.sticky,
+                                locked = page.sticky[usage] == true, minWidth = cell) {
+                                fn = false
+                                page.latch(usage, SystemClock.uptimeMillis())
+                            }
+                        }
+                        if (compact) NavigationKeys(page, cell, fn) { fn = !fn }
                     }
                     DismissKeyboard(page)
+                }
+                if (!compact) {
+                    HorizontalDivider(color = SessionColors.edge)
+                    KeyStrip(Modifier.fillMaxWidth()) { cell ->
+                        NavigationKeys(page, cell, fn) { fn = !fn }
+                    }
                 }
             }
         }
     }
 }
 
+@Composable
+private fun KeyStrip(modifier: Modifier, keys: @Composable (Dp) -> Unit) {
+    BoxWithConstraints(modifier) {
+        val min = (48 + 22 * (LocalDensity.current.fontScale - 1f)).dp.coerceAtLeast(48.dp)
+        val cell = (maxWidth / (maxWidth / min).toInt().coerceAtLeast(1)).coerceAtLeast(min)
+        Row(Modifier.horizontalScroll(rememberScrollState())) { keys(cell) }
+    }
+}
+
+@Composable
+private fun NavigationKeys(page: SessionScreen, cell: Dp, fn: Boolean, toggle: () -> Unit) {
+    Key("Fn", "Function keys", highlighted = fn, minWidth = cell, action = toggle)
+    RemoteKeys(page, keys, cell)
+}
 @Composable
 private fun ColumnScope.Draft(page: SessionScreen, compact: Boolean) {
     val focus = remember { FocusRequester() }
@@ -450,19 +569,20 @@ private fun ColumnScope.Draft(page: SessionScreen, compact: Boolean) {
     if (warning != null) {
         Text(warning, Modifier.weight(1f, fill = false).verticalScroll(rememberScrollState())
             .padding(horizontal = 12.dp, vertical = 4.dp).semantics { liveRegion = LiveRegionMode.Polite },
-            style = MaterialTheme.typography.labelMedium, color = SessionColors.warning)
+            style = MaterialTheme.typography.labelMedium, color = SessionColors.control)
     }
     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-        ChromeButton(page::compose, Modifier.semantics { contentDescription = "Live typing" }) { KeyboardIcon() }
+        ChromeButton(page::compose, Modifier.semantics { contentDescription = "Live typing" }) { StudioIcon(Glyph.KEYBOARD) }
         TextField(value = draft, onValueChange = page::changeDraft,
-            modifier = Modifier.weight(1f).focusRequester(focus).semantics { contentDescription = "Compose or dictate" },
-            placeholder = { Text(if (compact) "Compose" else "Compose or dictate", maxLines = 1) },
+            modifier = Modifier.weight(1f).focusRequester(focus).semantics { contentDescription = "Type / Dictate" },
+            placeholder = { Text("Type / Dictate", maxLines = 1) },
             maxLines = if (compact) 1 else 3,
             colors = TextFieldDefaults.colors(focusedContainerColor = SessionColors.key,
                 unfocusedContainerColor = SessionColors.key, focusedTextColor = Color.White,
                 unfocusedTextColor = Color.White, focusedPlaceholderColor = Color(0xFFC4D5EF)),
             keyboardOptions = KeyboardOptions(autoCorrectEnabled = true, capitalization = KeyboardCapitalization.Sentences))
-        Key("Send", enabled = valid, action = page::sendDraft)
+        Spacer(Modifier.width(6.dp))
+        Key("Send", filled = true, enabled = valid, action = page::sendDraft)
         DismissKeyboard(page)
     }
     LaunchedEffect(Unit) {
@@ -496,7 +616,17 @@ private fun Key(
         filled -> SessionColors.key
         else -> Color.Transparent
     }
-    val isSymbol = title.length == 1 && title.first() in "⌘⌥⌃⇧←↑↓→"
+    val symbol = when (title) {
+        "⌘" -> Glyph.COMMAND
+        "⌥" -> Glyph.OPTION
+        "⌃" -> Glyph.CONTROL_KEY
+        "⇧" -> Glyph.SHIFT
+        "←" -> Glyph.LEFT
+        "↑" -> Glyph.UP
+        "↓" -> Glyph.DOWN
+        "→" -> Glyph.RIGHT
+        else -> null
+    }
     val fg = if (highlighted || filled) Color.White else SessionColors.action
     val source = remember { MutableInteractionSource() }
     var repeated by remember { mutableStateOf(false) }
@@ -526,10 +656,19 @@ private fun Key(
         shape = RoundedCornerShape(20.dp),
         colors = ButtonDefaults.textButtonColors(containerColor = bg, contentColor = fg,
             disabledContentColor = Color(0xFFB4C2D8)),
-        contentPadding = PaddingValues(horizontal = if (isSymbol) 4.dp else 10.dp, vertical = 4.dp)) {
-        Text(title, fontWeight = FontWeight.Medium,
-            style = if (isSymbol) MaterialTheme.typography.titleLarge else MaterialTheme.typography.labelLarge,
-            textDecoration = if (highlighted) TextDecoration.Underline else TextDecoration.None)
+        contentPadding = PaddingValues(horizontal = if (symbol != null) 4.dp else 10.dp, vertical = 4.dp)) {
+        if (title == "Send") {
+            Icon(Icons.AutoMirrored.Filled.Send, null, Modifier.size(16.dp))
+            Spacer(Modifier.width(4.dp))
+        }
+        if (symbol == null) {
+            Text(title, fontWeight = FontWeight.Medium,
+                style = MaterialTheme.typography.labelLarge,
+                textDecoration = if (highlighted) TextDecoration.Underline else TextDecoration.None)
+        } else {
+            val size = 22.dp * LocalDensity.current.fontScale.coerceIn(1f, 1.35f)
+            StudioIcon(symbol, Modifier.size(size))
+        }
         if (locked) Icon(Icons.Default.Lock, null, Modifier.size(14.dp))
     }
 }

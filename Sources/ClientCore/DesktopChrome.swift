@@ -41,6 +41,9 @@ public struct DesktopChrome: Equatable, Sendable {
     public var mayHide: Bool { holds.isEmpty && visible }
 
     public init() {}
+    public func shouldReveal(atTopDistance distance: CGFloat) -> Bool {
+        !visible && (0...14).contains(distance)
+    }
     public mutating func reveal() {
         visible = true
         revision &+= 1

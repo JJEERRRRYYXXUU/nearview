@@ -32,21 +32,36 @@ internal class LiveInput(
         importantForAutofill = IMPORTANT_FOR_AUTOFILL_NO
     }
 
-    fun show() {
-        post {
-            if (!isAttachedToWindow || !active() || !requestFocus()) return@post
-            val keyboard = context.getSystemService(InputMethodManager::class.java) ?: return@post
-            if (!keyboard.showSoftInput(this, 0)) {
-                // Attachment and the IME focus handoff can span two frames.
-                postOnAnimation {
-                    if (active() && isAttachedToWindow && isFocused) keyboard.showSoftInput(this, 0)
-                }
+    // Focus requests and their one-frame retry have the same lifetime as
+    // the connection. Retiring a field cancels both before the next opens.
+    private val retry = Runnable {
+        if (active() && isAttachedToWindow && isFocused) {
+            context.getSystemService(InputMethodManager::class.java)?.showSoftInput(this, 0)
+        }
+    }
+    private val focusEditor = Runnable {
+        if (isAttachedToWindow && active() && requestFocus()) {
+            context.getSystemService(InputMethodManager::class.java)?.let { keyboard ->
+                keyboard.restartInput(this)
+                if (!keyboard.showSoftInput(this, 0)) postOnAnimation(retry)
             }
         }
     }
 
-    override fun onDetachedFromWindow() {
+    fun show() {
+        removeCallbacks(focusEditor)
+        removeCallbacks(retry)
+        post(focusEditor)
+    }
+
+    fun retire() {
         serial++
+        removeCallbacks(focusEditor)
+        removeCallbacks(retry)
+    }
+
+    override fun onDetachedFromWindow() {
+        retire()
         super.onDetachedFromWindow()
     }
 

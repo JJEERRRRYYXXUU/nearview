@@ -107,10 +107,10 @@ public struct ReportButton: View {
     public var body: some View {
         Button(action: reports.export) {
             switch reports.phase {
-            case .ready: Label("Export Session Report", systemImage: "square.and.arrow.up").labelStyle(.iconOnly)
-            case .writing: Label("Saving", systemImage: "ellipsis").labelStyle(.iconOnly)
-            case .saved: Label("Saved", systemImage: "checkmark.circle").labelStyle(.titleAndIcon)
-            case .failed: Label("Retry", systemImage: "exclamationmark.triangle").labelStyle(.titleAndIcon)
+            case .ready: HStack(spacing: 6) { Image(systemName: "doc.text"); Text("Report") }.fixedSize()
+            case .writing: HStack(spacing: 6) { Image(systemName: "ellipsis"); Text("Saving") }.fixedSize()
+            case .saved: HStack(spacing: 6) { Image(systemName: "checkmark.circle"); Text("Saved") }.fixedSize()
+            case .failed: HStack(spacing: 6) { Image(systemName: "exclamationmark.triangle"); Text("Retry") }.fixedSize()
             }
         }.disabled(reports.phase == .writing)
             .help(reports.hint).accessibilityLabel("Export Session Report").accessibilityValue(reports.hint)

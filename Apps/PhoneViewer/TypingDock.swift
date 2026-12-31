@@ -72,7 +72,7 @@ private final class KeyButton: UIButton {
     init(_ title: String, label: String? = nil, icon: String? = nil, repeatable: Bool = false) {
         // Keep the first six keycaps wholly visible on a 390 pt phone,
         // even with AX5 text. Named shortcuts can grow and scroll freely.
-        let compact = title == "Esc" || title == "Tab" || title == "Fn"
+        let compact = ["Esc", "Tab", "Fn", "Del"].contains(title)
         shortLabel = compact
         super.init(frame: .zero)
         var style = UIButton.Configuration.filled()
@@ -143,7 +143,8 @@ private final class KeyButton: UIButton {
         accessibilityValue = switch value { case .locked: "Locked"; case .once: "Next key"; case .off: "Released" }
         accessibilityTraits = value == .off ? .button : [.button, .selected]
         var style = configuration
-        style?.baseBackgroundColor = value == .off ? UIColor(white: 1, alpha: 0.11) : UIColor(NearviewStyle.interactive)
+        style?.baseBackgroundColor = value == .off ? UIColor(white: 1, alpha: 0.11) : UIColor(NearviewStyle.controlFill)
+        style?.baseForegroundColor = value == .off ? .white : UIColor(NearviewStyle.canvas)
         style?.preferredSymbolConfigurationForImage = UIImage.SymbolConfiguration(pointSize: 13, weight: .semibold)
         style?.image = value == .locked ? UIImage(systemName: "lock.fill") : nil
         style?.imagePadding = 2
@@ -159,7 +160,7 @@ private final class KeyButton: UIButton {
 
 private final class TypingAccessory: UIInputView {
     let scroll = KeyScroll()
-    let compose = KeyButton("Compose / Dictate", icon: "square.and.pencil")
+    let compose = KeyButton("Type / Dictate", icon: "square.and.pencil")
     let dismiss = KeyButton("Dismiss keyboard", icon: "keyboard.chevron.compact.down")
     let local = UILabel()
     var modifierKeys: [UInt16: KeyButton] = [:]
@@ -183,7 +184,7 @@ private final class TypingAccessory: UIInputView {
                                                                            maximumPointSize: 24)
         local.textColor = .white
         local.textAlignment = .center
-        local.text = "Compose / Dictate"
+        local.text = "Type / Dictate"
         local.adjustsFontSizeToFitWidth = true
         local.minimumScaleFactor = 0.72
         local.numberOfLines = 2
@@ -198,7 +199,7 @@ private final class TypingAccessory: UIInputView {
             compose.widthAnchor.constraint(equalToConstant: 44),
             dismiss.widthAnchor.constraint(equalToConstant: 44),
         ])
-        dismiss.send = { [weak self] in self?.dock?.close() }
+        dismiss.send = { [weak self] in self?.dock?.close(reversible: true) }
         compose.send = { [weak self] in self?.dock?.toggleCompose() }
         for (glyph, name, usage) in [("⌘","Command",227), ("⌥","Option",226), ("⌃","Control",224), ("⇧","Shift",225)] {
             let button = KeyButton(glyph, label: name)
@@ -209,27 +210,40 @@ private final class TypingAccessory: UIInputView {
         }
         for (label, name, usage) in [("Esc","Escape",41), ("Tab","Tab",43), ("←","Left arrow",80),
                                     ("↑","Up arrow",82), ("↓","Down arrow",81), ("→","Right arrow",79),
-                                    ("Fwd Del","Forward Delete",76)] {
-            let button = KeyButton(label, label: name, icon: usage == 76 ? "delete.forward" : nil, repeatable: true)
+                                    ("Del","Forward Delete",76)] {
+            let button = KeyButton(label, label: name, repeatable: true)
             button.send = { [weak self] in self?.dock?.press(UInt16(usage)) }
             scroll.append(button)
         }
         let fn = KeyButton("Fn")
         fn.showsMenuAsPrimaryAction = true
         let names = (1...12).map { ("F\($0)", 57 + $0) } + [("Home",74), ("End",77), ("PgUp",75), ("PgDn",78)]
-        fn.menu = UIMenu(children: names.map { name, key in
-            UIAction(title: name) { [weak self] _ in self?.dock?.press(UInt16(key)) }
-        })
+        // A menu selected after dismissal must not type into a new lease,
+        // even when UIKit reuses the same empty live editor and accessory.
+        fn.menu = UIMenu(children: [UIDeferredMenuElement.uncached { [weak self] done in
+            guard let session = self?.dock?.session, session.active else { done([]); return }
+            done(names.map { name, key in
+                UIAction(title: name) { [weak self, weak session] _ in
+                    guard let dock = self?.dock, let session, dock.session === session else { return }
+                    dock.press(UInt16(key))
+                }
+            })
+        }])
         scroll.append(fn)
     }
     required init?(coder: NSCoder) { nil }
-    func stopRepeating() { for button in scroll.keys { button.cancel() } }
+    func stopRepeating() {
+        for button in scroll.keys {
+            button.cancel()
+            if button.isTracking { button.cancelTracking(with: nil) }
+        }
+    }
     func setCompose(_ active: Bool) {
         stopRepeating()
         scroll.isHidden = active
         local.isHidden = !active
         compose.configuration?.image = UIImage(systemName: active ? "keyboard" : "square.and.pencil")
-        compose.accessibilityLabel = active ? "Live typing" : "Compose / Dictate"
+        compose.accessibilityLabel = active ? "Live typing" : "Type / Dictate"
     }
 }
 
@@ -254,6 +268,8 @@ private final class ProxyEditor: UITextView {
 /// above its accessory with the user's standard IME and system dictation.
 final class TypingDock: UIView, UITextViewDelegate {
     private let editor = ProxyEditor()
+    private let backing = UIView()
+    private var toolbar: CGFloat = 0
     private let accessory: TypingAccessory
     private let chips = KeyScroll()
     private let send = KeyButton("Send")
@@ -266,7 +282,7 @@ final class TypingDock: UIView, UITextViewDelegate {
     private var compact = false
     private var draft = ""
     private var adjusting = false
-    private let session: TypingSession
+    fileprivate private(set) var session: TypingSession
     private weak var pad: ControlPad.PadView?
     private(set) var composing = false
     private var closing = false
@@ -315,7 +331,9 @@ final class TypingDock: UIView, UITextViewDelegate {
         message.textAlignment = .center
         message.numberOfLines = 2
         message.accessibilityTraits = [.staticText, .updatesFrequently]
-        for item in [chips, editor, send, expand, message] { addSubview(item) }
+        backing.backgroundColor = UIColor(NearviewStyle.canvas)
+        backing.isUserInteractionEnabled = false
+        for item in [backing, chips, editor, send, expand, message] { addSubview(item) }
         configureTraits()
         refresh()
         NotificationCenter.default.addObserver(self, selector: #selector(willHide),
@@ -327,26 +345,71 @@ final class TypingDock: UIView, UITextViewDelegate {
         pad?.setNeedsLayout()
     }
     @objc private func willHide() {
+        guard !closing else { return }
         accessory.stopRepeating()
         session.releaseModifiers()
-        if !closing { refresh() }
+        refresh()
     }
-    func close() {
+    // Only a clean, empty live proxy can be reclaimed. A draft, marked IME
+    // range, loss of authority, or external focus change requires a fresh one.
+    var canResume: Bool {
+        closing && editor.isFirstResponder && editor.window != nil &&
+            editor.markedTextRange == nil && editor.text.isEmpty
+    }
+    // Disabling interaction on a focused ancestor implicitly resigns its
+    // text view. Filter hit tests instead during the reversible handoff.
+    override func point(inside point: CGPoint, with event: UIEvent?) -> Bool {
+        !closing && super.point(inside: point, with: event)
+    }
+    func refocus() -> Bool {
+        guard closing, editor.window != nil, !editor.isFirstResponder,
+              editor.markedTextRange == nil, editor.text.isEmpty else { return false }
+        return editor.becomeFirstResponder() && canResume
+    }
+    func resume(_ next: TypingSession) {
+        session = next
+        closing = false
+        accessibilityElementsHidden = false
+        editor.dock = self
+        editor.delegate = self
+        accessory.dock = self
+        accessory.scroll.contentOffset = .zero
+        refresh()
+        pad?.setNeedsLayout()
+    }
+    func close(reversible: Bool = false) {
         guard !closing else { return }
+        let retainProxy = reversible && !composing && !adjusting && session.active &&
+            editor.isFirstResponder && editor.markedTextRange == nil && editor.text.isEmpty
         closing = true
-        NotificationCenter.default.removeObserver(self)
+        accessibilityElementsHidden = true
         accessory.stopRepeating()
+        accessory.dock = nil
         session.close()
         editor.delegate = nil
         editor.dock = nil
         editor.text = ""
         editor.undoManager?.removeAllActions()
         draft = ""
-        _ = editor.resignFirstResponder()
-        removeFromSuperview()
-        pad?.keyboardClosed(self)
+        if retainProxy {
+            for key in accessory.modifierKeys.values { key.select(.off) }
+            shortcuts.removeAll()
+            chips.clear()
+            chips.isHidden = true
+            warning = nil
+            sizeForKeyboard()
+        }
+        pad?.keyboardClosed(self, reversible: retainProxy)
     }
-    func textViewDidEndEditing(_ textView: UITextView) { close() }
+    func retire(keep: Bool = false) {
+        if editor.isFirstResponder { _ = editor.resignFirstResponder() }
+        guard !keep else { return }
+        NotificationCenter.default.removeObserver(self)
+        removeFromSuperview()
+    }
+    func textViewDidEndEditing(_ textView: UITextView) {
+        if !textView.isFirstResponder { close() }
+    }
     private func configureTraits() {
         editor.autocorrectionType = composing ? .default : .no
         editor.spellCheckingType = composing ? .default : .no
@@ -404,7 +467,7 @@ final class TypingDock: UIView, UITextViewDelegate {
         editor.text = ""
         editor.undoManager?.removeAllActions()
         adjusting = false
-        refresh(error: accepted ? nil : "Release modifiers or use Compose.")
+        refresh(error: accepted ? nil : "Release modifiers or use Type / Dictate.")
     }
     func toggle(_ usage: UInt16) {
         guard !composing, !closing else { return }
@@ -424,8 +487,8 @@ final class TypingDock: UIView, UITextViewDelegate {
             chips.clear()
             for action in shortcuts {
                 let button = KeyButton(action.name)
-                button.send = { [weak self] in
-                    guard let self, !self.closing, !self.composing else { return }
+                button.send = { [weak self, weak session] in
+                    guard let self, self.session === session, !self.closing, !self.composing else { return }
                     _ = self.session.shortcut(action)
                     self.refresh()
                 }
@@ -460,17 +523,40 @@ final class TypingDock: UIView, UITextViewDelegate {
         message.text = warning
         message.isHidden = warning == nil || compact
         let inline = compact ? warning : nil
-        accessory.local.text = inline ?? "Compose / Dictate"
+        accessory.local.text = inline ?? "Type / Dictate"
         accessory.local.textColor = inline == nil ? .white : UIColor(NearviewStyle.warning)
-        let row: CGFloat = composing ? (expanded ? (compact ? 84 : 100) : 52) : chips.isHidden ? 1 : 52
-        height.constant = row + (message.isHidden ? 0 : 36)
-        backgroundColor = height.constant > 1 ? UIColor(NearviewStyle.canvas) : .clear
+        resize()
         setNeedsLayout()
         pad?.setNeedsLayout()
+    }
+    private func resize() {
+        let row: CGFloat = composing ? (expanded ? (compact ? 84 : 100) : 52) : chips.isHidden ? 1 : 52
+        let needed = row + (message.isHidden ? 0 : 36)
+        let safe = window?.safeAreaInsets ?? .zero
+        // Give the same six-button dock room above the keyboard when it
+        // leaves at least 90 pt of desktop below the top safety controls.
+        let width = (pad?.bounds.width ?? 0) - safe.left - safe.right - 16
+        let large = traitCollection.preferredContentSizeCategory >= .extraExtraLarge
+        let reserved = PhoneDockLayout(width: width, large: large).height + 6
+        let visible = (pad?.keyboardLayoutGuide.layoutFrame.minY ?? 0) - safe.top
+        toolbar = !closing && !isWide && pad?.input.collapsed == false && visible >= needed + reserved + 152
+            ? reserved : 0
+        if height.constant != needed + toolbar { height.constant = needed + toolbar }
+        backing.isHidden = needed <= 1
+    }
+    // Moving the keyboard guide can change only this view's origin, in
+    // which case UIKit lays out the pad but skips the child's layoutSubviews.
+    func layoutGuideMoved() {
+        guard !closing else { return }
+        resize()
+        pad?.input.positionTypingControls(at: toolbar > 0 ? frame.minY : nil)
+        pad?.keyboardChanged(top: frame.minY)
     }
     override func layoutSubviews() {
         super.layoutSubviews()
         if compact != (isWide && composing) { sizeForKeyboard() }
+        layoutGuideMoved()
+        backing.frame = CGRect(x: 0, y: toolbar, width: bounds.width, height: max(0, bounds.height - toolbar))
         let safe = window?.safeAreaInsets ?? .zero
         // Leave both floating pills operable when the expanded text view
         // reaches their row. Insets include the capped role label and padding.
@@ -479,16 +565,15 @@ final class TypingDock: UIView, UITextViewDelegate {
         let right = bounds.width - safe.right - (shared ? 116 : 6)
         let w = max(1, right - x)
         let header: CGFloat = message.isHidden ? 0 : 36
-        let y = header + 4
-        let h = max(1, bounds.height - header - 8)
-        message.frame = CGRect(x: x, y: 0, width: w, height: header)
+        let y = toolbar + header + 4
+        let h = max(1, bounds.height - toolbar - header - 8)
+        message.frame = CGRect(x: x, y: toolbar, width: w, height: header)
         expand.frame = CGRect(x: x, y: y, width: 44, height: 44)
         let sendWidth = max(64, send.intrinsicContentSize.width)
         send.frame = CGRect(x: right - sendWidth, y: y, width: sendWidth, height: 44)
         chips.frame = CGRect(x: x, y: y, width: w, height: h)
         editor.frame = composing
             ? CGRect(x: x + 48, y: y, width: max(1, w - sendWidth - 52), height: h)
-            : CGRect(x: x, y: 0, width: 2, height: 1)
-        pad?.keyboardChanged(top: frame.minY)
+            : CGRect(x: x, y: toolbar, width: 2, height: 1)
     }
 }

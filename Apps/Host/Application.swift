@@ -31,9 +31,22 @@ import TransportCore
                 .task {
                     await pairing.restoreIfPaired()
                     owner.refreshInterfaces()
+                    owner.readDisplays()
                 }
                 .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) {
                     _ in owner.refreshPermissions()
+                }
+                .onReceive(NotificationCenter.default.publisher(for: NSApplication.willResignActiveNotification)) { _ in
+                    owner.clearPreview()
+                }
+                .onReceive(NotificationCenter.default.publisher(for: NSWindow.didMiniaturizeNotification)) { _ in
+                    owner.clearPreview()
+                }
+                .onReceive(Timer.publish(every: 1, on: .main, in: .common).autoconnect()) { _ in
+                    if NSApp.isActive && (owner.preview.image != nil || owner.active) { owner.refreshPermissions() }
+                }
+                .onReceive(NSWorkspace.shared.notificationCenter.publisher(for: NSWorkspace.screensDidSleepNotification)) {
+                    _ in owner.clearPreview()
                 }
                 .onDisappear {
                     pairing.cancelInvitation()
@@ -51,7 +64,9 @@ import TransportCore
                     owner.stop(.sleep)
                 }
                 .onReceive(NotificationCenter.default.publisher(for: NSApplication.didChangeScreenParametersNotification)) {
-                    _ in owner.keepIndicatorOnScreen()
+                    _ in
+                    owner.keepIndicatorOnScreen()
+                    owner.screensChanged()
                 }
                 .onReceive(NotificationCenter.default.publisher(for: NSApplication.willHideNotification)) { _ in
                     pairing.cancelInvitation()
@@ -62,7 +77,7 @@ import TransportCore
                     owner.stop()
                     owner.statusItem?.remove()
                 }
-        }.defaultSize(width: 620, height: 720)
+        }.defaultSize(width: 700, height: 470)
             .commands {
                 CommandGroup(replacing: .newItem) {}
                 CommandMenu("Session") { ReportMenuItem(owner.reports) }

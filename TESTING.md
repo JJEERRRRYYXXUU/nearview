@@ -14,6 +14,18 @@ Run the [standard suite](README.md#verification) before the optional checks belo
 
 Find the report in `.build/reports/nearview-session-<UTC timestamp>.md` with `open .build/reports` after stopping. An app moved outside `.build/apps/` offers a save panel. Permission readings belong to the exporting app. Peer counts can trail by one exchange. Use the stopped host report for final cleanup counts. Review the [report fields](SECURITY.md#data-and-diagnostics) before sharing.
 
+## Studio controls and typing
+
+Run `python3 -B Scripts/simulator_controls.py --dock` on a disposable iPhone. It places the mock cursor inside the measured dock after rotation. A tap in the former Keyboard bounds must deliver exactly one primary click and leave the keyboard closed. Check the edge restore and the leave-and-reenter path. The same run opens the real keyboard with a three-finger tap and checks the Metal layer before and after each change.
+
+Use `python3 -B Scripts/simulator_controls.py --keyboard-cycles` to present and dismiss the actual keyboard ten times. Alternate the dock and three-finger shortcut, tap the system C key, double-tap Command, then dismiss with the lock held. Require ten ordered text/down/up triples at the mock host, no extra events, a clean ledger, and unchanged drawable dimensions on both sides of each dismissal. XCTest waits for animations between these taps.
+
+Run `python3 -B Scripts/simulator_controls.py --rapid` separately on an idle Mac, then repeat with `--dark --accessibility-type --reduce-motion`. [The native probe](Tests/Fixtures/Simulator/RapidKeyboardProbe.swift) sends ten immediate reversals and ten reopens across genuine editor resignations. The test checks actual focus, committed text, a locked Command chord, the release ledger and stable native dimensions on each callback, bracketed by real software-key taps. Measure the initial open separately from each repeated request. Use `--pan-probe` for restoration, pointer alignment, CPU and display-link timings. Keep any video recording separate from the timing run. Use `--audit` in both appearances to open Audio, Clipboard and Report separately, then check macro entry and keyboard clearance.
+
+Run `python3 -B Scripts/simulator_controls.py --p2p` for setup. Repeat with `--dark --accessibility-type --reduce-motion` on the default model and with `--model 'iPhone SE 3rd generation'`. The [setup test](Tests/Fixtures/Simulator/Gestures.swift) uses an in-memory identity. It checks camera fallback, invalid codes, saved relay drafts, both orientations and Settings after dismissal. Both device IDs must show all eight groups together between the fixed controls. Scroll to the comparison hint and check that the actions remain reachable. Inspect the cancellation and save paths separately before removing the disposable Mac.
+
+If Xcode reports a missing animation-completion notification, check the recorded screen and the test runner’s wait before attributing the delay to editor focus. Record the timeout and rerun on a fresh device. Keep the accessibility audit, the first-character timing limit and all keyboard edge assertions enabled.
+
 ## Interactive video parity
 
 After building the Apple bridge, run these commands separately so timing tests have the machine to themselves.
@@ -270,7 +282,7 @@ The [drawable test](Tests/Fixtures/Simulator/Gestures.swift) compares the actual
 
 Use the host fixture with **--fixture --session --local-clicks --panel-stop** and the Mac viewer with **--fixture --session --displays --local-clicks --pacing**. These switches belong only to the [isolated fixtures](Tests/Fixtures/Shared/DesktopPreview.swift). They exercise local controls without granting production access.
 
-The APK path also runs **:app:lintDebug** and the native-graphics activity and Compose tests. Inspect their local captures under the Android app’s build/previews folder. See the separate [AOSP 35 device check](Apps/AndroidViewer/README.md#v04-android-playback-and-input-check) for measured surface bounds, real IME clearance and input cutoffs. Physical MediaCodec throughput and third-party keyboards remain device checks.
+The APK path also runs **:app:lintDebug** and the native-graphics activity and Compose tests. Inspect their local captures under the Android app’s build/previews folder. See the separate [AOSP 35 device check](Apps/AndroidViewer/README.md#earlier-v04-android-playback-and-input-check) for measured surface bounds, real IME clearance and input cutoffs. Physical MediaCodec throughput and third-party keyboards remain device checks.
 
 Run `python3 -B Scripts/simulator_controls.py --precision` and repeat with `--dark --accessibility-type --reduce-motion`. Use `--p2p --audit` for the relay editor. The fixtures use generated pixels, in-memory identities and a mock injector. The [stream tests](Tests/NearviewTests/DisplayTests.swift) check a single still picture per display, active-screen removal, negative logical origins, bounded scaling, real hardware loopback, Opus progress and control cleanup. The stream-update recorder verifies API ordering without capturing the desktop.
 

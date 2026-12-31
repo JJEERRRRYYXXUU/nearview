@@ -52,7 +52,7 @@ kotlin {
         kotlin.srcDirs("../app/src/main/kotlin", "../app/build/generated/nearview/kotlin")
         // The Android plugin compiles these with real Compose resources.
         kotlin.exclude("**/MainActivity.kt", "**/SessionScreen.kt", "**/Panels.kt",
-            "**/SessionChrome.kt", "**/ViewerHome.kt")
+            "**/SessionChrome.kt", "**/ViewerHome.kt", "**/StudioIcon.kt")
     }
     sourceSets.test {
         kotlin.srcDir("../app/src/test/kotlin")

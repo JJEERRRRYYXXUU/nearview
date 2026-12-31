@@ -38,8 +38,8 @@ extension VerificationTests {
         let keys = try #require(TypingSession(remote))
         #expect(keys.modifier(227, nowMS: 10))
         #expect(keys.modifiers[227] == .once && host.held == 1)
-        #expect(keys.shortcuts.map(\.name) == ["Copy", "Paste", "Cut", "Undo", "Redo", "All",
-                                                "Spotlight", "Switch App", "Save", "Close"])
+        #expect(keys.shortcuts.map(\.name) == ["Copy", "Paste", "Undo", "Search", "Apps", "Save",
+                                                "Cut", "Redo", "All", "Close"])
         #expect(keys.insert("c"))
         #expect(sink.events == [.key(227, true), .key(6, true), .key(6, false), .key(227, false)])
         #expect(host.held == 0 && keys.modifiers.isEmpty)
@@ -60,7 +60,7 @@ extension VerificationTests {
         #expect(keys.modifier(227, nowMS: 230))
         #expect(host.held == 0)
         #expect(keys.modifier(224, nowMS: 300))
-        #expect(keys.shortcuts.map(\.name) == ["Ctrl+C", "Ctrl+D", "Ctrl+Z", "Ctrl+L", "Ctrl+R"])
+        #expect(keys.shortcuts.map(\.name) == ["^C", "^D", "^Z", "^L", "^R"])
         #expect(keys.shortcut(PhoneTyping.Shortcut.control[0]))
         for key: UInt16 in [40,41,42,43,79,80,81,82,76,74,77,75,78] + Array(58...69) {
             #expect(keys.press(key))

@@ -29,6 +29,8 @@ struct PanProbe: UIViewRepresentable {
         private var moving: [Double] = []
         private var openingMS: [Double] = []
         private var closingMS: [Double] = []
+        private var reopenMS: Double?
+        private var immediate = 0
         private var transitions: [Double] = []
         private var drags: [Double] = []
         private var previous = CGSize.zero
@@ -110,6 +112,8 @@ struct PanProbe: UIViewRepresentable {
             let load = String(format: " CPU=%.1f/%.1f%%", idlePct, motionPct)
             let operations = String(format: " openMax=%.2f closeMax=%.2f",
                                     openingMS.max() ?? 0, closingMS.max() ?? 0)
+                + " immediate=\(immediate)/\(openingMS.count)"
+                + (reopenMS.map { String(format: " interruptedOpen=%.2f", $0) } ?? "")
             return "pass reduced=\(reduced) idle=\(stats(idle)) pan=\(stats(moving))"
                 + load + operations + " transition=" + stats(transitions)
         }
@@ -131,12 +135,22 @@ struct PanProbe: UIViewRepresentable {
             }
         }
 
-        private func open(at now: Double) {
+        private func activeDock() -> TypingDock? {
+            guard let pad = input?.pad, pad.input.keyboardOpen, !pad.isFirstResponder else { return nil }
+            return pad.subviews.compactMap { $0 as? TypingDock }.first { dock in
+                dock.subviews.contains { $0 is UITextView && $0.isFirstResponder }
+            }
+        }
+
+        private func open(at now: Double, interrupting: Bool = false) {
             phase = .opening
             since = now
             let started = CACurrentMediaTime()
             input?.openKeyboard()
-            openingMS.append((CACurrentMediaTime() - started) * 1000)
+            let elapsed = (CACurrentMediaTime() - started) * 1000
+            openingMS.append(elapsed)
+            if interrupting { reopenMS = elapsed }
+            if activeDock() != nil { immediate += 1 }
         }
 
         @objc private func sample() {
@@ -165,6 +179,8 @@ struct PanProbe: UIViewRepresentable {
                 return
             }
             guard let canvas, let metal, canvas.window === window, metal.superlayer === canvas.layer,
+                canvas.convert(canvas.bounds, to: window) == window.bounds,
+                metal.contentsScale == density, metal.frame == canvas.bounds,
                 metal.drawableSize
                     == CGSize(width: window.bounds.width * density, height: window.bounds.height * density),
                 current.size == base.size, current.zoom == base.zoom, trace.total(.failure) == 0
@@ -194,8 +210,10 @@ struct PanProbe: UIViewRepresentable {
                 }
             case .opening:
                 guard now - since < 8 else { return fail("keyboard did not settle") }
-                guard let dock = pad.subviews.compactMap({ $0 as? TypingDock }).first,
-                    let focus = try? ContentPoint(x: cursor.x, y: cursor.y, generation: base.geometry.generation),
+                // A coalesced close can retain the editor. A surviving dock
+                // alone is not evidence that text input has regained focus.
+                guard let dock = activeDock() else { return fail("missing keyboard focus") }
+                guard let focus = try? ContentPoint(x: cursor.x, y: cursor.y, generation: base.geometry.generation),
                     dock.frame.minY > 0, dock.frame.minY < base.size.height * 0.8,
                     let target = try? base.avoidingKeyboard(
                         insetPixels: (base.size.height - dock.frame.minY) * density, density: density, focus: focus)
@@ -204,13 +222,13 @@ struct PanProbe: UIViewRepresentable {
                 let atTarget = target.pan == pan && pan != base.pan
                 if (restored == 0 && !reduced && partial) || atTarget {
                     if restored == 0 && !reduced && !partial { return fail("no opening midpoint") }
-                    guard !pad.isFirstResponder else { return fail("pad retained keyboard focus") }
                     guard cornersMatch(current, density: density) else { return fail("misaligned touch projection") }
                     since = now
                     phase = .restoring
                     let started = CACurrentMediaTime()
                     pad.dismissKeyboard()
                     closingMS.append((CACurrentMediaTime() - started) * 1000)
+                    guard !pad.input.keyboardOpen else { return fail("dismiss retained input") }
                 }
             case .restoring:
                 guard abs(pan.height - base.pan.height) <= abs(previous.height - base.pan.height) + 0.01 else {
@@ -221,7 +239,7 @@ struct PanProbe: UIViewRepresentable {
                 // before the first restoration completes on the real display link.
                 if restored == 1 && !interrupted && !reduced && pan != base.pan && pan != previous {
                     interrupted = true
-                    open(at: now)
+                    open(at: now, interrupting: true)
                     return
                 }
                 guard pan == base.pan, pad.isFirstResponder else {

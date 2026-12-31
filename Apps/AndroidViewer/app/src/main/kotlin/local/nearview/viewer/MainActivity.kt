@@ -6,6 +6,7 @@ import android.graphics.Rect
 import androidx.activity.ComponentActivity
 import androidx.activity.addCallback
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.core.graphics.Insets
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
@@ -39,6 +40,14 @@ import local.nearview.core.PeerRoute
 import local.nearview.core.peerPreview
 import local.nearview.core.SessionEvent
 import local.nearview.core.reviewedPeer
+
+// During an IME dismissal Android can report the bars as hidden before
+// the outgoing three-button Home target stops handling touches. Keep the
+// controls out of that strip even in immersive mode. Video stays edge to edge.
+internal fun WindowInsetsCompat.sessionControls(): Insets = Insets.max(
+    getInsets(WindowInsetsCompat.Type.systemBars() or WindowInsetsCompat.Type.displayCutout()),
+    getInsetsIgnoringVisibility(WindowInsetsCompat.Type.navigationBars()),
+)
 
 /** A new Activity starts at local pairing or Connect. An Intent, saved bundle,
  * remote peer or stale permission callback can never initiate a session. */
@@ -213,7 +222,7 @@ class MainActivity : ComponentActivity() {
         val page = stage
         if (page != null) {
             frame.setPadding(0, 0, 0, 0)
-            page.insets(bars, ime)
+            page.insets(insets.sessionControls(), ime)
         } else frame.setPadding(bars.left, bars.top, bars.right, maxOf(bars.bottom, ime))
     }
 
@@ -332,10 +341,10 @@ class MainActivity : ComponentActivity() {
             scan()
             return
         }
-        val note = if (request == false) "Camera access is off. Paste the one-time pairing URI instead." else message
+        val note = if (request == false) "Camera access is off. Use Paste Code instead." else message
         display(ViewerHome(ui, id.fingerprint(), target, savedMac, policy, note, sound, hevc,
-            scan = ::scan, paste = { enter(false) }, manual = { enter(true) },
-            connect = { target?.let { start(it, null) } }, forget = ::forget,
+            scan = ::offerScan, paste = { pairAgain { enter(false) } }, manual = { enter(true) },
+            connect = { target?.let { start(it, null) } }, forget = { forget() },
             relays = { target?.let { relayOptions(it) } }, save = ::saveSettings).view())
     }
 
@@ -379,9 +388,16 @@ class MainActivity : ComponentActivity() {
         }) { home() }
     }
 
-    private fun forget() {
+    // The vault has one protected peer slot. Starting a new pairing never
+    // silently overwrites a saved pin or leaves a second trusted identity.
+    private fun pairAgain(begin: () -> Unit) {
+        if (paired == null) begin() else forget(begin)
+    }
+
+    private fun forget(thenPair: (() -> Unit)? = null) {
+        val note = if (thenPair == null) "" else "To pair another Mac, first remove this one. "
         display(pages.confirm("Forget this Mac?",
-            "Connecting again will require pairing. The Mac keeps its own list of approved viewers.",
+            note + "Connecting again will require pairing. The Mac keeps its own list of approved viewers.",
             "Forget Mac", { home() }) {
             display(pages.message("Nearview", "Removing the saved pairing…"))
             background({ vault.forget() }) {
@@ -391,6 +407,7 @@ class MainActivity : ComponentActivity() {
                     policy = "auto"
                     sound = false
                     home()
+                    thenPair?.invoke()
                 } else storageError()
             }
         }) { home() }
@@ -401,6 +418,12 @@ class MainActivity : ComponentActivity() {
     private val cameraRequest = registerForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
         permission = granted && cameraPermitted()
         if (active && device != null && paired == null) home()
+    }
+
+    private fun offerScan() {
+        if (!packageManager.hasSystemFeature(PackageManager.FEATURE_CAMERA_ANY)) {
+            home("Camera unavailable. Use Paste Code instead.")
+        } else pairAgain(::scan)
     }
 
     private fun scan() {
@@ -420,7 +443,7 @@ class MainActivity : ComponentActivity() {
         }) { home() }
         camera = PairCamera(texture) { code ->
             closeReview()
-            if (code == null) home("Camera unavailable. Enter the pairing code instead.")
+            if (code == null) home("Camera unavailable. Use Paste Code instead.")
             else if (!review(false, "", "", code)) home("Invalid or expired code. Request a new code on the Mac.")
         }.also { it.start() }
     }
@@ -467,14 +490,14 @@ class MainActivity : ComponentActivity() {
         if (preview.fingerprint == pin || paired != null) return false
         display(pages.reviewDirect(preview.fingerprint, pin, { home() }, preview.customRelays) { chosen ->
             if (chosen == "direct_only" && !preview.lan) {
-                home("This code has no private route. Create a new code on the same LAN.")
+                home("Connect both devices to the same Wi-Fi network, then create a new code.")
             } else {
                 val task = DirectJoin()
                 directJoin = task
                 display(pages.waitForApproval(pin) { home() }) { home() }
                 background({ task.join(identity, chosen, code, preview.fingerprint) }) { result ->
                     result.fold({ savePeer(it, chosen) }) {
-                        home("Pairing didn’t finish. Check the relay policy and create a new code on the Mac.")
+                        home("Check Relay Settings and create a new code on your Mac.")
                     }
                 }
             }
