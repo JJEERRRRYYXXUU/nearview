@@ -58,7 +58,7 @@ for tid in project["targets"]:
         name,
     )
     libs = {objects[r]["productName"] for r in target["packageProductDependencies"]}
-    check(libs == shared | ({"HostCore"} if host else set()) | ({"NativePeer"} if host or ios else set()), "Framework membership " + name)
+    check(libs == shared | ({"HostCore"} if host else set()) | {"NativePeer"}, "Framework membership " + name)
     phases = {objects[t]["isa"]: objects[t]["files"] for t in target["buildPhases"]}
     sources = [files[objects[r]["fileRef"]] for r in phases["PBXSourcesBuildPhase"]]
     check(sorted(sources) == sorted(root.glob("*.swift")), "Wrong source membership " + name)

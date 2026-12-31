@@ -26,7 +26,7 @@ class TestKeyStore : KeyStoreSpi() {
         fun duringTest(action: () -> Unit) {
             val name = "AndroidKeyStore"
             check(Security.getProvider(name) == null)
-            val provider = object : Provider(name, "1.0", "Ephemeral JVM test provider") {
+            val provider = object : Provider(name, 1.0, "Ephemeral JVM test provider") {
                 init {
                     put("KeyStore.AndroidKeyStore", TestKeyStore::class.java.name)
                     put("KeyGenerator.AES", Generator::class.java.name)

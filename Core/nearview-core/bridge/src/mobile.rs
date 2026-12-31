@@ -2,7 +2,7 @@ use super::ViewerError;
 use nearview_core::{
     display::{DisplayInventory, DisplaySwitched, SelectDisplay},
     input::{Action, Control, Cutoff, Ledger},
-    viewport::{Point, Viewport},
+    viewport::{Mode, Point, Viewport},
 };
 use std::sync::{Arc, Mutex};
 
@@ -83,7 +83,7 @@ pub struct MobileViewport {
 }
 impl MobileViewport {
     fn resolve(self) -> Result<Viewport, ViewerError> {
-        Ok(Viewport::new(
+        Ok(Viewport::presented(
             Point::new(self.width, self.height),
             Point::new(self.video_width, self.video_height),
             self.scale,
@@ -111,6 +111,84 @@ impl From<Point> for MobilePoint {
         Self { x: p.x, y: p.y }
     }
 }
+impl From<Viewport> for MobileFrame {
+    fn from(v: Viewport) -> Self {
+        Self {
+            scale: v.scale,
+            pan_x: v.pan.x,
+            pan_y: v.pan.y,
+            left: v.origin.x,
+            top: v.origin.y,
+            width: v.size.x,
+            height: v.size.y,
+        }
+    }
+}
+
+#[derive(uniffi::Enum)]
+pub enum ViewportMode {
+    Fit,
+    Readable,
+    Actual,
+}
+#[uniffi::export]
+pub fn frame_for_mode(
+    view: MobileViewport,
+    mode: ViewportMode,
+    density: f64,
+) -> Result<MobileFrame, ViewerError> {
+    let preset = match mode {
+        ViewportMode::Fit => Mode::Fit,
+        ViewportMode::Readable => Mode::Readable,
+        ViewportMode::Actual => Mode::Actual,
+    };
+    Ok(view.resolve()?.preset(preset, density)?.into())
+}
+#[uniffi::export]
+pub fn follow_cursor(
+    view: MobileViewport,
+    unit_x: f64,
+    unit_y: f64,
+    edge: f64,
+) -> Result<MobileFrame, ViewerError> {
+    Ok(view
+        .resolve()?
+        .follow(Point::new(unit_x, unit_y), edge)?
+        .into())
+}
+#[uniffi::export]
+pub fn keyboard_frame(
+    view: MobileViewport,
+    keyboard_inset_px: f64,
+    density: f64,
+    unit_x: f64,
+    unit_y: f64,
+) -> Result<MobileFrame, ViewerError> {
+    Ok(view
+        .resolve()?
+        .keyboard(keyboard_inset_px, density, Point::new(unit_x, unit_y))?
+        .into())
+}
+#[uniffi::export]
+pub fn step_pan(
+    view: MobileViewport,
+    target_x: f64,
+    target_y: f64,
+    elapsed_ms: f64,
+    density: f64,
+    reduce_motion: bool,
+) -> Result<MobileFrame, ViewerError> {
+    Ok(view
+        .resolve()?
+        .step(
+            Point::new(target_x, target_y),
+            elapsed_ms,
+            density,
+            reduce_motion,
+        )?
+        .into())
+}
+
 #[uniffi::export]
 pub fn adjust_viewport(
     view: MobileViewport,
@@ -123,15 +201,7 @@ pub fn adjust_viewport(
     let v = view
         .resolve()?
         .adjusted(factor, Point::new(focus_x, focus_y), Point::new(dx, dy))?;
-    Ok(MobileFrame {
-        scale: v.scale,
-        pan_x: v.pan.x,
-        pan_y: v.pan.y,
-        left: v.origin.x,
-        top: v.origin.y,
-        width: v.size.x,
-        height: v.size.y,
-    })
+    Ok(v.into())
 }
 #[uniffi::export]
 pub fn project_touch(
@@ -240,4 +310,25 @@ impl ArmedApproval {
             .unwrap_or_else(|err| err.into_inner())
             .finish();
     }
+}
+
+/// Keyboard validation stays separate from the stricter, single-line macro API.
+#[uniffi::export]
+pub fn compose_valid(text: String) -> bool {
+    nearview_core::typing::compose(&text).is_ok()
+}
+
+#[uniffi::export]
+pub fn shortcut_usage(text: String) -> Option<u16> {
+    nearview_core::typing::usage(&text)
+}
+
+#[uniffi::export]
+pub fn compose_parts(text: String) -> Result<Vec<String>, ViewerError> {
+    Ok(nearview_core::typing::parts(&text)?)
+}
+
+#[uniffi::export]
+pub fn sticky_tap(held: bool, locked: bool, interval_ms: u64) -> u8 {
+    nearview_core::typing::sticky_tap(held, locked, interval_ms) as u8
 }

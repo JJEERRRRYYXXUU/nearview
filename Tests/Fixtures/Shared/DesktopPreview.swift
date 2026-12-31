@@ -10,7 +10,7 @@ public struct ThemePreview<Content: View>: View {
     public var body: some View {
         if Preview.enabled {
             content.environment(\.colorScheme, dark ? .dark : .light)
-                .allowsHitTesting(false)
+                .allowsHitTesting(Preview.session && CommandLine.arguments.contains("--local-clicks"))
                 .transaction { if dark { $0.disablesAnimations = true } }
                 .onReceive(NotificationCenter.default.publisher(for: Notification.Name("NearviewFixtureTheme"))) { n in
                     dark = (n.object as? String) != "light"
@@ -26,7 +26,7 @@ public struct ThemePreview<Content: View>: View {
     public static var enabled: Bool { ProcessInfo.processInfo.arguments.contains("--fixture") }
     public static var session: Bool { enabled && ProcessInfo.processInfo.arguments.contains("--session") }
     public static var retry: Bool { enabled && ProcessInfo.processInfo.arguments.contains("--retry") }
-    private static func write(_ view: NSView, name: String) {
+    static func write(_ view: NSView, name: String) {
         guard let rep = view.bitmapImageRepForCachingDisplay(in: view.bounds) else { exit(3) }
         view.cacheDisplay(in: view.bounds, to: rep)
         do {
@@ -42,6 +42,67 @@ public struct ThemePreview<Content: View>: View {
         }
     }
 
+    /// SwiftUI can omit its virtual tree when assistive technology is off.
+    /// Inspect only this preview’s own accessibility objects when available.
+    static func localControl(_ label: String, in window: NSWindow) -> NSAccessibilityProtocol? {
+        func search(_ node: NSAccessibilityProtocol, _ depth: Int) -> NSAccessibilityProtocol? {
+            guard depth < 48 else { return nil }
+            if node.accessibilityLabel() == label || node.accessibilityTitle() == label { return node }
+            for case let child as NSAccessibilityProtocol in node.accessibilityChildren() ?? [] {
+                if let match = search(child, depth + 1) { return match }
+            }
+            return nil
+        }
+        guard enabled, let content = window.contentView else { exit(46) }
+        guard content.accessibilityChildren()?.isEmpty == false else {
+            print("SwiftUI AX children unavailable in fixture for", label)
+            return nil
+        }
+        guard let item = search(content, 0), !item.accessibilityFrame().isEmpty,
+            window.frame.intersects(item.accessibilityFrame())
+        else { print("Missing or off-screen fixture action", label); exit(46) }
+        return item
+    }
+
+    static func pressLocal(_ label: String, in window: NSWindow) async {
+        guard session && CommandLine.arguments.contains("--local-clicks") else { exit(47) }
+        let area = window.contentLayoutRect
+        let center: NSPoint
+        if let control = localControl(label, in: window) {
+            let frame = window.convertFromScreen(control.accessibilityFrame())
+            center = NSPoint(x: frame.midX, y: frame.midY)
+        } else {
+            // Hit the same points measured in the compact fixture captures.
+            // Every caller checks the resulting application state.
+            switch label {
+            case "Stop" where window.level == .statusBar:
+                center = NSPoint(x: area.maxX - 46, y: area.midY + 10)
+            case "Stop":
+                center = NSPoint(x: area.maxX - 54, y: area.minY + 32)
+            case "Show Telemetry HUD":
+                center = NSPoint(x: area.midX + 98, y: area.maxY - 32)
+            case "Clipboard Sync":
+                center = NSPoint(x: area.midX + 63, y: area.maxY - 32)
+            default: exit(47)
+            }
+        }
+        guard area.contains(center) else { exit(47) }
+        await click(center, in: window)
+        print("Dispatched fixture window click", label)
+    }
+
+    private static func click(_ center: NSPoint, in window: NSWindow) async {
+        func event(_ type: NSEvent.EventType) -> NSEvent {
+            NSEvent.mouseEvent(
+                with: type, location: center, modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime,
+                windowNumber: window.windowNumber, context: nil, eventNumber: 1, clickCount: 1, pressure: 1)!
+        }
+        // In-process AppKit events addressed solely to this generated window.
+        NSApp.postEvent(event(.leftMouseUp), atStart: true)
+        window.sendEvent(event(.leftMouseDown))
+        try? await Task.sleep(for: .milliseconds(350))
+    }
+
     static func pressToolbar(_ label: String, in window: NSWindow) async {
         guard let items = window.toolbar?.visibleItems else { exit(20) }
         for item in items where item.isEnabled {
@@ -51,15 +112,7 @@ public struct ThemePreview<Content: View>: View {
                 view.window === window
             else { continue }
             let center = view.convert(NSPoint(x: view.bounds.midX, y: view.bounds.midY), to: nil)
-            func click(_ type: NSEvent.EventType) -> NSEvent {
-                NSEvent.mouseEvent(
-                    with: type, location: center, modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime,
-                    windowNumber: window.windowNumber, context: nil, eventNumber: 1, clickCount: 1, pressure: 1)!
-            }
-            // In-process AppKit events addressed solely to this generated window.
-            NSApp.postEvent(click(.leftMouseUp), atStart: true)
-            window.sendEvent(click(.leftMouseDown))
-            try? await Task.sleep(for: .milliseconds(350))
+            await click(center, in: window)
             print("Dispatched fixture toolbar click", label)
             return
         }
@@ -70,7 +123,7 @@ public struct ThemePreview<Content: View>: View {
     /// Send only into this fixture's own AppKit menu. No system event posting.
     static func shortcut(_ key: String, in window: NSWindow) async {
         let flags: NSEvent.ModifierFlags = key == "e" ? [.command, .shift] : [.command, .option]
-        let code: UInt16 = key == "v" ? 9 : key == "i" ? 34 : 14
+        let code: UInt16 = key == "v" ? 9 : key == "i" ? 34 : key == "t" ? 17 : 14
         guard
             let event = NSEvent.keyEvent(
                 with: .keyDown, location: .zero, modifierFlags: flags,
@@ -90,7 +143,8 @@ public struct ThemePreview<Content: View>: View {
         print("Verified local Session menu shortcut", key)
     }
     public static func snapshot(
-        _ role: String, inspect: ((NSWindow, String) async -> Void)? = nil, afterEscape: (() -> Bool)? = nil
+        _ role: String, inspect: ((NSWindow, String) async -> Void)? = nil,
+        afterSnapshots: (() async -> Void)? = nil, afterEscape: (() -> Bool)? = nil
     ) {
         let name = role + (session ? "-session" : (retry ? "-retry" : ""))
         guard enabled else { return }
@@ -108,6 +162,9 @@ public struct ThemePreview<Content: View>: View {
             window.orderFrontRegardless()
             var sizes = [("light", 620, 660), ("dark", 500, 590)]
             if session { sizes.append(("compact", 480, role == "viewer" ? 320 : 520)) }
+            if session && role == "viewer" && CommandLine.arguments.contains("--wide") {
+                sizes[0] = ("light", 920, 628)
+            }
             for (theme, w, h) in sizes {
                 NSApp.appearance = NSAppearance(named: theme == "light" ? .aqua : .darkAqua)
                 window.appearance = NSApp.appearance
@@ -126,6 +183,7 @@ public struct ThemePreview<Content: View>: View {
                     write(panel, name: "indicator-\(theme)")
                 }
             }
+            if let afterSnapshots { await afterSnapshots() }
             if session, let afterEscape {
                 guard
                     let escape = NSEvent.keyEvent(

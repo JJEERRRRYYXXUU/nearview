@@ -259,6 +259,7 @@ class PolicyTest {
         override fun click(epoch: ULong, x: UInt, y: UInt, secondary: Boolean) = put(epoch, "pointer")
         override fun releaseHeld(epoch: ULong) = put(epoch, "release")
         override fun snippet(epoch: ULong, text: String) = put(epoch, "snippet")
+        override fun compose(epoch: ULong, text: String) = put(epoch, "compose")
         override fun tapKey(epoch: ULong, usage: UShort) = put(epoch, "key")
         override fun modifier(epoch: ULong, usage: UShort, down: Boolean) = put(epoch, "modifier")
         override fun poll(timeoutMs: UInt): SessionEvent? = null

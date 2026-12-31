@@ -67,6 +67,16 @@ public struct Viewport {
         let y = max(0, (fit.height * self.zoom - size.height) / 2)
         self.pan = CGSize(width: min(x, max(-x, pan.width)), height: min(y, max(-y, pan.height)))
     }
+    /// A presented transform may be outside gesture limits for native pixels
+    /// or keyboard clearance. It is never clamped again during hit testing.
+    fileprivate init(presented base: Viewport, zoom: CGFloat, pan: CGSize) {
+        size = base.size
+        rotation = base.rotation
+        geometry = base.geometry
+        fit = base.fit
+        self.zoom = zoom
+        self.pan = pan
+    }
     public var frame: CGRect {
         let w = fit.width * zoom
         let h = fit.height * zoom
@@ -113,38 +123,138 @@ public struct Viewport {
         if rotation == .zero {
             let result = try adjustViewport(view: mobile, factor: factor, focusX: focus.x, focusY: focus.y,
                                             dx: translation.width, dy: translation.height)
-            return try Self(size: size, geometry: geometry, zoom: result.scale,
-                            pan: CGSize(width: result.panX, height: result.panY))
+            return presenting(result)
         }
         #endif
-        let z = max(1, min(4, zoom * factor))
+        guard translation.width.isFinite, translation.height.isFinite else { throw Fault.bounds }
+        let z = factor == 1 ? zoom : max(1, min(4, zoom * factor))
         let ratio = z / zoom
         let x = focus.x - size.width / 2
         let y = focus.y - size.height / 2
         let offset = CGSize(
             width: x - (x - pan.width) * ratio + translation.width,
             height: y - (y - pan.height) * ratio + translation.height)
-        return try Self(size: size, geometry: geometry, rotation: rotation, zoom: z, pan: offset)
+        guard offset.width.isFinite, offset.height.isFinite else { throw Fault.bounds }
+        let limitX = max(0, (fit.width * z - size.width) / 2)
+        let limitY = max(0, (fit.height * z - size.height) / 2)
+        return Self(presented: self, zoom: z, pan: CGSize(
+            width: min(limitX, max(-limitX, offset.width)), height: min(limitY, max(-limitY, offset.height))))
     }
 }
 
-/// Committed navigation in screen points. A rotation keeps magnification while
-/// discarding the old screen's offset. A new source starts at aspect fit.
+public enum PhoneFit: String, CaseIterable, Sendable {
+    case fit = "Fit", readable = "Readable", actual = "1×"
+    public static func initial(for size: CGSize) -> Self { size.width < size.height ? .readable : .fit }
+    public var next: Self {
+        switch self { case .fit: .readable; case .readable: .actual; case .actual: .fit }
+    }
+}
+
+extension Viewport {
+    #if NEARVIEW_NATIVE_PEER
+    private func presenting(_ result: MobileFrame) -> Viewport {
+        Viewport(presented: self, zoom: result.scale, pan: CGSize(width: result.panX, height: result.panY))
+    }
+    #endif
+
+    public func selecting(_ mode: PhoneFit, density: CGFloat) throws -> Viewport {
+        guard rotation == .zero, (0.5...8).contains(density) else { throw Fault.bounds }
+        #if NEARVIEW_NATIVE_PEER
+        let selected: ViewportMode = switch mode {
+        case .fit: .fit
+        case .readable: .readable
+        case .actual: .actual
+        }
+        return presenting(try frameForMode(view: mobile, mode: selected, density: density))
+        #else
+        // Source-only builds without the optional native bridge.
+        let scale: CGFloat = switch mode {
+        case .fit: 1
+        case .readable: size.width < size.height ? 2 : min(2.2, max(size.width / fit.width, size.height / fit.height))
+        case .actual: CGFloat(geometry.width) / (density * fit.width)
+        }
+        return Viewport(presented: self, zoom: scale, pan: .zero)
+        #endif
+    }
+    public func following(_ point: ContentPoint, edge: CGFloat = 0.18) throws -> Viewport {
+        guard point.generation == geometry.generation, (0...0.45).contains(edge) else { throw Fault.bounds }
+        #if NEARVIEW_NATIVE_PEER
+        return presenting(try followCursor(view: mobile, unitX: point.x, unitY: point.y, edge: edge))
+        #else
+        guard zoom > 1 else { return self }
+        let p = try local(point)
+        func axis(_ current: Double, _ position: Double, _ span: Double, _ content: Double) -> Double {
+            let limit = max(0, (content - span) / 2)
+            let delta = min(span * (1 - edge), max(span * edge, position)) - position
+            return min(limit, max(-limit, current + delta))
+        }
+        return Viewport(presented: self, zoom: zoom, pan: CGSize(
+            width: axis(pan.width, p.x, size.width, frame.width), height: axis(pan.height, p.y, size.height, frame.height)))
+        #endif
+    }
+    public func avoidingKeyboard(insetPixels: CGFloat, density: CGFloat, focus: ContentPoint) throws -> Viewport {
+        guard focus.generation == geometry.generation, insetPixels.isFinite, insetPixels >= 0,
+              (0.5...8).contains(density) else { throw Fault.bounds }
+        #if NEARVIEW_NATIVE_PEER
+        return presenting(try keyboardFrame(view: mobile, keyboardInsetPx: insetPixels,
+                                             density: density, unitX: focus.x, unitY: focus.y))
+        #else
+        guard insetPixels > 0 else { return self }
+        func axis(_ span: Double, _ full: Double, _ length: Double, _ unit: Double) -> Double {
+            let slack = span - length
+            let origin = min(max(0, slack), max(min(0, slack), span / 2 - unit * length))
+            return origin - (full - length) / 2
+        }
+        let available = max(1, size.height - insetPixels / density)
+        return Viewport(presented: self, zoom: zoom, pan: CGSize(
+            width: axis(size.width, size.width, frame.width, focus.x),
+            height: axis(available, size.height, frame.height, focus.y)))
+        #endif
+    }
+    public func advancing(to target: CGSize, elapsedMS: Double, density: CGFloat, reduceMotion: Bool) throws -> Viewport {
+        #if NEARVIEW_NATIVE_PEER
+        return presenting(try stepPan(view: mobile, targetX: target.width, targetY: target.height,
+                                        elapsedMs: elapsedMS, density: density, reduceMotion: reduceMotion))
+        #else
+        guard elapsedMS.isFinite, elapsedMS >= 0, target.width.isFinite, target.height.isFinite,
+              (0.5...8).contains(density) else { throw Fault.bounds }
+        let decay = reduceMotion ? 0 : exp(-elapsedMS / 45)
+        func step(_ a: CGFloat, _ b: CGFloat) -> CGFloat {
+            let delta = (a - b) * decay
+            return abs(delta) * density <= 0.5 ? b : b + delta
+        }
+        return Viewport(presented: self, zoom: zoom,
+                        pan: CGSize(width: step(pan.width, target.width), height: step(pan.height, target.height)))
+        #endif
+    }
+}
+
+/// Storage is independent of chrome. Phone sessions choose a preset when the
+/// actual window changes orientation or the host replaces the display.
 public struct ViewportState: Equatable {
     public private(set) var zoom: CGFloat = 1
     public private(set) var pan = CGSize.zero
+    public private(set) var mode: PhoneFit? = .fit
     public init() {}
     public func resolve(size: CGSize, geometry: Geometry) throws -> Viewport {
-        try Viewport(size: size, geometry: geometry, zoom: zoom, pan: pan)
+        let base = try Viewport(size: size, geometry: geometry)
+        return Viewport(presented: base, zoom: zoom, pan: pan)
+    }
+    public mutating func select(_ preset: PhoneFit, in view: Viewport, density: CGFloat) {
+        guard let next = try? view.selecting(preset, density: density) else { return }
+        commit(next)
+        mode = preset
     }
     public mutating func commit(_ next: Viewport) {
+        if zoom != next.zoom { mode = next.zoom == 1 ? .fit : nil }
         zoom = next.zoom
         pan = next.pan
     }
     public mutating func recenter() { pan = .zero }
     public mutating func zoomIn() {
+        guard zoom < 4 else { return }
+        mode = nil
         let next = min(4, zoom + 1)
-        // Keep the point at the center fixed, including after a pan.
         pan = CGSize(width: pan.width * next / zoom, height: pan.height * next / zoom)
         zoom = next
     }

@@ -1,12 +1,14 @@
 """Offline replay of the native Simulator run. Does not boot Xcode or read local captures."""
 
 import json
+import plistlib
 from pathlib import Path
 from unittest import TestCase
 from unittest.mock import patch
 
 from simulator import (
-    APP, PROBE, device_info, simulator_report, validate_bundle, validate_stream, validate_verification,
+    APP, PROBE, device_info, simulator_report, validate_bundle, validate_simulator_identity,
+    validate_stream, validate_verification,
 )
 
 
@@ -16,6 +18,16 @@ class SimulatorTests(TestCase):
         self.runs = json.loads(path.read_text())["runs"]
         self.run_record = self.runs[0]
         self.stream = self.run_record["h264"]
+
+    def test_simulator_keychain_identity(self):
+        fields = plistlib.dumps({"application-identifier": "local." + APP})
+        code = b"test" + fields + b"\0"
+        header = ("sectname __entitlements\n segname __TEXT\n addr 0x1000\n"
+                  f" size {len(fields) + 1:#x}\n offset 4")
+        validate_simulator_identity(header, code, APP)
+        for raw, image, bundle in [("", code, APP), (header, code, PROBE), (header, code[:-2], APP)]:
+            with self.assertRaises(RuntimeError):
+                validate_simulator_identity(raw, image, bundle)
 
     def test_native_replay(self):
         self.assertEqual({r["device"] for r in self.runs}, {"iPhone-17e", "iPhone-18-Pro"})

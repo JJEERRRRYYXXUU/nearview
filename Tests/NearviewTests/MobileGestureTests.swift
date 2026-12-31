@@ -28,6 +28,9 @@ extension VerificationTests {
             let right = g.end(time: 2.1)
             #expect(right == (mode == .inspect ? [] : [.click(center, secondary: true)]))
         }
+        _ = g.begin([a, b], time: 2.5, mode: .trackpad, zoomed: true)
+        #expect(g.move([c, d], time: 2.6) == [.pan(factor: 1, focus: center, offset: CGSize(width: 10, height: 5))])
+        #expect(g.end(time: 2.7).isEmpty)
         _ = g.begin([a], time: 3, mode: .touch)
         #expect(g.move([c], time: 3.1) == [.absolute(c)])
         #expect(g.end(time: 3.2).isEmpty)

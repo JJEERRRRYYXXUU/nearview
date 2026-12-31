@@ -61,20 +61,23 @@ public struct DeviceIdentity {
         guard let key = SecKeyCreateRandomKey(attributes as CFDictionary, nil) else { throw Fault.hardware }
         return key
     }
+    fileprivate static func restore(_ record: Data) throws -> Self {
+        var r = Reader(record)
+        let n = Int(try r.read(UInt16.self))
+        guard n == 97 else { throw Fault.format }
+        let material = try r.take(n)
+        let attrs: [CFString: Any] = [
+            kSecAttrKeyType: kSecAttrKeyTypeECSECPrimeRandom, kSecAttrKeyClass: kSecAttrKeyClassPrivate,
+            kSecAttrKeySizeInBits: 256,
+        ]
+        guard let key = SecKeyCreateWithData(material as CFData, attrs as CFDictionary, nil) else {
+            throw Fault.state
+        }
+        return try Self(key: key, der: r.take(r.left))
+    }
     static func loadOrCreate(_ vault: Enrollment) throws -> Self {
         if let record = try vault.read("identity.v1") {
-            var r = Reader(record)
-            let n = Int(try r.read(UInt16.self))
-            guard n == 97 else { throw Fault.format }
-            let material = try r.take(n)
-            let attrs: [CFString: Any] = [
-                kSecAttrKeyType: kSecAttrKeyTypeECSECPrimeRandom, kSecAttrKeyClass: kSecAttrKeyClassPrivate,
-                kSecAttrKeySizeInBits: 256,
-            ]
-            guard let key = SecKeyCreateWithData(material as CFData, attrs as CFDictionary, nil) else {
-                throw Fault.state
-            }
-            return try Self(key: key, der: r.take(r.left))
+            return try restore(record)
         }
         let key = try makeKey()
         let der = try Certificate.issue(key: key)
@@ -167,7 +170,10 @@ public struct Enrollment {
         guard try engine.target(peer.record) == peer else { throw Fault.unauthorized }
         try save(Data(peer.record.utf8), to: "peer.v3")
     }
-    public func forgetTarget() throws { try delete("peer.v3") }
+    public func forgetTarget() throws {
+        try delete("peer.v3")
+        try delete("card.v3")
+    }
     public func relayPolicy() throws -> String? {
         guard let data = try read("policy.v3") else { return nil }
         guard let policy = String(data: data, encoding: .utf8) else { throw Fault.format }
@@ -190,13 +196,50 @@ public struct Enrollment {
         try delete("identity.v3")
     }
     public func identity() throws -> DeviceIdentity { try DeviceIdentity.loadOrCreate(self) }
+    /// Evaluating the saved certificate can block on Security.framework.
+    /// Only immutable bytes cross queues. Recheck the record before use.
+    public func returningIdentity() async throws -> DeviceIdentity {
+        guard let record = try read("identity.v1") else { return try identity() }
+        let local = try await Task.detached(priority: .userInitiated) {
+            try DeviceIdentity.restore(record)
+        }.value
+        guard try read("identity.v1") == record else { throw Fault.state }
+        return local
+    }
     public func savedPeer() throws -> Fingerprint? {
         guard let data = try read("peer.v1") else { return nil }
         guard let text = String(data: data, encoding: .utf8) else { throw Fault.format }
         return try Fingerprint(text)
     }
     public func pair(_ pin: Fingerprint) throws { try save(Data(pin.display.utf8), to: "peer.v1") }
-    public func forget() throws { try delete("peer.v1") }
+    public func forget() throws {
+        try delete("peer.v1")
+        try delete("card.v1")
+    }
+
+    /// Local display metadata is never an enrollment credential. Each role
+    /// and pairing mode has a separate, non-synchronizing Keychain record.
+    public func card(for pin: Fingerprint, direct: Bool) throws -> SavedPeerCard? {
+        guard let bytes = try read(direct ? "card.v3" : "card.v1"), bytes.count <= 2048 else { return nil }
+        let card = try JSONDecoder().decode(SavedPeerCard.self, from: bytes)
+        return card.matches(pin, direct: direct) ? card : nil
+    }
+    public func saveCard(_ card: SavedPeerCard, for pin: Fingerprint, direct: Bool,
+                         using engine: (any PeerEngine)? = nil) throws {
+        guard card.matches(pin, direct: direct) else { throw Fault.format }
+        // A stale window cannot restore metadata after another instance
+        // removed the device or approved a replacement.
+        if direct {
+            guard let engine, try savedTarget(using: engine)?.pin == pin else { throw Fault.unauthorized }
+        } else {
+            guard try savedPeer() == pin else { throw Fault.unauthorized }
+        }
+        let key = direct ? "card.v3" : "card.v1"
+        let data = try JSONEncoder().encode(card)
+        guard data.count <= 2048 else { throw Fault.bounds }
+        if try read(key) == nil { try save(data, to: key) }
+        else { try store.update(data, at: key) }
+    }
     /// Exposed only after a local identity error and explicit confirmation.
     /// Remove the old enrollment before replacing any key material.
     public func resetLocalIdentity() throws {

@@ -12,8 +12,9 @@ final class PhoneGestures: XCTestCase {
         XCTAssertTrue(disconnect.waitForExistence(timeout: 45))
         let window = app.windows.firstMatch
         XCTAssertTrue(window.exists)
-        let fit = app.buttons["Fit"]
+        let fit = app.buttons["Viewport mode"]
         XCTAssertTrue(fit.isHittable)
+        XCTAssertEqual(fit.value as? String, "Readable")
         Thread.sleep(forTimeInterval: 1.0)
         window.pinch(withScale: 2.0, velocity: 2.0)
         Thread.sleep(forTimeInterval: 0.5)

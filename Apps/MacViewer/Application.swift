@@ -1,16 +1,27 @@
 import AppKit
 import ClientCore
 import InputCore
+import NativePeer
 import SharedProtocol
 import SwiftUI
 import TransportCore
 
 @main struct NearviewMacApp: App {
     @StateObject private var viewer = MacModel()
-    @StateObject private var pairing = Pairing(.mac)
+    @StateObject private var pairing = Pairing(.mac, engine: NativePeers.engine, preferences: .standard)
     var body: some Scene {
         Window("Nearview Viewer", id: "viewer") {
             MacViewer(model: viewer, pairing: pairing)
+                .task {
+                    await pairing.restoreIfPaired()
+                    viewer.restoreAddress(pairing)
+                }
+                .onReceive(NSWorkspace.shared.notificationCenter.publisher(for: NSWorkspace.willSleepNotification)) {
+                    _ in viewer.leaveForeground()
+                }
+                .onReceive(NSWorkspace.shared.notificationCenter.publisher(for: NSWorkspace.sessionDidResignActiveNotification)) {
+                    _ in viewer.leaveForeground()
+                }
                 .onReceive(NotificationCenter.default.publisher(for: NSApplication.willResignActiveNotification)) { _ in
                     viewer.leaveForeground()
                 }

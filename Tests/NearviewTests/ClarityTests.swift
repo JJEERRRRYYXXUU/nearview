@@ -4,6 +4,7 @@ import CoreVideo
 import Foundation
 @testable import HostCore
 import MediaCore
+import Metal
 import InputCore
 import SharedProtocol
 import Testing
@@ -120,6 +121,66 @@ extension VerificationTests {
         try session(.sharpText)
     }
 
+    @Test func nativePixelsStayOneToOneAcrossHalfPixelPans() throws {
+        let geometry = try Geometry(1, width: 2476, height: 1600)
+        for density: CGFloat in [2, 3] {
+            // Odd backing dimensions center an even source on a half pixel.
+            // The two endpoints can straddle zero and round in opposite directions.
+            let size = CGSize(width: 1179 / density, height: 1437 / density)
+            let base = try Viewport(size: size, geometry: geometry).selecting(.actual, density: density)
+            let bounds = CGRect(origin: .zero, size: size)
+            for offset: CGFloat in [-1, -0.51, -0.5, -0.01, 0, 0.01, 0.5, 0.51, 1] {
+                let content = base.frame.offsetBy(dx: offset / density, dy: -offset / density)
+                let layout = try #require(RetinaLayout(bounds: bounds, content: content, scale: density))
+                #expect(layout.destination == CGRect(x: 0, y: 0, width: 1179, height: 1437))
+                #expect(abs(layout.source.width * 2476 - layout.destination.width) < 1e-8)
+                #expect(abs(layout.source.height * 1600 - layout.destination.height) < 1e-8)
+                #expect(abs(layout.source.minX * 2476 + content.minX * density) < 0.500001)
+                #expect(abs(layout.source.minY * 1600 + content.minY * density) < 0.500001)
+            }
+        }
+    }
+
+    @Test func metalPreservesSinglePixelChecksOnAnOddWindow() throws {
+        let width = 2476, height = 1600
+        let source = try SyntheticFrameSource(VideoSpec(width: width, height: height)).frame(id: 3)
+        let buffer = source.pixel
+        try #require(CVPixelBufferLockBaseAddress(buffer, []) == kCVReturnSuccess)
+        do {
+            defer { CVPixelBufferUnlockBaseAddress(buffer, []) }
+            let y = try #require(CVPixelBufferGetBaseAddressOfPlane(buffer, 0))
+            let uv = try #require(CVPixelBufferGetBaseAddressOfPlane(buffer, 1))
+            let line = (0...width).map { UInt8($0.isMultiple(of: 2) ? 16 : 235) }
+            line.withUnsafeBytes { alternating in
+                for row in 0..<height {
+                    let output = y.advanced(by: row * CVPixelBufferGetBytesPerRowOfPlane(buffer, 0))
+                    output.copyMemory(from: alternating.baseAddress!.advanced(by: row % 2), byteCount: width)
+                }
+            }
+            memset(uv, 128, CVPixelBufferGetBytesPerRowOfPlane(buffer, 1) * CVPixelBufferGetHeightOfPlane(buffer, 1))
+        }
+        let renderer = try MetalRenderer()
+        let target = try renderer.target(width: 1179, height: 1437)
+        let bounds = CGRect(x: 0, y: 0, width: 393, height: 479)
+        let picture = try Viewport(size: bounds.size, geometry: Geometry(2, width: width, height: height))
+            .selecting(.actual, density: 3)
+        let view = try #require(RetinaLayout(bounds: bounds, content: picture.frame, scale: 3))
+        #expect(try renderer.draw(source, to: target, trace: nil, wait: true, layout: view))
+        var bytes = [UInt8](repeating: 0, count: 4 * target.width * target.height)
+        target.getBytes(&bytes, bytesPerRow: 4 * target.width,
+                        from: MTLRegionMake2D(0, 0, target.width, target.height), mipmapLevel: 0)
+        // An odd number of columns means the checkerboard alternates even
+        // across row boundaries. Any blended column or row changes a sample.
+        let first = Int((view.source.minX * CGFloat(width)).rounded())
+            + Int((view.source.minY * CGFloat(height)).rounded())
+        var mismatched = 0
+        for i in 0..<(target.width * target.height) {
+            let value = bytes[i * 4]
+            if (first + i).isMultiple(of: 2) ? value > 20 : value < 231 { mismatched += 1 }
+        }
+        #expect(mismatched == 0)
+    }
+
     @Test func retinaZoomAndRedraw() throws {
         let geometry = try Geometry(1, width: 2560, height: 1600)
         for screen in [CGSize(width: 393, height: 607), CGSize(width: 710, height: 287)] {
@@ -129,14 +190,14 @@ extension VerificationTests {
                                                 pan: CGSize(width: 32.5, height: -44))
                     let layout = try #require(RetinaLayout(bounds: CGRect(origin: .zero, size: screen),
                                                            content: viewport.frame, scale: scale))
-                    #expect(layout.pixels.width <= screen.width * scale)
-                    #expect(layout.pixels.height <= screen.height * scale)
+                    #expect(layout.pixels.width == screen.width * scale)
+                    #expect(layout.pixels.height == screen.height * scale)
                     #expect(layout.pixels.width == layout.pixels.width.rounded())
                     #expect(layout.pixels.height == layout.pixels.height.rounded())
                     #expect(abs(layout.frame.width * scale - layout.pixels.width) < 0.001)
                     #expect(abs(layout.frame.height * scale - layout.pixels.height) < 0.001)
-                    #expect(abs(layout.source.minX * viewport.frame.width + viewport.frame.minX - layout.frame.minX) <= 1 / scale)
-                    #expect(abs(layout.source.minY * viewport.frame.height + viewport.frame.minY - layout.frame.minY) <= 1 / scale)
+                    #expect(abs(layout.source.minX * viewport.frame.width + viewport.frame.minX - layout.destination.minX / scale) <= 1 / scale)
+                    #expect(abs(layout.source.minY * viewport.frame.height + viewport.frame.minY - layout.destination.minY / scale) <= 1 / scale)
                     if zoom == 1 { #expect(layout.source == CGRect(x: 0, y: 0, width: 1, height: 1)) }
                 }
             }
@@ -205,6 +266,40 @@ extension VerificationTests {
             }
         }
         #expect(!PixelSize.validVideo(2562, 1600) && !PixelSize.validVideo(1602, 1602))
+    }
+
+    @Test func windowSizedMetalTargetClearsAndCropsAtNativePixels() throws {
+        let renderer = try MetalRenderer()
+        let source = try SyntheticFrameSource(VideoSpec()).frame(id: 3)
+        let output = try renderer.target(width: 1170, height: 2532)
+        let bounds = CGRect(x: 0, y: 0, width: 390, height: 844)
+        let obsidian: [UInt8] = [17, 13, 11, 255]
+        func pixel(_ x: Int, _ y: Int) -> [UInt8] {
+            var result = [UInt8](repeating: 0, count: 4)
+            output.getBytes(&result, bytesPerRow: 4, from: MTLRegionMake2D(x, y, 1, 1), mipmapLevel: 0)
+            return result
+        }
+        // An uncropped 1:1 reference inside this exact drawable. Then pan
+        // the source and raise it as the keyboard would, reusing one target.
+        var markers: [[UInt8]] = []
+        for (x, y) in [(0, 200), (-120, 35), (-50, 375)] {
+            let content = CGRect(x: x, y: y, width: 640, height: 360)
+            let view = try #require(RetinaLayout(bounds: bounds, content: content, scale: 3))
+            #expect(view.pixels == CGSize(width: output.width, height: output.height))
+            #expect(try renderer.draw(source, to: output, trace: nil, wait: true, layout: view))
+            for column in [0, 400, 1169] {
+                #expect(pixel(column, y * 3 - 1) == obsidian)
+                #expect(pixel(column, y * 3 + 1080) == obsidian)
+            }
+            let current = (3...5).map { pixel(80 + 110 * $0 + x * 3, 112 + y * 3) }
+            if markers.isEmpty {
+                markers = current
+                #expect(!markers.contains(obsidian))
+                #expect(markers[0] != markers[1])
+            } else {
+                #expect(current == markers)
+            }
+        }
     }
 
     @Test func hardwareTextPass() throws {

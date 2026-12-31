@@ -72,12 +72,23 @@ def exercise(device, app, binary, *, switches=True):
     sim("install", device, app)
     folder = Path(sim("get_app_container", device, BUNDLE, "data")) / "tmp"
 
+    def check_stage():
+        error = folder / "nvcheck-error"
+        if not error.exists():
+            return
+        # The simulator container also holds ephemeral enrollment records.
+        # Report only known fixture phases. Never echo arbitrary file contents.
+        stage = error.read_text()[:64].split("-", 1)[0]
+        allowed = {"start", "renderer", "code", "review", "pair", "armed", "connect", "media", "grant",
+                   "portrait", "landscape", "post", "displays", "display", "picture", "quality", "native",
+                   "background", "final"}
+        raise RuntimeError("iPhone check failed at " + (stage if stage in allowed else "unknown stage"))
+
     def read(name):
         deadline = time.monotonic() + 42
         path = folder / ("nvcheck-" + name)
         while time.monotonic() < deadline:
-            if (folder / "nvcheck-error").exists():
-                raise RuntimeError("iPhone check failed before " + name)
+            check_stage()
             if path.exists():
                 return path.read_text()
             time.sleep(0.075)
@@ -95,7 +106,10 @@ def exercise(device, app, binary, *, switches=True):
     with subprocess.Popen([binary] + (["--test-grant"] if switches else []), stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                           stderr=subprocess.DEVNULL, bufsize=0) as host:
         def receive(label):
-            check(select.select([host.stdout], [], [], 38)[0], "Timeout waiting for host " + label)
+            deadline = time.monotonic() + 42
+            while not select.select([host.stdout], [], [], 0.2)[0]:
+                check_stage()
+                check(time.monotonic() < deadline, "Timeout waiting for host " + label)
             line = host.stdout.readline(3000).decode().strip()
             check(line.partition(" ")[0] == label, "Unexpected host event before " + label)
             return line.partition(" ")[2]
@@ -134,7 +148,7 @@ def exercise(device, app, binary, *, switches=True):
             check(read("stopped") == "ok", "Stop was not terminal")
             host.stdin.close()
             check(host.wait(timeout=8) == 0 and launch(device, BUNDLE) == pid, "Unclean shutdown")
-            actions = "four display switches, six quality changes, one approval and six clean ledgers" if switches else "single-source compatibility"
+            actions = "four live rotations, four display switches, six quality changes, one approval and six clean keyboard and pointer ledgers" if switches else "single-source compatibility"
             print(f"Authenticated peer session, {actions}, five foreground returns and Stop passed")
         finally:
             if host.poll() is None:

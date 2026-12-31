@@ -46,10 +46,11 @@ struct DirectInvitationSymbol: View {
             // Keep dense multi-origin codes on whole module boundaries,
             // including when the Mac is on a non-Retina external display.
             let modules = image.width / 6
-            let side = code.hasPrefix("nearview://pair/4/")
-                ? CGFloat(modules * max(3, (216 + modules - 1) / modules)) : 216
+            let side = CGFloat(modules * max(3, (216 + modules - 1) / modules))
             Image(decorative: image, scale: 1).interpolation(.none).resizable()
                 .frame(width: side, height: side).accessibilityHidden(true)
+        } else {
+            Label("QR unavailable. Copy the pairing URI below.", systemImage: "exclamationmark.triangle")
         }
     }
 }
@@ -60,6 +61,8 @@ struct InvitationSymbol: View {
         if let image = PairingQR.image(for: offer) {
             Image(decorative: image, scale: 1).interpolation(.none).resizable()
                 .frame(width: 164, height: 164).accessibilityHidden(true)
+        } else {
+            Label("QR unavailable. Copy the pairing URI below.", systemImage: "exclamationmark.triangle")
         }
     }
 }
@@ -91,12 +94,51 @@ extension Pairing {
 }
 #endif
 
+#if os(iOS)
+/// Review is separate from connection. A scanned relay policy stays visible
+/// until the owner accepts or cancels, including on a first launch.
+public struct PhoneInvitation: View {
+    @ObservedObject private var model: Pairing
+    private let setEndpoint: (String, UInt16) -> Void
+    private let entry: FocusState<Bool>.Binding
+    public init(_ model: Pairing, setEndpoint: @escaping (String, UInt16) -> Void, entry: FocusState<Bool>.Binding) {
+        self.entry = entry
+        self.model = model
+        self.setEndpoint = setEndpoint
+    }
+    public var body: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            if model.directOffer != nil && !model.waiting { RelayPicker(model: model) }
+            InvitationPanel(model: model, route: nil, setEndpoint: setEndpoint, entry: entry)
+            if model.busy && !model.code.isEmpty {
+                Text("This iPhone").font(.headline)
+                Text(model.code).font(.body.monospaced()).fixedSize(horizontal: false, vertical: true)
+            }
+        }
+    }
+}
+#endif
+
 struct InvitationPanel: View {
     @Environment(\.dynamicTypeSize) private var typeSize
     @ObservedObject var model: Pairing
     let route: LAN?
     let setEndpoint: ((String, UInt16) -> Void)?
     @State private var scan = false
+    #if os(iOS)
+    var entry: FocusState<Bool>.Binding? = nil
+    @FocusState private var localEntry: Bool
+    private var cameraFallback: some View {
+        HStack(alignment: .firstTextBaseline, spacing: 8) {
+            if !typeSize.isAccessibilitySize {
+                Image(systemName: "qrcode.viewfinder").accessibilityHidden(true)
+            }
+            Text(typeSize.isAccessibilitySize ? "No camera. Paste a URI." : "No camera. Paste the URI from your Mac.")
+                .fixedSize(horizontal: false, vertical: true)
+                .accessibilityLabel("No camera. Paste the URI from your Mac.")
+        }.font(.callout).foregroundStyle(Color.nearviewDetail)
+    }
+    #endif
 
     var body: some View {
         if let offer = model.directOffer {
@@ -108,17 +150,14 @@ struct InvitationPanel: View {
                 Label(model.role == .host ? "Finishing pairing…" : "Waiting for Mac approval", systemImage: "clock")
             } else if model.role == .host {
                 #if os(macOS)
-                let layout = offer.code.hasPrefix("nearview://pair/4/")
-                    ? AnyLayout(VStackLayout(alignment: .leading, spacing: 12))
-                    : AnyLayout(HStackLayout(alignment: .center, spacing: 16))
-                layout {
+                VStack(alignment: .leading, spacing: 12) {
                     DirectInvitationSymbol(code: offer.code)
                     VStack(alignment: .leading, spacing: 8) {
-                        Text("Scan on your phone").font(.headline)
+                        Text("Scan on the viewer").font(.headline)
                         Text("Single use. Expires in two minutes.").foregroundStyle(.secondary)
                         Text(offer.pin.display).font(.system(.body, design: .monospaced))
                             .fixedSize(horizontal: false, vertical: true)
-                        Button("Copy pairing code", action: model.copyInvitation)
+                        Button(action: model.copyInvitation) { Label("Copy pairing URI", systemImage: "doc.on.doc") }
                     }
                 }
                 #endif
@@ -137,13 +176,13 @@ struct InvitationPanel: View {
                 Button("Approve viewer", action: model.approveCandidate).buttonStyle(.borderedProminent)
             } else if model.role == .host {
                 #if os(macOS)
-                HStack(spacing: 16) {
+                VStack(alignment: .leading, spacing: 12) {
                     InvitationSymbol(offer: offer)
                     VStack(alignment: .leading, spacing: 8) {
                         Text("Scan on the viewer").font(.headline)
                         Text("Single use. Expires in two minutes.").foregroundStyle(.secondary)
                         Text(offer.addresses.joined(separator: ", ")).fontDesign(.monospaced).textSelection(.enabled)
-                        Button("Copy pairing code", action: model.copyInvitation)
+                        Button(action: model.copyInvitation) { Label("Copy pairing URI", systemImage: "doc.on.doc") }
                     }
                 }
                 Text(offer.host.display).font(.system(.body, design: .monospaced))
@@ -176,13 +215,18 @@ struct InvitationPanel: View {
         } else if setEndpoint != nil {
             #if os(macOS)
             Button(action: model.chooseQRImage) { Label("Scan QR image…", systemImage: "qrcode.viewfinder") }
+                .buttonStyle(.borderedProminent).controlSize(.large)
             #elseif !targetEnvironment(simulator) && !targetEnvironment(macCatalyst)
             if PairScanner.supported {
                 Button {
                     scan = true
                 } label: {
-                    Label("Scan host QR code", systemImage: "qrcode.viewfinder").frame(minHeight: 44)
-                }.buttonStyle(.borderless).sheet(isPresented: $scan) {
+                    HStack(spacing: 6) {
+                        if !typeSize.isAccessibilitySize { Image(systemName: "qrcode.viewfinder").accessibilityHidden(true) }
+                        Text("Scan QR to Pair").lineLimit(2).minimumScaleFactor(0.8)
+                    }.font(.headline).frame(maxWidth: .infinity, minHeight: 44)
+                }.buttonStyle(.borderedProminent).controlSize(.large).tint(NearviewStyle.interactive)
+                .sheet(isPresented: $scan) {
                     NavigationStack {
                         PairScanner { result in
                             scan = false
@@ -196,32 +240,46 @@ struct InvitationPanel: View {
                         .toolbar { Button("Cancel") { scan = false } }
                     }
                 }
+            } else if !model.invitationError {
+                cameraFallback
             }
+            #else
+            if !model.invitationError { cameraFallback }
             #endif
             let layout =
                 typeSize.isAccessibilitySize ? AnyLayout(VStackLayout(alignment: .leading)) : AnyLayout(HStackLayout())
             layout {
                 SecureField(
                     "Paste pairing code", text: $model.invitationText,
-                    prompt: Text("Paste code").foregroundColor(.nearviewDetail)
+                    prompt: Text(typeSize.isAccessibilitySize ? "Paste URI" : "Paste pairing URI").foregroundColor(.nearviewDetail)
                 )
                 .pairingField().autocorrectionDisabled()
                 #if os(iOS)
                 .textInputAutocapitalization(.never).keyboardType(.asciiCapable).frame(minHeight: 44)
+                .focused(entry ?? $localEntry)
                 #endif
                 .accessibilityLabel("Pairing code")
                 .onSubmit { model.review(model.invitationText) }
-                Button("Review") {
+                Button {
                     if model.invitationText.isEmpty {
-                        model.notice = "Enter the pairing code from your Mac first."
+                        model.notice = Pairing.emptyCode
                     } else {
                         model.review(model.invitationText)
                     }
+                } label: {
+                    Text("Review")
+                        #if os(iOS)
+                        .font(.body.weight(.semibold)).foregroundStyle(Color.nearviewAction)
+                        .padding(.horizontal, 16).padding(.vertical, 6)
+                        .frame(minWidth: 44, minHeight: 44)
+                        .background(Color.nearviewAction.opacity(0.09), in: Capsule())
+                        .contentShape(.rect)
+                        #endif
                 }
-                .buttonStyle(.bordered).controlSize(.large)
                 #if os(iOS)
-                .fixedSize(horizontal: false, vertical: true)
-                .tint(.nearviewAction)
+                .buttonStyle(.plain)
+                #else
+                .buttonStyle(.bordered).controlSize(.large)
                 #endif
             }
         }

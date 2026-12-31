@@ -39,7 +39,10 @@ Complete the [owner checks](HUMAN_CHECKPOINTS.md#v03-cellular-with-vpn-off) befo
 | --- | --- |
 | [Live display selection](PROTOCOL.md#live-displays) on Mac, iPhone and Android, in-place ScreenCaptureKit updates, primary fallback and control revocation | Physically unplug a selected screen during Opus playback, check mixed-DPI corner targets and verify OS releases |
 | [Self-hosted relay kit](Deploy/iroh-relay/README.md), scanned lists, HTTPS probes, automatic home failover and separate public/custom route labels | Validate live ACME issuance and renewal, regional failover and capacity on an owner-managed service |
-| [Shared projection](Core/nearview-core/src/viewport.rs), Touch, Trackpad, 4× zoom and external keyboards | Check actual USB and Bluetooth shortcuts, safe cancellation, VoiceOver, TalkBack and hardware playback |
+| [Host dashboard and menu](Apps/Host/HostStatusItem.swift), permission checks, saved devices and relay diagnostics | Check first-run permission recovery, owner visibility and emergency Stop with the dashboard behind other windows |
+| [Mac viewer](Apps/MacViewer/NearviewMac.swift) with saved Macs, Direct P2P, floating controls and keyboard and trackpad support | Check OS-reserved shortcuts, multiple keyboard layouts and local control focus on two Macs |
+| [Shared phone viewport](Core/nearview-core/src/viewport.rs), Fit, Readable, Actual, rotation, edge following and keyboard restoration | Check orientation lock, cutouts, one-to-one detail and thermal stability with real Metal and SurfaceView output |
+| [Live typing and Compose](Core/nearview-core/src/typing.rs), sticky shortcuts, function keys and release on cutoff | Check real dictation, international IMEs, Bluetooth keyboards, VoiceOver, TalkBack and OS-level release during lock |
 
 The [owner checklist](HUMAN_CHECKPOINTS.md#v04-live-displays-relays-and-mobile-input) separates generated integration checks from device evidence. Continue supporting v0.1–v0.3 with one source and their existing pairing formats.
 

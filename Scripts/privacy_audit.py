@@ -82,7 +82,7 @@ def page_hashes(data):
         offset += size
 
 
-def machine_code(data):
+def machine_code(data, *, instructions_only=False):
     """Identify binary instruction, bytecode and encoded metadata ranges."""
     if data.startswith(b"\x7fELF\x02\x01"):
         start, = struct.unpack_from("<Q", data, 40)
@@ -97,12 +97,13 @@ def machine_code(data):
         offset, = struct.unpack_from("<I", data, 52)
         count, = struct.unpack_from("<I", data, offset)
         entries = [struct.unpack_from("<HxxII", data, offset + 4 + i * 12) for i in range(count)]
+        kinds = (0x2001,) if instructions_only else (0x2001, 0x2003, 0x2004)
         for (kind, _, start), (_, _, end) in zip(entries, entries[1:]):
-            if kind in (0x2001, 0x2003, 0x2004) and start < end <= len(data):
+            if kind in kinds and start < end <= len(data):
                 yield range(start, end)
 
 
-def dex_strings(data):
+def dex_records(data):
     count, start = struct.unpack_from("<II", data, 56)
     for i in range(count):
         pos, = struct.unpack_from("<I", data, start + i * 4)
@@ -112,12 +113,40 @@ def dex_strings(data):
                 break
         else:
             raise ValueError("Invalid DEX string length")
-        yield data[pos:data.index(b"\0", pos)]
+        yield pos, data[pos:data.index(b"\0", pos)]
+
+
+def dex_strings(data):
+    for _, value in dex_records(data):
+        yield value
+
+
+# Compose compiler source information has a list of line@offsetLlength
+# entries. Only exempt the numeric offset and length in a matching complete
+# DEX string. A team-like value elsewhere in that string is still checked.
+COMPOSE_SOURCE = re.compile(
+    rb"(?:CC?(?:\([^()]*\))?(?:P\([^()]*\))?)?"
+    rb"\*?\d+@\d+L\d+(?:,\*?\d+@\d+L\d+)*(?::[A-Za-z0-9_.]+\.kt#[a-z0-9]+)?"
+)
+
+
+def compose_spans(data):
+    raw, strings = set(), set()
+    cursor = 0
+    for pos, value in dex_records(data):
+        if b"@" in value and COMPOSE_SOURCE.fullmatch(value):
+            for part in re.finditer(rb"(?<=@)\d+L\d+(?=,|:|$)", value):
+                raw.add(pos + part.start())
+                strings.add(cursor + part.start())
+        cursor += len(value) + 1
+    return raw, strings
 
 
 def inspect(label, data):
     native = data.startswith((b"\x7fELF", b"\xcf\xfa\xed\xfe", b"!<arch>\n"))
     executable = tuple(machine_code(data))
+    dex = data.startswith(b"dex\n")
+    source = compose_spans(data) if dex else (set(), set())
     digests = tuple(page_hashes(data))
     # Avoid forming new strings by removing unrelated binary padding.
     def candidates():
@@ -127,7 +156,7 @@ def inspect(label, data):
         if b"\0" in data:
             yield b"\n".join(m.group().replace(b"\0", b"") for m in UTF16.finditer(data))
 
-    for candidate in candidates():
+    for index, candidate in enumerate(candidates()):
         for m in IPV4.finditer(candidate):
             try:
                 address = ipaddress.IPv4Address(m.group().decode("ascii"))
@@ -147,6 +176,16 @@ def inspect(label, data):
                 start, end = match.span()
                 prefix = candidate[max(0, start - 32):start]
                 if candidate is data and any(start in r and end - 1 in r for r in digests):
+                    continue
+                if dex and rule == "team identifier" and index < 2 and start in source[index]:
+                    continue
+                # An invoke-direct instruction (35c) occupies six bytes and
+                # can coincidentally spell an address. Never exempt DEX
+                # string data, metadata candidates or source files.
+                if (dex and candidate is data and rule == "email" and end - start == 6
+                        and match.group().startswith(b"p@") and start % 2 == 0
+                        and struct.unpack_from("<H", data, start + 2)[0] < struct.unpack_from("<I", data, 88)[0]
+                        and any(start in r and end - 1 in r for r in machine_code(data, instructions_only=True))):
                     continue
                 if native and candidate is data:
                     # LLVM can merge adjacent, length-delimited Rust literals.

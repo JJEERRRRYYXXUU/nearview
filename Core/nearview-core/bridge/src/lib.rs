@@ -469,6 +469,11 @@ impl Session {
         self.inner.input(epoch, Gesture::Chord(keys))?;
         Ok(())
     }
+    pub fn compose(&self, epoch: u64, text: String) -> Result<(), ViewerError> {
+        let actions = nearview_core::typing::compose(&text)?;
+        self.inner.input(epoch, Gesture::Actions(actions))?;
+        Ok(())
+    }
     pub fn snippet(&self, epoch: u64, text: String) -> Result<(), ViewerError> {
         if !valid_snippet(&text) {
             return Err(ViewerError::Invalid);

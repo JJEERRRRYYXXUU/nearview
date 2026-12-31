@@ -42,7 +42,11 @@ public enum ViewportChecks {
             position.recenter()
             let rotated = try position.resolve(size: size == portrait ? landscape : portrait, geometry: source)
             try require(rotated.zoom == 3 && rotated.pan == .zero, "stale pan survived rotation")
-            let point = try rotated.content(at: CGPoint(x: rotated.size.width / 2, y: rotated.size.height / 2))
+            position.select(PhoneFit.initial(for: rotated.size), in: rotated, density: 3)
+            try require(position.zoom == (rotated.size == portrait ? 2 : 1) && position.pan == .zero,
+                        "rotation did not restore phone preset")
+            let selected = try position.resolve(size: rotated.size, geometry: source)
+            let point = try selected.content(at: CGPoint(x: rotated.size.width / 2, y: rotated.size.height / 2))
             try require(abs(point.x - 0.5) < 0.0001 && abs(point.y - 0.5) < 0.0001, "rotation center mismatch")
         }
         let reset = try ViewportState().resolve(size: portrait, geometry: source)

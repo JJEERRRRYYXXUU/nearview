@@ -2,13 +2,31 @@ import SharedProtocol
 import SwiftUI
 
 #if os(iOS)
-private struct RelayActionStyle: ButtonStyle {
+private struct PairingActionStyle: ButtonStyle {
     @Environment(\.isEnabled) private var enabled
     func makeBody(configuration: Configuration) -> some View {
         configuration.label
             .foregroundStyle(enabled ? Color.nearviewAction : Color.nearviewDetail)
             .frame(minWidth: 44, minHeight: 44).contentShape(.rect)
             .opacity(configuration.isPressed ? 0.78 : 1)
+    }
+}
+/// Keep the action in the form's safe area. A keyboard toolbar can be
+/// shared by nested sheets and cover the focused field at larger sizes.
+public extension View {
+    func pairingKeyboardDone(when editing: Bool, action: @escaping () -> Void) -> some View {
+        safeAreaInset(edge: .bottom, spacing: 0) {
+            if editing {
+                HStack {
+                    Spacer()
+                    Button("Done", action: action).fontWeight(.semibold).buttonStyle(PairingActionStyle())
+                }
+                .padding(.horizontal, 16).padding(.vertical, 4)
+                .background(Color(uiColor: .systemBackground))
+                .overlay(alignment: .top) { Divider() }
+                .padding(.top, 6)
+            }
+        }
     }
 }
 #endif
@@ -25,9 +43,40 @@ public struct RelayEditor: View {
     @FocusState private var field: Int?
     #if os(iOS)
     private let actionHeight: CGFloat = 44
+    @Environment(\.dynamicTypeSize) private var typeSize
     #else
     private let actionHeight: CGFloat = 24
     #endif
+
+    @ViewBuilder private func title(_ text: String, icon: String) -> some View {
+        #if os(iOS)
+        if typeSize.isAccessibilitySize {
+            Image(systemName: icon).font(.system(size: 21, weight: .semibold))
+                .accessibilityLabel(text).accessibilityShowsLargeContentViewer()
+        } else {
+            Text(text).lineLimit(1).fixedSize()
+        }
+        #else
+        Text(text)
+        #endif
+    }
+
+    private var addRelay: some View {
+        Button { rows.append(""); field = rows.count - 1 } label: {
+            #if os(iOS)
+            if typeSize.isAccessibilitySize {
+                Image(systemName: "plus.circle").frame(width: actionHeight, height: actionHeight)
+                    .accessibilityShowsLargeContentViewer { Label("Add relay", systemImage: "plus.circle") }
+            } else {
+                Label("Add relay", systemImage: "plus.circle").font(.subheadline.weight(.semibold))
+                    .frame(minHeight: actionHeight).contentShape(.rect)
+            }
+            #else
+            Label("Add relay", systemImage: "plus").frame(minHeight: actionHeight)
+            #endif
+        }
+        .accessibilityLabel("Add relay")
+    }
 
     public init(_ model: Pairing) {
         self.model = model
@@ -38,18 +87,18 @@ public struct RelayEditor: View {
     public var body: some View {
         VStack(spacing: 0) {
             HStack(spacing: 8) {
-                Button("Cancel") { dismiss() }.keyboardShortcut(.cancelAction)
+                Button { dismiss() } label: { title("Cancel", icon: "xmark") }
+                    .keyboardShortcut(.cancelAction)
                 Spacer(minLength: 4)
-                Text("Custom Relays").font(.headline).lineLimit(1).minimumScaleFactor(0.8)
+                Text("Custom Relays").font(.headline).lineLimit(1).minimumScaleFactor(0.75)
+                    .dynamicTypeSize(...DynamicTypeSize.xxxLarge)
                 Spacer(minLength: 4)
-                Button("Save") {
+                Button {
                     model.customRelay = urls.joined(separator: "\n")
                     dismiss()
-                }.disabled(!valid).keyboardShortcut(.defaultAction).fontWeight(valid ? .semibold : .regular)
+                } label: { title("Save", icon: "checkmark") }
+                .disabled(!valid).keyboardShortcut(.defaultAction).fontWeight(valid ? .semibold : .regular)
             }.frame(minHeight: 52).padding(.horizontal, 16)
-            #if os(iOS)
-            .dynamicTypeSize(...DynamicTypeSize.xxxLarge)
-            #endif
             Divider()
             ScrollView {
                 VStack(alignment: .leading, spacing: 12) {
@@ -72,12 +121,18 @@ public struct RelayEditor: View {
                                     #endif
                                     .accessibilityLabel("Remove relay \(index + 1)")
                                 }
+                                #if os(iOS)
+                                // Keep the controls beside the last relay, above
+                                // wrapping addresses and validation feedback.
+                                if index == rows.count - 1 && rows.count < 8 { addRelay }
+                                #endif
                             }
                             TextField("HTTPS relay origin", text: Binding(
                                 get: { rows.indices.contains(index) ? rows[index] : "" },
                                 set: { if rows.indices.contains(index) { rows[index] = $0 } }),
                                       prompt: Text("https://…").foregroundColor(.nearviewDetail), axis: .vertical)
-                                .lineLimit(1...5).pairingField().autocorrectionDisabled()
+                                .lineLimit(5).fixedSize(horizontal: false, vertical: true)
+                                .pairingField().autocorrectionDisabled()
                                 .focused($field, equals: index)
                                 .accessibilityLabel(index == 0 ? "HTTPS relay origin" : "HTTPS relay origin \(index + 1)")
                                 #if os(iOS)
@@ -85,10 +140,19 @@ public struct RelayEditor: View {
                                 #endif
                             if results.indices.contains(index) {
                                 if let ms = results[index] {
+                                    #if os(macOS)
+                                    DesktopBadge("Reachable · \(ms) ms", symbol: "checkmark.circle.fill", tone: .live)
+                                        .monospacedDigit()
+                                    #else
                                     Label("Reachable · \(ms) ms", systemImage: "checkmark.circle").monospacedDigit()
+                                    #endif
                                 } else {
+                                    #if os(macOS)
+                                    DesktopBadge("Unreachable", symbol: "exclamationmark.triangle.fill", tone: .attention)
+                                    #else
                                     Label("Unreachable", systemImage: "exclamationmark.triangle")
                                         .foregroundStyle(Color.nearviewDisconnect)
+                                    #endif
                                 }
                             }
                         }
@@ -97,11 +161,9 @@ public struct RelayEditor: View {
                         Text("Use distinct HTTPS origins without paths or credentials. Shorten the list if needed.")
                             .foregroundStyle(Color.nearviewDisconnect).font(.callout)
                     }
-                    if rows.count < 8 {
-                        Button { rows.append(""); field = rows.count - 1 } label: {
-                            Label("Add relay", systemImage: "plus").frame(minHeight: actionHeight)
-                        }
-                    }
+                    #if os(macOS)
+                    if rows.count < 8 { addRelay }
+                    #endif
                     Button { test() } label: {
                         Label(testing ? "Testing…" : "Test Relays", systemImage: "network").frame(minHeight: actionHeight)
                     }.disabled(!valid || testing)
@@ -111,11 +173,12 @@ public struct RelayEditor: View {
             .onChange(of: rows) { _, _ in results = []; failure = false }
             #if os(iOS)
             .scrollDismissesKeyboard(.interactively)
+            .pairingKeyboardDone(when: field != nil) { field = nil }
             #endif
         }
         .onChange(of: model.directOffer?.expires) { _, _ in dismiss() }
         #if os(iOS)
-        .tint(Color.nearviewAction).buttonStyle(RelayActionStyle())
+        .tint(Color.nearviewAction).buttonStyle(PairingActionStyle())
         #else
         .frame(width: 430, height: 388)
         #endif

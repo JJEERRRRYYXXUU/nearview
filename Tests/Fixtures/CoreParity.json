@@ -882,6 +882,18 @@
     {"t":52000,"ms":5,"age":0,"loss":0,"heat":0,"active":true,"wan":false,"rate":15000,"limit":3,"refine":true,"backlogUS":87000},
     {"t":52500,"ms":4,"age":0,"loss":0.12,"heat":0,"active":true,"wan":false,"rate":6000,"limit":3,"refine":true,"backlogUS":87000}
   ],
+  "phoneViewport": [
+    {"mode": "Fit", "screen": [400, 800], "video": [1600, 800], "density": 3, "focus": [0.5, 0.5], "inset": 900, "scale": 1, "size": [400, 200], "follow": [0, 0], "keyboard": [0, -150]},
+    {"mode": "Readable", "screen": [400, 800], "video": [1600, 800], "density": 3, "focus": [0.72, 0.8], "inset": 1200, "scale": 2, "size": [800, 400], "follow": [-48, 0], "keyboard": [-176, -200]},
+    {"mode": "Readable", "screen": [400, 800], "video": [1600, 800], "density": 3, "focus": [0.98, 0.99], "inset": 1500, "scale": 2, "size": [800, 400], "follow": [-200, 0], "keyboard": [-200, -300]},
+    {"mode": "Readable", "screen": [400, 800], "video": [1600, 800], "density": 3, "focus": [0.02, 0.01], "inset": 1500, "scale": 2, "size": [800, 400], "follow": [200, 0], "keyboard": [200, -200]},
+    {"mode": "Fit", "screen": [800, 400], "video": [1600, 1000], "density": 2, "focus": [0.5, 0.8], "inset": 400, "scale": 1, "size": [640, 400], "follow": [0, 0], "keyboard": [0, -200]},
+    {"mode": "Readable", "screen": [800, 400], "video": [1600, 1000], "density": 2, "focus": [0.75, 0.68], "inset": 400, "scale": 1.25, "size": [800, 500], "follow": [0, 0], "keyboard": [0, -190]},
+    {"mode": "Actual", "screen": [800, 400], "video": [1600, 1000], "density": 1.6, "focus": [0.9, 0.94], "inset": 320, "scale": 1.5625, "size": [1000, 625], "follow": [-100, -112.5], "keyboard": [-100, -312.5]},
+    {"mode": "Actual", "screen": [400, 800], "video": [2400, 1200], "density": 1, "focus": [0.3, 0.8], "inset": 300, "scale": 6, "size": [2400, 1200], "follow": [352, -104], "keyboard": [480, -500]},
+    {"mode": "Actual", "screen": [800, 400], "video": [1600, 800], "density": 3, "focus": [0.5, 0.5], "inset": 600, "scale": 0.6666666666666666, "size": [533.3333333333334, 266.6666666666667], "follow": [0, 0], "keyboard": [0, -100]},
+    {"mode": "Readable", "screen": [800, 400], "video": [1600, 1000], "density": 2, "focus": [0.5, 0.95], "inset": 0, "scale": 1.25, "size": [800, 500], "follow": [0, -50], "keyboard": [0, 0]}
+  ],
   "viewport": [
     {"screen": [400, 400], "video": [1600, 900], "scale": 2, "pan": [80, -100], "rect": [-120, -50, 800, 450], "point": [280, 175], "unit": [0.5, 0.5], "delta": [3, 4], "elapsed": 10, "sensitivity": 1, "logicalWidth": 1200, "result": [5.2875, 7.05]},
     {"screen": [320, 640], "video": [1280, 720], "scale": 6, "pan": [-500, 300], "rect": [-960, 0, 1280, 720], "point": [0, 180], "unit": [0.75, 0.25], "delta": [-4, 0], "elapsed": 4, "sensitivity": 2, "logicalWidth": 1280, "result": [-10.8, 0]}

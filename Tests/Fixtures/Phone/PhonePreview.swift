@@ -65,13 +65,13 @@ import InputCore
         input.toggleDrag()
         guard input.dragging, host.held == 1 else { throw Fault.validation }
         input.releaseLocal()
-        input.textMode = .client
-        guard input.text("Hello 你好"), sink.received.last == .text("Hello 你好"), host.held == 0 else {
+        guard let typing = TypingSession(sender) else { throw Fault.validation }
+        guard typing.sendDraft("Hello 你好"), sink.received.last == .text("Hello 你好"), host.held == 0 else {
             throw Fault.validation
         }
         sender.invalidate()
         input.use(nil)
-        guard !input.text("x"), !input.dragging else { throw Fault.validation }
+        guard !typing.sendDraft("x"), !input.dragging else { throw Fault.validation }
     }
     private static func metalLayer(in view: UIView) -> CAMetalLayer? {
         if let canvas = view as? VideoCanvas {
@@ -117,7 +117,7 @@ import InputCore
                         model.interactive = name != "zoom"
                         if name == "zoom" { for _ in 0..<3 { model.viewport.zoomIn() } }
                         model.input.mode = name == "direct" ? .direct : .trackpad
-                        model.input.textMode = name == "text" ? .client : .host
+                        if name == "text" { model.input.openKeyboard() }
                         model.info = "HW · 2.1 ms RTT · 73%"
                         let inbox = FrameMailbox()
                         inbox.submit(try source.frame(id: 40))

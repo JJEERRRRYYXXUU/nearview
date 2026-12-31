@@ -176,7 +176,9 @@ private struct Integrity {
                      layer.frame.maxX - layout.frame.maxX, layer.frame.maxY - layout.frame.maxY]
         let aligned = delta.allSatisfy { abs($0 * scale) < 0.01 }
         try require(view.contentScaleFactor == scale && layer.contentsScale == scale
-                    && layer.drawableSize == layout.pixels && aligned)
+                    && layer.drawableSize == layout.pixels && aligned
+                    && view.convert(view.bounds, to: window) == window.bounds
+                    && layout.pixels == CGSize(width: window.bounds.width * scale, height: window.bounds.height * scale))
     }
     private func rotate(_ target: UIInterfaceOrientation, _ mask: UIInterfaceOrientationMask) async throws {
         guard let window, let scene = window.windowScene, let stream else { throw Fault.state }
@@ -199,6 +201,8 @@ private struct Integrity {
         let size = view.bounds.size
         let center = CGPoint(x: size.width / 2, y: size.height / 2)
         let drag = CGSize(width: size.width / 8, height: 0)
+        try require(model.viewport.mode == .readable)
+        model.viewport = ViewportState()
         let fit = try model.viewport.resolve(size: size, geometry: geometry)
         let start = view.convert(fit.frame, to: window)
         let zoomed = try fit.adjusted(factor: 2, focus: center, translation: drag)
@@ -215,8 +219,7 @@ private struct Integrity {
         let mapped = try model.viewport.resolve(size: size, geometry: geometry).local(focus)
         try require(hypot(mapped.x - center.x, mapped.y - center.y) < 0.001)
         try await rotate(.landscapeLeft, .landscapeLeft)
-        try require(model.viewport.zoom == 3 && model.viewport.pan == .zero)
-        model.viewport = ViewportState()
+        try require(model.viewport.mode == .fit && model.viewport.pan == .zero)
         try await rotate(.landscapeRight, .landscapeRight)
         try await rotate(.portrait, .portrait)
     }
@@ -389,18 +392,25 @@ private struct Integrity {
             case .gestures:
                 // The XCTest runner drives the actual SwiftUI magnify and drag
                 // recognizers. This entry point only observes their effects.
-                guard let window, let view = canvas(window) else { throw Fault.state }
-                let initial = view.convert(view.bounds, to: window)
-                try await wait("magnify") { self.model.viewport.zoom > 1.25 }
+                guard let window, let view = canvas(window), let geometry = model.geometry else { throw Fault.state }
+                func content() throws -> CGRect {
+                    try checkPixels(window, view, geometry)
+                    let state = try model.viewport.resolve(size: view.bounds.size, geometry: geometry)
+                    return view.convert(state.frame, to: window)
+                }
+                let initial = try content()
+                let fit = try Viewport(size: view.bounds.size, geometry: geometry)
+                try require(model.viewport.mode == .readable)
+                try await wait("magnify") { self.model.viewport.zoom > 2.5 }
                 let pan = model.viewport.pan
                 try await wait("drag") { abs(self.model.viewport.pan.width - pan.width) > 25 }
                 try await Task.sleep(for: .milliseconds(120))
-                let moved = view.convert(view.bounds, to: window)
+                let moved = try content()
                 try require(moved.width > initial.width * 1.2 && abs(moved.midX - initial.midX) > 20)
                 try await wait("fit") { self.model.viewport == ViewportState() }
                 try await Task.sleep(for: .milliseconds(150))
-                let reset = view.convert(view.bounds, to: window)
-                try require(abs(reset.width - initial.width) < 2 && abs(reset.midX - initial.midX) < 2)
+                let reset = try content()
+                try require(abs(reset.width - fit.frame.width) < 2 && abs(reset.midX - initial.midX) < 2)
                 gestures = true
             case .stop:
                 model.input.toggleDrag()

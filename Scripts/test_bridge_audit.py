@@ -27,6 +27,18 @@ application-debuggable
 launchable-activity: name='local.nearview.viewer.MainActivity'
 """
 
+    def test_only_the_two_reviewed_native_sets_are_packaged(self):
+        verify = runpy.run_path(str(Path(__file__).with_name("check-android-apk.py")))["verify_libraries"]
+        files = {f"lib/{abi}/lib{lib}.so" for abi in ("arm64-v8a", "x86_64")
+                 for lib in ("nearview_bridge", "jnidispatch", "androidx.graphics.path")}
+        verify(files | {"classes.dex"})
+        for name in files:
+            with self.assertRaises(ValueError):
+                verify(files - {name})
+        for extra in ("lib/arm64-v8a/libunknown.so", "lib/x86/libandroidx.graphics.path.so"):
+            with self.assertRaises(ValueError):
+                verify(files | {extra})
+
     def test_only_the_callback_variant_may_request_network_state(self):
         verify = runpy.run_path(str(Path(__file__).with_name("check-android-apk.py")))["verify_manifest"]
         callback = self.sample + "uses-permission: name='android.permission.ACCESS_NETWORK_STATE'\n"

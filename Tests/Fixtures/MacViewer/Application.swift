@@ -1,6 +1,8 @@
 import AppKit
 import ClientCore
 import HostCore
+import InputCore
+import NativePeer
 import MediaCore
 import QuartzCore
 import SharedProtocol
@@ -25,7 +27,13 @@ import TransportCore
         guard let defaults = UserDefaults(suiteName: suite) else { throw Fault.missing }
         self.defaults = defaults
         model = MacModel(defaults: defaults, reports: Preview.reports(.viewer))
-        pairing = try fixturePairing(.mac, paired: Preview.retry)
+        if CommandLine.arguments.contains("--direct-home") {
+            pairing = Pairing(.mac, vault: .inMemory(), engine: NativePeers.engine)
+            pairing.selectDirect(true)
+            guard pairing.direct else { throw Fault.validation }
+        } else {
+            pairing = try fixturePairing(.mac, paired: Preview.retry)
+        }
     }
     func start() {
         guard Preview.enabled else { exit(1) }
@@ -54,7 +62,10 @@ import TransportCore
                 pub.start()
             } catch { exit(2) }
         } else if Preview.retry {
-            model.host = LAN.loopbackOnly.address
+            let address = [192, 168, 20, 2].map(String.init).joined(separator: ".")
+            guard pairing.rename("Studio Mac") else { exit(35) }
+            pairing.rememberConnection(route: .lan, address: address)
+            model.restoreAddress(pairing)
             model.error = "Connection ended. Check the device codes and start sharing on the host."
         }
         Preview.snapshot(
@@ -79,6 +90,15 @@ import TransportCore
             if let layer = surface(in: child) { return layer }
         }
         return nil
+    }
+    private func verifyDrawable(_ window: NSWindow, _ step: String) {
+        guard !comparison else { return }
+        guard let content = window.contentView, let layer = surface(in: content), firstLayer === layer else { exit(36) }
+        let scale = window.backingScaleFactor
+        let size = window.contentLayoutRect.size
+        let native = CGSize(width: (size.width * scale).rounded(), height: (size.height * scale).rounded())
+        print("Retina", step, "drawable", layer.drawableSize, "window", native, "scale", scale)
+        guard layer.drawableSize == native, layer.contentsScale == scale else { exit(37) }
     }
     private func inspect(window: NSWindow, theme: String) async {
         if theme == "light" {
@@ -108,8 +128,51 @@ import TransportCore
             guard !model.showHUD, !model.syncToDisplay,
                 comparison ? firstLayer == nil : firstLayer?.displaySyncEnabled == false
             else { exit(13) }
+            verifyDrawable(window, "initial")
+            model.chrome.reveal()
+            try? await Task.sleep(for: .milliseconds(175))
+            Preview.write(window.contentView!, name: "viewer-controls")
+            if CommandLine.arguments.contains("--local-clicks") && CommandLine.arguments.contains("--displays")
+                && !CommandLine.arguments.contains("--wide") {
+                _ = Preview.localControl("Disconnect", in: window)
+                _ = Preview.localControl("View Only", in: window)
+                _ = Preview.localControl("Switch display", in: window)
+                _ = Preview.localControl("Video quality", in: window)
+                await Preview.pressLocal("Show Telemetry HUD", in: window)
+                guard model.showHUD else { exit(48) }
+                verifyDrawable(window, "local HUD")
+                await Preview.pressLocal("Show Telemetry HUD", in: window)
+                guard !model.showHUD else { exit(49) }
+                await Preview.pressLocal("Clipboard Sync", in: window)
+                guard model.showOptions && !model.tools.optedIn else { exit(50) }
+                verifyDrawable(window, "popover")
+                model.showOptions = false
+                try? await Task.sleep(for: .milliseconds(300))
+            }
+            if CommandLine.arguments.contains("--pacing") {
+                let cadence = FixtureCadence()
+                cadence.begin(window)
+                try? await Task.sleep(for: .milliseconds(1050))
+                cadence.end("idle")
+                cadence.begin(window)
+                await Preview.shortcut("i", in: window)
+                await Preview.shortcut("i", in: window)
+                await Preview.shortcut("t", in: window)
+                cadence.end("toolbar")
+            }
+            model.chrome.reveal()
+            try? await Task.sleep(for: .milliseconds(DesktopChrome.idleMS + DesktopChrome.fadeMS / 2))
+            Preview.write(window.contentView!, name: "viewer-fading")
+            try? await Task.sleep(for: .milliseconds(230))
+            guard !model.chrome.visible else { print("did not auto-hide", model.chrome); exit(38) }
+            Preview.write(window.contentView!, name: "viewer-tab")
+            verifyDrawable(window, "hidden")
+            await Preview.shortcut("t", in: window)
+            guard model.chrome.visible else { exit(39) }
+            verifyDrawable(window, "restored")
             await Preview.shortcut("i", in: window)
             guard model.showHUD else { exit(14) }
+            verifyDrawable(window, "HUD")
         } else if theme == "dark" {
             if comparison {
                 guard let menu = NSApp.mainMenu?.item(withTitle: "Session")?.submenu else { exit(15) }
@@ -124,11 +187,14 @@ import TransportCore
             await Preview.shortcut("e", in: window)
             guard model.reports.phase == .saved else { exit(16) }
         } else {
-            await Preview.pressToolbar("Show Telemetry HUD", in: window)
+            verifyDrawable(window, "compact with HUD")
+            await Preview.shortcut("i", in: window)
             guard !model.showHUD else { exit(17) }
-            if !comparison { await Preview.pressToolbar("VSync", in: window) }
-            await Preview.pressToolbar("Show Telemetry HUD", in: window)
-            await Preview.pressToolbar("Export Session Report", in: window)
+            verifyDrawable(window, "compact")
+            if !comparison { await Preview.shortcut("v", in: window) }
+            await Preview.shortcut("i", in: window)
+            await Preview.shortcut("e", in: window)
+            verifyDrawable(window, "compact with report")
             guard model.showHUD && !model.syncToDisplay && !DisplaySyncPreference(defaults: defaults).enabled else {
                 exit(18)
             }
@@ -160,6 +226,28 @@ import TransportCore
         print(
             "Viewer", theme, comparison ? "AVFoundation submissions" : "Metal presentations",
             presentations, s.spec?.codecLabel ?? "—", s.viewer?.display.label ?? "—")
+    }
+}
+
+/// Main-thread delivery only. Does not claim panel scanout or optical latency.
+@MainActor private final class FixtureCadence: NSObject {
+    private var timestamps = [CFTimeInterval]()
+    private var link: CADisplayLink?
+    func begin(_ window: NSWindow) {
+        timestamps.removeAll()
+        link = window.contentView?.displayLink(target: self, selector: #selector(tick))
+        link?.add(to: .main, forMode: .common)
+    }
+    @objc private func tick() { timestamps.append(CACurrentMediaTime()) }
+    func end(_ label: String) {
+        link?.invalidate()
+        link = nil
+        let deltas = zip(timestamps, timestamps.dropFirst()).map { ($1 - $0) * 1000 }.sorted()
+        guard deltas.count >= 15 else { exit(40) }
+        let median = deltas[deltas.count / 2]
+        print("Display link", label, deltas.count, "median, p95, max ms",
+              median, deltas[Int(Double(deltas.count - 1) * 0.95)], deltas.last!,
+              "over 1.5x", deltas.filter { $0 > 1.5 * median }.count)
     }
 }
 

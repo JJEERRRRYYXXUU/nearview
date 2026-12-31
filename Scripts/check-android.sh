@@ -33,6 +33,6 @@ PY
 cd Apps/AndroidViewer
 ./gradlew --no-daemon --console=plain -PjvmOnly :host-tests:test --rerun-tasks
 if "$apk"; then
-    ./gradlew --no-daemon --console=plain :app:assembleDebug :app:testDebugUnitTest
+    ./gradlew --no-daemon --console=plain :app:assembleDebug :app:testDebugUnitTest :app:lintDebug
     python3 -B ../../Scripts/check-android-apk.py
 fi

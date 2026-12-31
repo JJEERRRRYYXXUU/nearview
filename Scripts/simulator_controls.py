@@ -22,8 +22,9 @@ def main():
     parser.add_argument("--p2p", action="store_true", help="Check the linked v3 pairing form")
     parser.add_argument("--precision", action="store_true", help="Exercise displays, pinch, tap and keyboard release")
     parser.add_argument("--metal-parity", action="store_true", help="Measure actual Retina drawables across control modes")
+    parser.add_argument("--pan-probe", action="store_true", help="Check pan reversal and sample native display callbacks")
     args = parser.parse_args()
-    if sum([args.precision, args.p2p, args.metal_parity]) > 1:
+    if sum([args.precision, args.p2p, args.metal_parity, args.pan_probe]) > 1:
         parser.error("Choose one fixture at a time")
     OUT.mkdir(exist_ok=True, parents=True)
     model = "com.apple.CoreSimulator.SimDeviceType." + args.model.replace(" ", "-")
@@ -51,6 +52,8 @@ def main():
                 test = "testDirectSetup"
             elif args.metal_parity:
                 test = "testMetalParity"
+            elif args.pan_probe:
+                test = "testPanProbe"
             elif args.precision:
                 test = "testPrecisionControls"
             command = [
@@ -80,7 +83,7 @@ def main():
                 finally:
                     if result.poll() is None:
                         result.terminate()
-            if (folder / "controls.xcresult").is_dir() and test != "testDevBar":
+            if (folder / "controls.xcresult").is_dir() and (test != "testDevBar" or result.returncode != 0):
                 subprocess.run(["xcrun", "xcresulttool", "export", "attachments", "--path",
                                 str(folder / "controls.xcresult"), "--output-path", str(folder / "captures")],
                                check=True, timeout=60, stdout=subprocess.DEVNULL)

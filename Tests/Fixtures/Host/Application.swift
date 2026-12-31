@@ -1,5 +1,6 @@
 import AppKit
 import ClientCore
+import HostCore
 import NativePeer
 import TransportCore
 import SharedProtocol
@@ -21,7 +22,8 @@ import SwiftUI
 }
 
 @main struct FixtureHost: App {
-    @StateObject private var owner = HostModel(reports: Preview.reports(.host))
+    @StateObject private var owner = HostModel(
+        reports: Preview.reports(.host), permissions: HostPermissions(screen: true, accessibility: true, posting: Preview.session))
     @StateObject private var pairing = try! previewPairing()
     var body: some Scene {
         Window("Host – Synthetic fixture", id: "host") {
@@ -40,6 +42,8 @@ import SwiftUI
                         owner.canControl = true
                         owner.mode = .display
                         owner.status = "Interactive"
+                        owner.route = .lan
+                        owner.audioStatus = "Live"
                         owner.supportsReturn = true
                         owner.remembered = true
                         owner.activeDisplay = "Display 1 (Built-in)"
@@ -66,7 +70,19 @@ import SwiftUI
                         m.features.audio.sent()
                         m.features.audio.receive(output.local!)
                         owner.details += "\n" + m.features.audio.snapshot(for: .host)!.readings.joined(separator: "\n")
-                        if CommandLine.arguments.contains("--waiting") {
+                        if CommandLine.arguments.contains("--armed") {
+                            owner.interactive = false
+                            owner.canControl = false
+                            owner.viewing = false
+                            owner.remembered = false
+                            owner.status = "Waiting for viewer"
+                            owner.details = ""
+                            owner.route = nil
+                        } else if CommandLine.arguments.contains("--viewing") {
+                            owner.interactive = false
+                            owner.remembered = false
+                            owner.status = "View Only"
+                        } else if CommandLine.arguments.contains("--waiting") {
                             owner.viewing = false
                             owner.returning = true
                             owner.interactive = false
@@ -74,6 +90,7 @@ import SwiftUI
                             owner.details = ""
                             owner.status = "Waiting to reconnect"
                             owner.activeDisplay = nil
+                            owner.route = nil
                         }
                         owner.reports.begin(m)
                         owner.showIndicator()
@@ -87,6 +104,29 @@ import SwiftUI
                     Preview.snapshot(
                         CommandLine.arguments.contains("--relay-editor") ? "relays" : "host",
                         inspect: { window, theme in
+                            if !CommandLine.arguments.contains("--relay-editor") {
+                                guard let status = owner.statusItem, status.visible else { exit(31) }
+                                status.refresh()
+                                let state = owner.dashboard(pairing)
+                                guard status.accessibilityLabel == "Nearview Host · " + state.title,
+                                      status.menu.item(at: 0)?.title.contains(state.title) == true,
+                                      status.menu.item(withTitle: "Open Nearview Host")?.isEnabled == true,
+                                      status.menu.item(withTitle: "Switch to View Only")?.isEnabled == state.canRevoke,
+                                      status.menu.item(withTitle: "Create Pairing Code")?.isEnabled == state.canPair,
+                                      status.menu.item(withTitle: "Stop Sharing")?.isEnabled == state.canStop
+                                else { exit(32) }
+                                print("Verified native status item", state.menuTitle, theme)
+                                if state.canStop && CommandLine.arguments.contains("--local-clicks") {
+                                    _ = Preview.localControl("Stop", in: window)
+                                    if state.canRevoke { _ = Preview.localControl("Switch to View Only", in: window) }
+                                    guard let indicator = NSApp.windows.first(where: { $0.level == .statusBar && $0.isVisible })
+                                    else { exit(42) }
+                                    _ = Preview.localControl("Stop", in: indicator)
+                                    if theme == "compact" {
+                                        print("Dashboard and panel both remained visible", theme)
+                                    }
+                                }
+                            }
                             if Preview.session && theme == "dark" {
                                 await Preview.shortcut("e", in: window)
                                 guard owner.reports.phase == .saved && owner.active else { exit(12) }
@@ -94,6 +134,49 @@ import SwiftUI
                             } else if Preview.session && theme == "compact" {
                                 await Preview.pressToolbar("Export Session Report", in: window)
                                 guard owner.reports.phase == .saved && owner.active else { exit(22) }
+                            }
+                        }, afterSnapshots: {
+                            if Preview.session, let bar = owner.statusItem {
+                                if owner.canRevoke {
+                                    bar.menu.performActionForItem(at: bar.menu.indexOfItem(withTitle: "Switch to View Only"))
+                                    print("Revocation from the native status menu passed")
+                                } else if owner.viewing {
+                                    owner.keepBinding.wrappedValue = false
+                                    guard !owner.canRevoke && !owner.keepInteractive else { exit(43) }
+                                    owner.keepBinding.wrappedValue = true
+                                    owner.toggleControl()  // No live authority in the synthetic dashboard.
+                                    guard !owner.canRevoke && owner.keepInteractive else { exit(44) }
+                                    print("Changing the reconnect preference could not grant control")
+                                }
+                                bar.refresh()
+                                guard owner.active && !owner.interactive && !owner.canRevoke,
+                                      bar.menu.item(withTitle: "Switch to View Only")?.isEnabled == false,
+                                      bar.menu.item(withTitle: "Stop Sharing")?.isEnabled == true
+                                else { exit(33) }
+                                if CommandLine.arguments.contains("--panel-stop"),
+                                   let panel = NSApp.windows.first(where: { $0.level == .statusBar && $0.isVisible }) {
+                                    await Preview.pressLocal("Stop", in: panel)
+                                    bar.refresh()
+                                    guard !owner.active && !panel.isVisible && !owner.canRevoke else { exit(45) }
+                                    print("Floating panel ended the fixture")
+                                    exit(0)
+                                }
+                                if CommandLine.arguments.contains("--dashboard-stop"),
+                                   let window = NSApp.windows.first(where: { $0.level == .normal && $0.isVisible }) {
+                                    await Preview.pressLocal("Stop", in: window)
+                                    bar.refresh()
+                                    guard !owner.active && !owner.canRevoke else { exit(45) }
+                                    print("Dashboard ended the fixture")
+                                    exit(0)
+                                }
+                                if CommandLine.arguments.contains("--menu-stop") {
+                                    bar.menu.performActionForItem(at: bar.menu.indexOfItem(withTitle: "Stop Sharing"))
+                                    bar.refresh()
+                                    guard !owner.active && bar.menu.item(withTitle: "Stop Sharing")?.isEnabled == false
+                                    else { exit(34) }
+                                    print("Stop from the native status menu passed")
+                                    exit(0)
+                                }
                             }
                         }, afterEscape: { !owner.active && !owner.interactive && !owner.remembered && !owner.allowDisplaySwitching && owner.activeDisplay == nil })
                 }

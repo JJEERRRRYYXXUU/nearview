@@ -1,50 +1,61 @@
 package local.nearview.viewer
 
+import android.app.Activity
+import android.content.pm.ActivityInfo
 import android.graphics.Color
 import android.view.Gravity
 import android.view.KeyEvent
-import android.view.ViewConfiguration
-import android.widget.PopupMenu
-import local.nearview.core.Monitor
-import local.nearview.core.SwitchedMonitor
 import android.view.MotionEvent
 import android.view.SurfaceView
 import android.view.View
+import android.view.ViewConfiguration
 import android.view.accessibility.AccessibilityNodeInfo
 import android.view.inputmethod.InputMethodManager
-import android.widget.Button
 import android.widget.FrameLayout
-import android.widget.LinearLayout
 import android.widget.TextView
-import local.nearview.core.SessionEvent
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableLongStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.platform.ComposeView
+import androidx.core.graphics.Insets
+import local.nearview.core.Monitor
 import local.nearview.core.PeerPath
 import local.nearview.core.PeerRoute
+import local.nearview.core.SessionEvent
+import local.nearview.core.SwitchedMonitor
+import local.nearview.core.ViewportMode
 import kotlin.math.roundToInt
 
-/** Presentation preferences only. No grant, modifier or queued action. */
-internal data class SessionLayout(val trackpad: Boolean = false, val dev: Boolean = false)
+/** Presentation preferences only. No grant, modifier, draft or queued action. */
+internal data class SessionLayout(val trackpad: Boolean = true, val dev: Boolean = false)
+internal enum class KeyboardMode { OFF, LIVE, COMPOSE }
+internal enum class SessionMenu { MORE, QUALITY, DISPLAY }
 
-/** A secure display slot that never extends into the controls or system bars.
- * The only pointer target is the aspect-fitted video rectangle. */
+/** A session owns one secure decoder target and one unscaled input stage.
+ * Compose is an independent overlay. Neither chrome nor IME insets enter
+ * the layout of the stage or the SurfaceView, even for one frame. */
 internal class SessionScreen(
     val ui: Ui,
-    private val disconnect: () -> Unit,
+    val disconnect: () -> Unit,
     private val openSound: () -> Unit,
     private val edit: () -> Unit,
     private val explain: (String) -> Unit,
 ) {
     private val context = ui.context
     private val colors = ui.colors
-    val root = FrameLayout(context).apply { setBackgroundColor(colors.base) }
-    private val column = ui.column()
+    val root = FrameLayout(context).apply {
+        setBackgroundColor(colors.canvas)
+        isSaveFromParentEnabled = false
+    }
+    private val content = FrameLayout(context)
     private val stage: FrameLayout = object : FrameLayout(context) {
         private val secondary = Runnable {
             if (connected && !editing && isAttachedToWindow) pointer.longPress(input)
         }
-        // Touch locations always belong to the unscaled stage. Inverse
-        // projection rejects letterbox taps in direct mode.
         override fun dispatchTouchEvent(event: MotionEvent): Boolean {
-            if (!connected || editing) return false
+            if (!connected || editing || menu != null) return false
             try {
                 if (event.actionMasked != MotionEvent.ACTION_MOVE) removeCallbacks(secondary)
                 pointer.event(event, input)
@@ -56,15 +67,21 @@ internal class SessionScreen(
             }
             return true
         }
-    }.apply { setBackgroundColor(Color.BLACK) }
+    }.apply {
+        // This plane uses the Mac's absolute pixel coordinates in every
+        // locale. The separate Compose chrome inherits the phone direction.
+        layoutDirection = View.LAYOUT_DIRECTION_LTR
+        setBackgroundColor(colors.canvas)
+    }
     val screen = SurfaceView(context).apply {
         setSecure(true)
+        if (android.os.Build.VERSION.SDK_INT >= 34) setSurfaceLifecycle(SurfaceView.SURFACE_LIFECYCLE_FOLLOWS_ATTACHMENT)
         keepScreenOn = true
         contentDescription = "Shared desktop"
     }
     private val veil = ui.label("Connecting…", 19, true, Color.WHITE).apply {
         gravity = Gravity.CENTER
-        setBackgroundColor(Color.BLACK)
+        setBackgroundColor(colors.canvas)
         accessibilityLiveRegion = View.ACCESSIBILITY_LIVE_REGION_POLITE
     }
     private val marker = View(context).apply {
@@ -76,96 +93,107 @@ internal class SessionScreen(
         }
         visibility = View.INVISIBLE
     }
-    private val lockedRole = "View Only (Approve on Mac)"
-    private val role = ui.button("View Only", Style.KEY) { toggleInput() }.apply {
-        isEnabled = false
-        accessibilityLiveRegion = View.ACCESSIBILITY_LIVE_REGION_POLITE
-    }
-    private val detail = ui.label("Connecting", 13, color = colors.quiet)
-    private val audio = ui.button("Sound", Style.PLAIN, action = openSound)
-    private val stop = ui.button("Disconnect", Style.DANGER, action = disconnect)
-    private val dev = ui.button("Dev", Style.PLAIN, "Show developer keys") { expand(!expanded) }
-    private val editButton = ui.button("Edit", Style.PLAIN, "Edit macros") {
-        if (!input?.held.isNullOrEmpty()) release() else edit()
-    }
-    private val bar = ui.column()
-    private val approvalHint = ui.label("", 14, color = colors.quiet).apply { maxWidth = ui.dp(220) }
-    private val keys = ui.row()
-    private val shortcuts = ui.row()
+    private val chrome = ComposeView(context)
     private var panel: View? = null
-    private var expanded = false
+    private var report: TextView? = null
     private var preferDev = false
-    private var smallWindow = false
-    private val compact get() = smallWindow || size.height >= size.width
     private var size = Dimensions(16, 9)
-    private var connected = false
-    private val mode = ui.button("Touch", Style.KEY) { toggleMode() }
-    private val zoom = ui.button("Zoom in", Style.PLAIN) { zoomAction() }
-    private val displayButton = ui.button("Display", Style.KEY) { showDisplays() }.apply { visibility = View.GONE }
-    private val presets = listOf("Sharp Text", "Balanced", "Data Saver")
-    private val details = listOf("Refinement off", "Waiting for stillness", "Refinement delayed", "Text refined", "Refinement skipped")
-    private var quality: SessionEvent.Quality? = null
-    private var canSharpen = false
+    private var input: Controls? = null
     private var rates = ""
     private var stages = ""
     private var coded: String? = null
-    private val qualityButton = ui.button("Quality", Style.KEY, "Video quality") { showQuality() }.apply {
-        visibility = View.GONE
-    }
-    private val hud = ui.label("", 13, color = Color.WHITE).apply {
-        setPadding(ui.dp(10), ui.dp(6), ui.dp(10), ui.dp(6))
-        background = ui.shape(Color.argb(215, 0, 0, 0), 10)
-        visibility = View.GONE
-    }
-    private var report: TextView? = null
-    private var inventory = emptyList<Monitor>()
-    private var menu: PopupMenu? = null
-    private var zoomed = false
-    private var trackpad = false
-    private val pointer = MobilePointer(context.resources.displayMetrics.density.toDouble()) { scale, x, y, w, h ->
-        val bounds = screen.layoutParams
-        if (bounds.width > 0 && bounds.height > 0) {
-            screen.scaleX = (w / bounds.width).toFloat()
-            screen.scaleY = (h / bounds.height).toFloat()
-            // FrameLayout rounds a half-pixel center down for odd margins.
-            screen.translationX = (x + (stage.width - bounds.width) % 2 * 0.5).toFloat()
-            screen.translationY = (y + (stage.height - bounds.height) % 2 * 0.5).toFloat()
-        }
-        zoomed = scale > 1.0
-        zoom.text = if (zoomed) "1×" else "Zoom in"
-        zoom.contentDescription = if (zoomed) "Reset zoom to fit" else "Zoom in"
-    }
-    private val modifierButtons = mutableMapOf<Int, Button>()
-    private var input: Controls? = null
+    private var activeIme = false
+    var keyboardToken by mutableLongStateOf(0L)
+        private set
+    private var safe = Insets.NONE
+    private var sheetBottom = 0
     val editing get() = panel != null
+    val presets = listOf("Sharp Text", "Balanced", "Data Saver")
+    private val details = listOf("Refinement off", "Waiting for stillness", "Refinement delayed", "Text refined", "Refinement skipped")
+    var connected by mutableStateOf(false)
+        private set
+    var approved by mutableStateOf(false)
+        private set
+    var authorized by mutableStateOf(false)
+        private set
+    var canToggle by mutableStateOf(false)
+        private set
+    var collapsed by mutableStateOf(false)
+        private set
+    var expanded by mutableStateOf(false)
+        private set
+    var trackpad by mutableStateOf(SessionLayout().trackpad)
+        private set
+    var rotationLocked by mutableStateOf(false)
+        private set
+    var landscape by mutableStateOf(false)
+        private set
+    var zoom by mutableStateOf("Fit")
+        private set
+    var sound by mutableStateOf("Audio off")
+        private set
+    var menu by mutableStateOf<SessionMenu?>(null)
+        private set
+    var inventory by mutableStateOf(emptyList<Monitor>())
+        private set
+    var quality by mutableStateOf<SessionEvent.Quality?>(null)
+        private set
+    var canSharpen by mutableStateOf(false)
+        private set
+    var route by mutableStateOf("Connecting")
+        private set
+    var routeDescription by mutableStateOf("")
+        private set
+    var highDelay by mutableStateOf(false)
+        private set
+    var telemetry by mutableStateOf("")
+        private set
+    var hud by mutableStateOf(false)
+        private set
+    var macros by mutableStateOf(emptyList<Macro>())
+        private set
+    var held by mutableStateOf(emptySet<Int>())
+        private set
+    var keyboard by mutableStateOf(KeyboardMode.OFF)
+        private set
+    var sticky by mutableStateOf(emptyMap<Int, Boolean>())
+        private set
+    var shortcuts by mutableStateOf(emptyList<Shortcut>())
+        private set
+    var composing by mutableStateOf("")
+        private set
+    var draft by mutableStateOf("")
+        private set
+    var bottomBar by mutableIntStateOf(0)
+        private set
+    var numericIme by mutableIntStateOf(0)
+        private set
+    val keyboardOpen get() = keyboard != KeyboardMode.OFF
+
+    private val pointer = MobilePointer(context.resources.displayMetrics.density.toDouble(), ::drawFrame)
+
+    private fun drawFrame(scale: Double, x: Double, y: Double, width: Double, height: Double) {
+        if (stage.width == 0 || stage.height == 0) return
+        // MediaCodec fills the secure surface. The compositor maps its full
+        // image into the Rust rectangle without scaling a CPU-side bitmap.
+        screen.scaleX = (width / stage.width).toFloat()
+        screen.scaleY = (height / stage.height).toFloat()
+        screen.translationX = x.toFloat()
+        screen.translationY = y.toFloat()
+        zoom = when (pointer.preset) {
+            ViewportMode.FIT -> "Fit"
+            ViewportMode.READABLE -> "Readable"
+            ViewportMode.ACTUAL -> "1×"
+            null -> "${(100 * scale).roundToInt()}%"
+        }
+    }
 
     init {
-        root.addView(column, FrameLayout.LayoutParams(MATCH, MATCH))
-        // The disabled label may wrap. Size its row once per available
-        // width so a shorter grant or pause label cannot resize the video.
-        val measureRole = ui.button(lockedRole, Style.KEY) {}
-        role.addOnLayoutChangeListener { _, l, _, r, _, oldL, _, oldR, _ ->
-            val width = r - l
-            if (width > 0 && width != oldR - oldL) {
-                measureRole.measure(View.MeasureSpec.makeMeasureSpec(width, View.MeasureSpec.EXACTLY),
-                    View.MeasureSpec.makeMeasureSpec(0, View.MeasureSpec.UNSPECIFIED))
-                role.minHeight = measureRole.measuredHeight
-            }
-        }
-        val header = ui.row().apply {
-            setPadding(ui.dp(12), ui.dp(6), ui.dp(8), ui.dp(6))
-            setBackgroundColor(colors.panel)
-            add(ui.column().apply {
-                add(role)
-                add(detail)
-            }, 0, WRAP, 1f)
-            add(audio, WRAP, start = 4)
-            add(stop, WRAP, start = 4)
-        }
-        column.add(header)
-        stage.addView(screen, FrameLayout.LayoutParams(MATCH, MATCH, Gravity.CENTER))
+        root.addView(content, FrameLayout.LayoutParams(MATCH, MATCH))
+        content.addView(stage, FrameLayout.LayoutParams(MATCH, MATCH))
+        stage.addView(screen, FrameLayout.LayoutParams(MATCH, MATCH))
         val diameter = ui.dp(16)
-        stage.addView(marker, FrameLayout.LayoutParams(diameter, diameter, Gravity.TOP or Gravity.LEFT))
+        stage.addView(marker, FrameLayout.LayoutParams(diameter, diameter, Gravity.TOP or Gravity.START))
         pointer.paint = { point ->
             if (point == null || point.first !in 0.0..stage.width.toDouble() ||
                 point.second !in 0.0..stage.height.toDouble()) marker.visibility = View.INVISIBLE
@@ -175,42 +203,42 @@ internal class SessionScreen(
                 marker.visibility = View.VISIBLE
             }
         }
-        stage.addView(hud, FrameLayout.LayoutParams(WRAP, WRAP, Gravity.START or Gravity.TOP).apply {
-            setMargins(ui.dp(8), ui.dp(8), ui.dp(8), ui.dp(8))
-        })
+        pointer.collapse = ::collapse
         stage.addView(veil, FrameLayout.LayoutParams(MATCH, MATCH))
-        stage.addOnLayoutChangeListener { _, _, _, _, _, _, _, _, _ -> fit() }
-        column.add(stage, MATCH, 0, 1f)
-        column.add(bar)
-        bar.setBackgroundColor(colors.panel)
-        keys.setPadding(ui.dp(4), 0, ui.dp(8), 0)
-        shortcuts.setPadding(ui.dp(4), 0, ui.dp(8), 0)
-        val names = mapOf("Ctrl" to "Control", "Meta" to "Command", "Alt" to "Option", "Shift" to "Shift",
-            "Esc" to "Escape", "←" to "Left arrow", "→" to "Right arrow", "↑" to "Up arrow", "↓" to "Down arrow")
-        for ((name, key) in modifiers) {
-            val button = ui.button(name, Style.KEY, names.getValue(name)) { perform { toggle(key) } }
-            modifierButtons[key] = button
-            keys.add(button, WRAP, start = 5)
-        }
-        for ((name, key) in specialKeys) {
-            keys.add(ui.button(name, Style.KEY, names[name] ?: name) { perform { tap(key) } }, WRAP, start = 5)
-        }
-        root.addOnLayoutChangeListener { _, l, t, r, b, _, _, _, _ ->
-            val scale = context.resources.configuration.fontScale
-            val narrow = r - l < ui.dp((360 * scale.coerceAtLeast(1f)).toInt())
-            val small = b - t < ui.dp(430) || narrow
-            stop.text = if (narrow) "End" else "Disconnect"
-            audio.text = if (narrow) "♪" else "Sound"
-            detail.visibility = if (narrow && scale > 1.45f) View.GONE else View.VISIBLE
-            describeRole()
-            if (smallWindow != small) {
-                smallWindow = small
-                rebuildBar()
+        stage.addOnLayoutChangeListener { _, left, top, right, bottom, oldLeft, oldTop, oldRight, oldBottom ->
+            // Only a real window-size change may resize the decoder target.
+            // Compose and IME updates never alter the stage constraints.
+            if (right > left && bottom > top && (right - left != oldRight - oldLeft ||
+                    bottom - top != oldBottom - oldTop)) {
+                screen.holder.setFixedSize(right - left, bottom - top)
             }
+            if (landscape != (stage.width > stage.height)) menu = null
+            landscape = stage.width > stage.height
+            pointer.layout(stage.width, stage.height, size, false, input)
         }
-        mode.contentDescription = "Touch. Switch to Trackpad"
+        content.addView(chrome, FrameLayout.LayoutParams(MATCH, MATCH))
+        chrome.setContent { SessionChrome(this@SessionScreen) }
         configurePointer()
         access(null, 0u, emptyList())
+    }
+
+    fun insets(bars: Insets, imeBottom: Int) {
+        safe = bars
+        bottomBar = bars.bottom
+        numericIme = imeBottom
+        sheetBottom = maxOf(bars.bottom, imeBottom)
+        chrome.setPadding(bars.left, bars.top, bars.right, 0)
+        panel?.setPadding(bars.left, bars.top, bars.right, sheetBottom)
+    }
+
+    fun keyboardInsets(ime: Int, dock: Int) {
+        if (!keyboardOpen) return
+        if (activeIme && ime == 0) {
+            release()
+            return
+        }
+        if (ime > 0) activeIme = true
+        pointer.keyboard(ime + dock)
     }
 
     private fun configurePointer() {
@@ -219,7 +247,7 @@ internal class SessionScreen(
         screen.accessibilityDelegate = object : View.AccessibilityDelegate() {
             override fun onInitializeAccessibilityNodeInfo(host: View, info: AccessibilityNodeInfo) {
                 super.onInitializeAccessibilityNodeInfo(host, info)
-                if (input?.interactive == true && !editing) {
+                if (approved && !editing) {
                     info.addAction(AccessibilityNodeInfo.AccessibilityAction(AccessibilityNodeInfo.ACTION_CLICK, "Primary click"))
                     info.addAction(AccessibilityNodeInfo.AccessibilityAction(AccessibilityNodeInfo.ACTION_LONG_CLICK, "Secondary click"))
                 }
@@ -233,9 +261,9 @@ internal class SessionScreen(
 
     fun hardware(event: KeyEvent): Boolean {
         val controller = input ?: return false
-        if (!controller.interactive || !connected || editing || menu != null || !event.isFromSource(
-                android.view.InputDevice.SOURCE_KEYBOARD) || event.deviceId == android.view.KeyCharacterMap.VIRTUAL_KEYBOARD
-        ) return false
+        if (!controller.interactive || !connected || editing || menu != null || keyboard == KeyboardMode.COMPOSE ||
+            !event.isFromSource(android.view.InputDevice.SOURCE_KEYBOARD) ||
+            event.deviceId == android.view.KeyCharacterMap.VIRTUAL_KEYBOARD) return false
         if (event.action != KeyEvent.ACTION_DOWN && event.action != KeyEvent.ACTION_UP) return false
         val key = usbKey(event.keyCode) ?: return false
         if (event.isCanceled) release()
@@ -250,37 +278,41 @@ internal class SessionScreen(
     fun restoreLayout(previous: SessionLayout) {
         trackpad = previous.trackpad
         preferDev = previous.dev
-        describeMode()
     }
 
-    private fun toggleMode() {
+    fun toggleMode() {
         if (input?.interactive != true || editing) return
         release()
         trackpad = !trackpad
-        describeMode()
         pointer.mode(if (trackpad) MobilePointer.Mode.TRACKPAD else MobilePointer.Mode.TOUCH, input)
     }
 
-    private fun describeMode() {
-        mode.text = if (trackpad) "Trackpad" else "Touch"
-        mode.contentDescription = if (trackpad) "Trackpad. Switch to Touch" else "Touch. Switch to Trackpad"
+    fun cycleZoom() {
+        if (!connected || editing) return
+        pointer.select(when (pointer.preset) {
+            ViewportMode.FIT -> ViewportMode.READABLE
+            ViewportMode.READABLE -> ViewportMode.ACTUAL
+            else -> ViewportMode.FIT
+        }, input)
     }
 
-    private fun zoomAction() {
-        if (connected && !editing) pointer.zoom(if (zoomed) 0.25 else 2.0, input)
+    fun rotate() {
+        val activity = context as? Activity ?: return
+        pointer.cancel(input)
+        activity.requestedOrientation = if (landscape) ActivityInfo.SCREEN_ORIENTATION_SENSOR_PORTRAIT
+            else ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
+        rotationLocked = true
+    }
+
+    fun unlockRotation() {
+        if (rotationLocked) (context as? Activity)?.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
+        rotationLocked = false
     }
 
     fun displays(values: List<Monitor>) {
-        menu?.dismiss()
+        if (menu == SessionMenu.DISPLAY) menu = null
         inventory = values
-        val active = values.indexOfFirst { it.isActive }
-        pointer.logicalWidth = values.getOrNull(active)?.logicalWidth?.toInt() ?: 0
-        displayButton.visibility = if (values.size > 1 && active >= 0) View.VISIBLE else View.GONE
-        if (active >= 0) {
-            // Use the same safe ordinal as the menu. Voice access retains the full label.
-            displayButton.text = values[active].label.substringBefore(" (")
-            displayButton.contentDescription = "Switch display. " + values[active].label + " active"
-        }
+        pointer.logicalWidth = values.firstOrNull { it.isActive }?.logicalWidth?.toInt() ?: 0
     }
 
     fun switched(target: SwitchedMonitor) {
@@ -288,18 +320,14 @@ internal class SessionScreen(
         if (inventory.any { it.displayId == target.displayId }) {
             displays(inventory.map { it.copy(isActive = it.displayId == target.displayId) })
         }
-        // Geometry on the media stream owns decoder dimensions.
-        fit(reset = true)
-        displayButton.announceForAccessibility("Switched to " + displayButton.text)
+        pointer.layout(stage.width, stage.height, size, true, input)
+        inventory.firstOrNull { it.isActive }?.let { screen.announceForAccessibility("Switched to " + it.label) }
     }
 
     fun quality(status: SessionEvent.Quality, sharp: Boolean) {
-        val name = presets.getOrNull(status.preset.toInt() - 1) ?: return
-        if (status.detail.toInt() !in details.indices) return
+        if (status.preset.toInt() !in 1..presets.size || status.detail.toInt() !in details.indices) return
         canSharpen = sharp
         quality = status
-        qualityButton.visibility = View.VISIBLE
-        qualityButton.contentDescription = "Video quality. $name"
         updateVideo()
     }
 
@@ -311,108 +339,85 @@ internal class SessionScreen(
 
     fun dimensions(event: SessionEvent.Configure) {
         coded = "${event.width}×${event.height}"
+        // Actual is one *coded* pixel per physical pixel, independent of
+        // motion, the host's logical dimensions or the overlay layout.
+        size = Dimensions(event.width.toInt(), event.height.toInt())
+        pointer.layout(stage.width, stage.height, size, false, input)
         updateVideo()
     }
+
     fun pipeline(sample: SessionEvent.Pipeline, decodeUs: UInt, viewerDrops: UInt) {
         fun ms(value: UInt) = if (value == 0u) "—" else "%.1f ms".format(value.toDouble() / 1000)
         val lane = if (sample.datagram) "Datagram" else "Stream"
         stages = "Encode ${ms(sample.encodeUs)} · Decode ${ms(decodeUs)}\n" +
             "Send queue ${sample.queue} ${if (sample.queue.toInt() == 1) "frame" else "frames"} · Stale ${sample.stale.toLong() + viewerDrops.toLong()}\n" +
-            "${sample.fps} fps · %.2f Mbps".format(sample.kbps.toDouble() / 1000) +
-            " · $lane ${sample.pointerHz} Hz"
+            "${sample.fps} fps · %.2f Mbps".format(sample.kbps.toDouble() / 1000) + " · $lane ${sample.pointerHz} Hz"
         updateVideo()
     }
 
     private fun updateVideo() {
-        val q = quality ?: return
-        val decoded = coded ?: "${q.width}×${q.height}"
-        val size = "Capture ${q.captureWidth}×${q.captureHeight} · Decode $decoded"
-        val state = presets[q.preset.toInt() - 1] + " · " + details[q.detail.toInt()]
-        val lines = listOf(rates, size, state, stages, detail.text.toString()).filter { it.isNotEmpty() }.joinToString("\n")
-        hud.text = lines
-        report?.text = lines + "\nCeiling ${q.ceiling} Mb/s"
+        val q = quality
+        val description = if (q != null) {
+            val decoded = coded ?: "${q.width}×${q.height}"
+            "Capture ${q.captureWidth}×${q.captureHeight} · Decode $decoded\n" +
+                presets[q.preset.toInt() - 1] + " · " + details[q.detail.toInt()]
+        } else coded?.let { "Decode $it" }.orEmpty()
+        telemetry = listOf(rates, description, stages).filter { it.isNotEmpty() }.joinToString("\n")
+        report?.text = listOfNotNull(route, telemetry, q?.let { "Ceiling ${it.ceiling} Mb/s" })
+            .filter { it.isNotEmpty() }.joinToString("\n")
     }
 
-    private fun showQuality() {
-        val current = quality ?: return
-        if (!connected || editing) return
-        release()
-        val popup = PopupMenu(context, qualityButton)
-        for ((index, name) in presets.withIndex()) {
-            popup.menu.add(0, index + 1, index, name).apply {
-                isEnabled = index != 0 || canSharpen
-                isCheckable = true
-                isChecked = current.preset.toInt() == index + 1
-            }
+    fun openMenu(value: SessionMenu?) {
+        if (value != null) release()
+        menu = value
+    }
+
+    fun chooseQuality(id: Int) {
+        menu = null
+        if (!connected || editing || quality == null || id == 1 && !canSharpen) return
+        if (quality?.preset?.toInt() != id && input?.selectQuality(id) != true) {
+            explain("Video quality unavailable. Check sharing on the Mac.")
         }
-        popup.menu.add(1, 4, 3, if (hud.visibility == View.VISIBLE) "Hide telemetry" else "Show telemetry")
-        popup.menu.add(1, 5, 4, "Session Report")
-        menu = popup
-        popup.setOnDismissListener { if (menu === it) menu = null }
-        popup.setOnMenuItemClickListener {
-            when (val id = it.itemId) {
-                4 -> hud.visibility = if (hud.visibility == View.VISIBLE) View.GONE else View.VISIBLE
-                5 -> showReport()
-                else -> if (quality?.preset?.toInt() != id && input?.selectQuality(id) != true) {
-                    explain("Video quality unavailable. Check sharing on the Mac.")
-                }
-            }
-            true
+    }
+
+    fun chooseDisplay(item: Monitor) {
+        menu = null
+        if (!connected || editing || item !in inventory) return
+        if (!item.isActive && input?.select(item.displayId) != true) {
+            explain("Display unavailable. Check sharing on the Mac.")
         }
-        popup.show()
+    }
+
+    fun toggleHud() {
+        hud = !hud
     }
 
     fun showReport() {
-        if (quality == null || editing || !connected) return
+        if (editing || !connected) return
+        menu = null
         val values = ui.label("", 16).apply { setTextIsSelectable(true) }
         sheet("Session Report", ui.page(ui.body().apply { add(values) }), ::dismiss)
         report = values
         updateVideo()
     }
 
-    private fun showDisplays() {
-        if (!connected || editing || inventory.size <= 1) return
-        release()
-        val choices = inventory
-        val popup = PopupMenu(context, displayButton)
-        for ((i, item) in choices.withIndex()) {
-            popup.menu.add(0, i, i, item.label + " · " + item.pixelWidth + " × " + item.pixelHeight).apply {
-                isCheckable = true
-                isChecked = item.isActive
-            }
-        }
-        menu = popup
-        popup.setOnDismissListener { if (menu === it) menu = null }
-        popup.setOnMenuItemClickListener {
-            val item = choices[it.itemId]
-            if (inventory === choices && !item.isActive && input?.select(item.displayId) != true) {
-                explain("Display unavailable. Check sharing on the Mac.")
-            }
-            true
-        }
-        popup.show()
-    }
-
-    private fun perform(action: Controls.() -> Boolean) {
-        if (editing || input?.interactive != true || !connected) return
+    private fun perform(action: Controls.() -> Boolean): Boolean {
+        if (editing || input?.interactive != true || !connected) return false
+        pointer.commitTap()
         pointer.flush(input)
-        if (input?.action() != true) explain("Check Mac approval and release any conflicting modifiers.")
-    }
-
-    private fun fit(reset: Boolean = false) {
-        if (stage.width <= 0 || stage.height <= 0) return
-        val fit = size.fit(Dimensions(stage.width, stage.height))
-        if (screen.layoutParams.width != fit.width || screen.layoutParams.height != fit.height) {
-            screen.layoutParams = FrameLayout.LayoutParams(fit.width, fit.height, Gravity.CENTER)
+        val ok = input?.action() == true
+        if (!ok) {
+            if (input?.interactive != true) renderAccess()
+            explain("Check Mac approval and release conflicting modifiers before typing.")
         }
-        pointer.layout(stage.width, stage.height, size, reset, input)
+        updateKeys()
+        return ok
     }
 
     fun resize(width: UShort, height: UShort) {
-        val wasCompact = compact
+        release()
         size = Dimensions(width.toInt(), height.toInt())
-        if (wasCompact != compact) rebuildBar()
-        fit(reset = true)
+        pointer.layout(stage.width, stage.height, size, true, input)
     }
 
     fun pending(resuming: Boolean) {
@@ -422,12 +427,10 @@ internal class SessionScreen(
         rates = ""
         stages = ""
         coded = null
-        qualityButton.visibility = View.GONE
-        hud.visibility = View.GONE
+        hud = false
         veil.visibility = View.VISIBLE
         veil.text = if (resuming) "Reconnecting…" else "Connecting…"
-        detail.text = if (resuming) "Reconnecting" else "Connecting"
-        audio.isEnabled = false
+        route = if (resuming) "Reconnecting" else "Connecting"
         access(null, 0u, emptyList())
     }
 
@@ -436,57 +439,41 @@ internal class SessionScreen(
         resize(event.width, event.height)
         access(session, 0u, emptyList())
         veil.visibility = View.GONE
-        detail.text = if (event.wan) "WAN" else "LAN"
-        audio.isEnabled = true
+        route = if (event.wan) "WAN" else "LAN"
         soundStatus(event.audio, false)
     }
 
+    fun audio() { if (connected) openSound() }
     fun soundStatus(available: Boolean, muted: Boolean) {
-        audio.contentDescription = when {
-            !available -> "Sound unavailable"
-            muted -> "Sound muted. Open sound controls"
-            else -> "Open sound controls"
+        sound = when {
+            !available -> "Audio off"
+            muted -> "Muted"
+            else -> "Audio live"
         }
-        audio.isEnabled = connected
     }
 
     fun path(wan: Boolean, rttMs: UInt, active: PeerPath? = null) {
         pointer.frames.fps = if (active?.route == PeerRoute.LAN || (active == null && !wan)) 120 else 60
         val ms = active?.rttMs?.roundToInt() ?: rttMs.toInt()
-        val high = ms >= 80
-        val link = when (active?.route) {
-            PeerRoute.LAN -> "LAN"
-            PeerRoute.DIRECT -> "Direct P2P"
-            PeerRoute.RELAY -> "Public Relay"
-            PeerRoute.CUSTOM_RELAY -> "Custom Relay"
-            null -> if (wan) "WAN" else "LAN"
-        }
-        val summary = (if (high) "⚠ " else "") + "$link · $ms ms"
-        detail.text = summary
-        detail.contentDescription = when {
+        highDelay = ms >= 80
+        val link = active?.route?.title() ?: if (wan) "WAN" else "LAN"
+        route = "$link · $ms ms"
+        routeDescription = when {
             active != null -> "$link, round trip $ms milliseconds, minimum " +
                 active.minimumMs.roundToInt() + ", queue delay " + active.queueMs.roundToInt() + " milliseconds"
-            high -> "High round trip time, $ms milliseconds. Possible relay."
-            else -> summary
+            highDelay -> "High round trip time, $ms milliseconds. Possible relay."
+            else -> route
         }
         updateVideo()
-        detail.setTextColor(if (high) colors.warning else colors.quiet)
-        describeRole()
     }
 
-    private fun describeRole() {
-        role.contentDescription = if (detail.visibility == View.GONE) {
-            role.text.toString() + ", " + (detail.contentDescription ?: detail.text)
-        } else role.text
-    }
-
-    private fun toggleInput() {
+    fun toggleInput() {
         val control = input ?: return
         if (!connected || editing || !control.canToggle) return
-        val previous = control.interactive
+        release()
         pointer.clear()
         control.toggleInput()
-        renderAccess(previous)
+        renderAccess()
     }
 
     fun reconcile(event: SessionEvent.Cursor) {
@@ -494,24 +481,29 @@ internal class SessionScreen(
     }
 
     fun access(changed: Controls?, epoch: ULong, held: List<UShort>, paused: Boolean = false, canToggle: Boolean = false) {
-        val previous = input?.interactive == true
+        if (changed !== input || changed?.grant != epoch || paused) {
+            // Cancel local jobs while the old epoch is still identifiable.
+            // The sender handles the remote release at its grant boundary.
+            closeKeyboard()
+            pointer.cancel(null)
+            pointer.clear()
+            menu = null
+        }
         if (changed !== input) input?.revoke()
         input = changed
         input?.reflect(epoch, held, paused, canToggle)
-        renderAccess(previous)
+        renderAccess()
     }
 
-    private fun renderAccess(previous: Boolean) {
-        val approved = input?.interactive == true
-        role.text = when {
-            approved -> "Interactive"
-            input?.hostInteractiveAuthorized == true -> "View Only"
-            else -> lockedRole
+    private fun renderAccess() {
+        val previous = approved
+        approved = input?.interactive == true
+        authorized = input?.hostInteractiveAuthorized == true
+        canToggle = input?.canToggle == true
+        if (!approved) {
+            closeKeyboard()
+            pointer.clear()
         }
-        role.isEnabled = input?.canToggle == true
-        approvalHint.text = if (input?.hostInteractiveAuthorized == true) "Control paused" else "Mac approval required"
-        if (!approved) pointer.clear()
-        role.setTextColor(if (approved) colors.warning else colors.ink)
         screen.isClickable = approved
         screen.isLongClickable = approved
         screen.isFocusable = approved
@@ -521,97 +513,138 @@ internal class SessionScreen(
             trackpad -> MobilePointer.Mode.TRACKPAD
             else -> MobilePointer.Mode.TOUCH
         }, input)
-        describeRole()
         updateKeys()
-        if (approved != previous || bar.childCount == 0) rebuildBar()
     }
 
     private fun updateKeys() {
-        // This action stays pinned even when a selected key has scrolled away.
-        val held = input?.held.orEmpty()
-        val names = modifiers.filterValues { it in held }.keys.joinToString(", ")
-        editButton.text = if (held.isEmpty()) "Edit" else "Clear"
-        editButton.contentDescription = if (held.isEmpty()) "Edit macros" else "Release held keys, $names"
-        ui.style(editButton, Style.PLAIN, held.isNotEmpty())
-        for ((code, button) in modifierButtons) {
-            val selected = input?.held?.contains(code) == true
-            ui.style(button, Style.KEY, selected)
-            val name = when (code) { 224 -> "Control"; 226 -> "Option"; 227 -> "Command"; else -> "Shift" }
-            button.contentDescription = if (selected) "$name held. Activate to release" else "Hold $name"
-        }
+        held = input?.held.orEmpty()
+        sticky = input?.sticky.orEmpty()
+        shortcuts = input?.shortcuts.orEmpty()
     }
 
     fun reflect(event: SessionEvent.Access) = access(input, event.epoch, event.held, event.paused, event.canToggle)
+    fun macros(values: List<Macro>) { macros = values }
+    fun runMacro(macro: Macro) { perform { run(macro) } }
+    fun toggleKey(key: Int) { perform { toggle(key) } }
+    fun tapKey(key: Int) { perform { tap(key) } }
+    fun editMacros() { if (held.isNotEmpty()) release() else edit() }
 
-    fun macros(values: List<Macro>) {
-        shortcuts.removeAllViews()
-        for (macro in values) {
-            shortcuts.add(ui.button(macro.label, Style.KEY, "Run " + macro.label) { perform { run(macro) } },
-                WRAP, start = 5)
-        }
+    fun openKeyboard() {
+        if (!approved || editing || keyboardOpen) return
+        // Resolve a pending field tap before changing input focus.
+        pointer.commitTap()
+        release()
+        keyboardToken++
+        keyboard = KeyboardMode.LIVE
+        expanded = false
+        hud = false
     }
 
-    fun release() {
+    fun liveEditor(): LiveInput {
+        val token = keyboardToken
+        fun current() = approved && keyboard == KeyboardMode.LIVE && token == keyboardToken
+        return LiveInput(context, ::current, { text ->
+            if (text.any { it == '\n' || it == '\r' || it == '\t' }) {
+                // A multiline paste needs review. Keep any unsent text
+                // from the previous Compose visit in this keyboard session.
+                compose()
+                draft += text
+                true
+            } else perform { type(text) }
+        }, { usage -> perform { softKey(usage) } }, { composing = it }, ::release)
+    }
+
+    fun latch(key: Int, time: Long) {
+        if (keyboard == KeyboardMode.LIVE) perform { latch(key, time) }
+    }
+
+    fun softKey(key: Int) {
+        if (keyboard == KeyboardMode.LIVE) perform { softKey(key) }
+    }
+
+    fun shortcut(action: Shortcut) {
+        if (keyboard == KeyboardMode.LIVE) perform { shortcut(action) }
+    }
+
+    fun compose() {
+        if (!keyboardOpen || !approved) return
+        keyboardToken++
+        activeIme = false
         pointer.cancel(input)
         input?.release()
         updateKeys()
+        composing = ""
+        keyboard = if (keyboard == KeyboardMode.LIVE) KeyboardMode.COMPOSE else KeyboardMode.LIVE
+    }
+
+    fun changeDraft(text: String) {
+        if (keyboard == KeyboardMode.COMPOSE) draft = text
+    }
+
+    fun sendDraft() {
+        if (keyboard == KeyboardMode.COMPOSE && validDraft(draft) && perform { type(draft) }) draft = ""
+    }
+
+    private fun closeKeyboard() {
+        if (!keyboardOpen) return
+        keyboardToken++
+        keyboard = KeyboardMode.OFF
+        draft = ""
+        composing = ""
+        activeIme = false
+        pointer.keyboard(0)
+        root.findFocus()?.clearFocus()
+        context.getSystemService(InputMethodManager::class.java)?.hideSoftInputFromWindow(root.windowToken, 0)
+    }
+
+    fun release() {
+        closeKeyboard()
+        pointer.cancel(input)
+        input?.release()
+        updateKeys()
+    }
+
+    fun end() {
+        release()
+        pointer.clear()
+        input?.revoke()
+        connected = false
+        renderAccess()
+        unlockRotation()
+    }
+
+    fun back(): Boolean = when {
+        keyboardOpen -> { release(); true }
+        hud -> { hud = false; true }
+        expanded -> { expand(false); true }
+        collapsed -> { collapse(); true }
+        else -> false
+    }
+
+    fun collapse() {
+        release()
+        expanded = false
+        hud = false
+        collapsed = !collapsed
     }
 
     fun expand(open: Boolean) {
         if (!open) release()
         expanded = open && input?.interactive == true
         preferDev = expanded
-        rebuildBar()
-    }
-
-    private fun rebuildBar() {
-        bar.removeAllViews()
-        listOf(displayButton, qualityButton, zoom, mode, dev, keys, shortcuts, editButton, approvalHint).forEach {
-            (it.parent as? android.view.ViewGroup)?.removeView(it)
-        }
-        val approved = input?.interactive == true
-        val navigation = ui.row().apply {
-            // In compact height the navigation row sits inside tools. Share
-            // its insets so approving input cannot shrink the SurfaceView.
-            val inset = if (compact && approved) 0 else ui.dp(4)
-            setPadding(ui.dp(6), inset, ui.dp(6), inset)
-            add(displayButton, WRAP)
-            add(qualityButton, WRAP, start = 4)
-            if (approved) add(mode, WRAP, start = 4)
-            add(zoom, WRAP, start = 4)
-            if (!approved) add(approvalHint, WRAP, start = 6)
-        }
-        if (!compact || !approved) bar.add(ui.horizontal(navigation))
-        if (!approved) return
-        dev.text = if (expanded) "Hide" else "Dev"
-        dev.contentDescription = if (expanded) "Hide developer keys and release held input" else "Show developer keys"
-        val tools = ui.row().apply {
-            setPadding(ui.dp(4), ui.dp(4), ui.dp(4), ui.dp(4))
-            add(dev, WRAP)
-            if (compact) {
-                // Keep the canvas tall and End pinned even with large text.
-                val merged = ui.row().apply {
-                    if (expanded) add(keys, WRAP)
-                    add(navigation, WRAP)
-                    add(shortcuts, WRAP)
-                }
-                add(ui.horizontal(merged), 0, WRAP, 1f)
-            } else add(ui.horizontal(shortcuts), 0, WRAP, 1f)
-            add(editButton, WRAP, start = 5)
-        }
-        if (!compact && expanded) bar.add(ui.horizontal(keys), top = 5)
-        bar.add(tools)
     }
 
     fun sheet(title: String, body: View, back: () -> Unit) {
         release()
         dismiss()
+        hud = false
         val page = ui.column().apply {
             isClickable = true
             setBackgroundColor(colors.base)
+            setPadding(safe.left, safe.top, safe.right, sheetBottom)
             add(ui.row().apply {
                 setBackgroundColor(colors.panel)
-                setPadding(ui.dp(8), ui.dp(6), ui.dp(8), ui.dp(6))
+                setPadding(ui.dp(8), ui.dp(4), ui.dp(8), ui.dp(4))
                 add(ui.button("Back", Style.PLAIN, action = back), WRAP)
                 add(ui.label(title, 18, true).apply { gravity = Gravity.CENTER }, 0, WRAP, 1f)
                 add(ui.button("End", Style.DANGER, "Disconnect", disconnect), WRAP)
@@ -619,8 +652,8 @@ internal class SessionScreen(
             add(body, MATCH, 0, 1f)
         }
         panel = page
-        column.importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS
-        column.descendantFocusability = LinearLayout.FOCUS_BLOCK_DESCENDANTS
+        content.importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS
+        content.descendantFocusability = FrameLayout.FOCUS_BLOCK_DESCENDANTS
         root.addView(page, FrameLayout.LayoutParams(MATCH, MATCH))
         page.accessibilityPaneTitle = title
     }
@@ -631,7 +664,7 @@ internal class SessionScreen(
         root.removeView(old)
         panel = null
         report = null
-        column.importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_AUTO
-        column.descendantFocusability = LinearLayout.FOCUS_AFTER_DESCENDANTS
+        content.importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_AUTO
+        content.descendantFocusability = FrameLayout.FOCUS_AFTER_DESCENDANTS
     }
 }

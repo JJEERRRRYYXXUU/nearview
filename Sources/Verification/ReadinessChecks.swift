@@ -41,7 +41,7 @@ public enum ReadinessChecks {
             for token in tokens { try require(code.contains(token), "expected \(token) in \(file)") }
         }
         for (folder, role) in [("Host", "host"), ("MacViewer", "mac"), ("PhoneViewer", "phone")] {
-            let injected = role == "mac" ? "" : ",engine:NativePeers.engine,preferences:.standard"
+            let injected = ",engine:NativePeers.engine,preferences:.standard"
             try expect("Apps/\(folder)/Application.swift", ["@main", "Pairing(.\(role)\(injected))"])
         }
         try expect(
@@ -120,12 +120,26 @@ public enum ReadinessChecks {
                 "returning.suspend()", "returning.resume()", "returning.cancel()", "ReconnectingPhone(model:model)",
                 "tryprepare(stream)", "PrivacyEvents(model:model)", "window.addSubview(mask)", "disconnect()",
                 "tryawaitVideoCanvas.preparePhoneMetal()", "!model.rendererReady", "model.viewport.zoomIn()",
+                "scene.requestGeometryUpdate(", "PhoneFit.initial(", ".ignoresSafeArea(.keyboard)",
+                "toggleChrome:fold", "input.openKeyboard", "PhoneInvitation(", "pairing.otherMac()",
             ])
+        try expect("Apps/PhoneViewer/TypingDock.swift", [
+            "editor.inputAccessoryView=accessory", "pad.keyboardLayoutGuide.topAnchor", "session.releaseModifiers()",
+            "session.sendDraft(", "editor.markedTextRange==nil", "session.close()", "timer?.invalidate()",
+        ])
+        try expect("Apps/PhoneViewer/TouchControls.swift", [
+            "cursor.marker(", "viewport.following(", "base.avoidingKeyboard(", "viewport.advancing(",
+            "UIAccessibility.isReduceMotionEnabled", "input.lease==lease",
+        ])
+        try expect("Sources/InputCore/Viewport.swift", [
+            "frameForMode(", "followCursor(", "keyboardFrame(", "stepPan(",
+        ])
         try expect(
             "Sources/ClientCore/Render.swift",
             [
                 "AVSampleBufferDisplayLayer()", "CVMetalTextureCacheCreate(",
                 ".r8Unorm", ".rg8Unorm", "command.present(drawable)", "presented.presentedTime",
+                "encoder.setScissorRect(", "encoder.setViewport(",
             ])
         try expect("Sources/ClientCore/Surface.swift", ["PresentationPump(", "metal.draw(", "control.enqueue("])
         try expect("Sources/Verification/InputChecks.swift", ["classMockInputInjector"])
@@ -133,6 +147,18 @@ public enum ReadinessChecks {
         try expect("Apps/MacViewer/SessionHUD.swift", ["ReportMenuItem(", "CommandMenu(", "latency(.source)"])
         try expect("Apps/Host/NearviewHost.swift", ["ReportButton(", "reports.finish("])
         try expect("Apps/Host/Application.swift", ["ReportMenuItem("])
+        try expect("Apps/Host/HostStatusItem.swift", [
+            "NSStatusBar.system.statusItem(", "SwitchtoViewOnly", "CreatePairingCode", "StopSharing",
+            "owner?.viewOnly()", "owner?.stop()",
+        ])
+        try expect("Apps/MacViewer/NearviewMac.swift", [
+            "pairing.preparePeer()", "direct:channel", "coded:dimensions", "MacInputSurface(",
+            "DesktopChrome.idleMS", "accessibilityReduceMotion", "actions?.invalidate()",
+        ])
+        try expect("Apps/MacViewer/MacInputSurface.swift", [
+            "NSWindow.didResignKeyNotification", "input.release()", "window?.firstResponder===self",
+            "DesktopProjection(", "MacKeyboard.isLocal(",
+        ])
         try expect(
             "Sources/ClientCore/Surface.swift",
             [

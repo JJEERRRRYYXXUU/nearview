@@ -1,0 +1,185 @@
+import AppKit
+import ClientCore
+import InputCore
+import SharedProtocol
+import SwiftUI
+
+/// Only the focused responder in the active session handles keyboard input.
+/// No global event taps or system input-monitoring permission are needed.
+struct MacInputSurface: NSViewRepresentable {
+    let input: MacRemoteInput
+    let dimensions: Geometry
+    let localControls: [CGRect]
+    let fps: () -> Int
+    let failure: () -> Void
+
+    func makeNSView(context: Context) -> Responder {
+        let view = Responder()
+        view.configure(self)
+        return view
+    }
+    func updateNSView(_ view: Responder, context: Context) { view.configure(self) }
+    static func dismantleNSView(_ view: Responder, coordinator: ()) { view.clear() }
+
+    final class Responder: NSView {
+        private var configuration: MacInputSurface?
+        private var area: NSTrackingArea?
+        private var pointer = PointerFrames()
+        private var flush: DispatchWorkItem?
+
+        override var isFlipped: Bool { true }
+        override var acceptsFirstResponder: Bool { true }
+        private var enabled: Bool {
+            NSApp.isActive && window?.isKeyWindow == true && configuration?.input.active == true
+        }
+        func configure(_ next: MacInputSurface) {
+            if configuration?.input !== next.input {
+                release()
+                configuration = next
+                focus()
+            } else {
+                configuration = next
+            }
+        }
+        private func focus() {
+            DispatchQueue.main.async { [weak self] in
+                guard let self, self.enabled, let window = self.window,
+                      !(window.firstResponder is NSTextView) else { return }
+                window.makeFirstResponder(self)
+            }
+        }
+        override func viewDidMoveToWindow() {
+            super.viewDidMoveToWindow()
+            NotificationCenter.default.removeObserver(self, name: NSWindow.didResignKeyNotification, object: nil)
+            guard let window else { release(); return }
+            NotificationCenter.default.addObserver(self, selector: #selector(release),
+                                                    name: NSWindow.didResignKeyNotification, object: window)
+            setAccessibilityElement(true)
+            setAccessibilityRole(.group)
+            setAccessibilityLabel("Interactive host display")
+            setAccessibilityHelp("Click inside the video to focus keyboard input. Escape disconnects.")
+            focus()
+        }
+        override func updateTrackingAreas() {
+            super.updateTrackingAreas()
+            if let area { removeTrackingArea(area) }
+            let next = NSTrackingArea(rect: .zero, options: [.activeInKeyWindow, .mouseMoved, .inVisibleRect],
+                                      owner: self, userInfo: nil)
+            addTrackingArea(next)
+            area = next
+        }
+        private func target(_ event: NSEvent) -> ContentPoint? {
+            guard enabled, let configuration, let window, window === event.window,
+                  let projection = DesktopProjection(size: bounds.size, geometry: configuration.dimensions,
+                                                     scale: window.backingScaleFactor) else { return nil }
+            return projection.project(convert(event.locationInWindow, from: nil), excluding: configuration.localControls)
+        }
+        private func check(_ sent: Bool) {
+            guard !sent, let configuration else { return }
+            DispatchQueue.main.async { configuration.failure() }
+        }
+        @objc private func release() {
+            flush?.cancel()
+            flush = nil
+            pointer = PointerFrames()
+            if let input = configuration?.input { check(input.release()) }
+        }
+        func clear() {
+            release()
+            configuration = nil
+        }
+        override func resignFirstResponder() -> Bool {
+            release()
+            return super.resignFirstResponder()
+        }
+        private func sendPending(edge: Bool) {
+            guard enabled, let configuration else { release(); return }
+            let fps = configuration.fps()
+            if case .absolute(let point) = pointer.take(at: Mono.ns, fps: fps, edge: edge) {
+                check(configuration.input.move(to: point))
+            }
+            if !pointer.pending {
+                flush?.cancel()
+                flush = nil
+            } else if flush == nil {
+                let scheduled = DispatchWorkItem { [weak self] in
+                    self?.flush = nil
+                    self?.sendPending(edge: true)
+                }
+                flush = scheduled
+                DispatchQueue.main.asyncAfter(deadline: .now() + .milliseconds(fps > 60 ? 9 : 17), execute: scheduled)
+            }
+        }
+        private func position(_ event: NSEvent) {
+            guard let point = target(event) else { return }
+            pointer.position(point)
+            sendPending(edge: false)
+        }
+        override func mouseMoved(with event: NSEvent) { position(event) }
+        override func mouseDragged(with event: NSEvent) { position(event) }
+        override func rightMouseDragged(with event: NSEvent) { position(event) }
+        private func mouse(_ event: NSEvent, _ id: ButtonID, down: Bool) {
+            guard enabled, let configuration else { release(); return }
+            let point = target(event)
+            if down {
+                guard point != nil else { return }
+                guard window?.makeFirstResponder(self) == true else { return }
+                guard configuration.input.prepare(event.modifierFlags) else { check(false); return }
+            }
+            // The exact position and button edge travel under one lease.
+            pointer = PointerFrames()
+            flush?.cancel()
+            flush = nil
+            check(configuration.input.button(id, down: down, at: point))
+        }
+        override func mouseDown(with event: NSEvent) { mouse(event, .primary, down: true) }
+        override func mouseUp(with event: NSEvent) { mouse(event, .primary, down: false) }
+        override func rightMouseDown(with event: NSEvent) { mouse(event, .secondary, down: true) }
+        override func rightMouseUp(with event: NSEvent) { mouse(event, .secondary, down: false) }
+        override func scrollWheel(with event: NSEvent) {
+            guard let point = target(event), let configuration else { return }
+            if event.phase == .began || event.phase.isEmpty && event.momentumPhase.isEmpty {
+                pointer.position(point)
+                sendPending(edge: true)
+            }
+            let gain = event.hasPreciseScrollingDeltas ? 1.0 : 12.0
+            configuration.input.scroll(x: event.scrollingDeltaX * gain, y: event.scrollingDeltaY * gain)
+        }
+        override func flagsChanged(with event: NSEvent) {
+            guard enabled, window?.firstResponder === self, let input = configuration?.input,
+                  let usage = MacKeyboard.usage(for: event.keyCode) else { return }
+            sendPending(edge: true)
+            check(input.flags(usage, event.modifierFlags))
+        }
+        private func sendKey(_ event: NSEvent, down: Bool) -> Bool {
+            guard enabled, window?.firstResponder === self, let input = configuration?.input,
+                  let usage = MacKeyboard.usage(for: event.keyCode) else { return false }
+            if MacKeyboard.isLocal(event.keyCode, flags: event.modifierFlags) {
+                release()
+                return false
+            }
+            sendPending(edge: true)
+            // AppKit can suppress key-up for a Command equivalent. Complete
+            // its physical key immediately while leaving modifiers tracked.
+            let chord = event.modifierFlags.contains(.command)
+            if down && event.isARepeat && chord { return true }
+            if down && !event.isARepeat && !input.prepare(event.modifierFlags) {
+                check(false)
+                return true
+            }
+            check(input.key(usage, down: down, repeating: !chord && event.isARepeat))
+            if chord && down { check(input.key(usage, down: false)) }
+            return true
+        }
+        override func performKeyEquivalent(with event: NSEvent) -> Bool {
+            guard event.type == .keyDown, event.modifierFlags.contains(.command) else { return false }
+            return sendKey(event, down: true)
+        }
+        override func keyDown(with event: NSEvent) {
+            if !sendKey(event, down: true) { super.keyDown(with: event) }
+        }
+        override func keyUp(with event: NSEvent) {
+            if !sendKey(event, down: false) { super.keyUp(with: event) }
+        }
+    }
+}

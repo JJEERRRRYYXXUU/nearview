@@ -8,7 +8,6 @@ import android.view.inputmethod.EditorInfo
 import android.widget.RadioButton
 import android.widget.RadioGroup
 import local.nearview.core.InvitationPreview
-import local.nearview.core.Peer
 import local.nearview.core.validPeerPolicy
 import local.nearview.core.probeRelays
 import kotlin.concurrent.thread
@@ -26,20 +25,10 @@ internal class PairPages(private val ui: Ui) {
         accessibilityLiveRegion = View.ACCESSIBILITY_LIVE_REGION_ASSERTIVE
     }
 
-    fun welcome(
-        viewer: String, message: String?, scan: () -> Unit, paste: () -> Unit, manual: () -> Unit,
-    ): View = ui.page(heading("Pair a Mac",
-        "On your Mac, choose Direct P2P (No VPN) and create a pairing code. Scan it here, or use a LAN pairing.").apply {
-        message?.let { add(notice(it), top = 16) }
-        add(ui.button("Scan QR code", Style.PRIMARY, action = scan), top = 26)
-        add(ui.button("Enter pairing code", action = paste), top = 10)
-        add(ui.button("Enter host details", Style.PLAIN, action = manual), top = 4)
-        add(ui.separator(), height = ui.dp(1), top = 24)
-        add(ui.fingerprint("This viewer", viewer), top = 24)
-        add(ui.label("Use this fingerprint for manual LAN pairing. A P2P code shows its own fingerprint during review.", 15, color = c.quiet), top = 10)
-    })
-
-    fun entry(manual: Boolean, back: () -> Unit, submit: (String, String, String) -> Boolean): View {
+    fun entry(
+        manual: Boolean, back: () -> Unit, viewer: String? = null,
+        submit: (String, String, String) -> Boolean,
+    ): View {
         val address = ui.field("Mac address", "Private IP or hostname", 253)
         val defaultPort = "49514"
         val port = ui.field("Port", defaultPort, 5).apply {
@@ -67,6 +56,7 @@ internal class PairPages(private val ui: Ui) {
         }
         return ui.page(heading(title, help, back).apply {
             if (manual) {
+                if (viewer != null) add(ui.fingerprint("This viewer", viewer), top = 16)
                 ui.labeled(this, "Mac address", address)
                 ui.labeled(this, "Port", port)
                 code.typeface = Typeface.MONOSPACE
@@ -250,33 +240,6 @@ internal class PairPages(private val ui: Ui) {
     fun relay(current: String, cancel: () -> Unit, save: (String) -> Unit): View {
         val page = heading("Connection", "Choose how to reach your paired Mac.", cancel)
         return relayForm(page, current, "Save relay policy", save)
-    }
-
-    fun paired(
-        peer: Peer, message: String?, sound: Boolean, allowHevc: Boolean,
-        connect: (Boolean, Boolean) -> Unit, forget: () -> Unit,
-        policy: String = "auto", options: (() -> Unit)? = null,
-    ): View {
-        val soundCheck = ui.check("Play Mac audio", sound)
-        val hevcCheck = ui.check("Allow HEVC when available", allowHevc)
-        return ui.page(heading("Paired Mac", "New shares start in View Only. Your Mac can restore Interactive for this share.").apply {
-            message?.let { add(notice(it), top = 12) }
-            if (peer.direct) {
-                add(ui.label("Direct P2P (No VPN)", 21, true), top = 20)
-                if (options != null) add(ui.button("Relay policy · " + relayName(policy), action = options), top = 12)
-            } else {
-                add(ui.label(peer.address, 21, true), top = 20)
-                add(ui.label("Private connection · Port " + peer.port, 15, color = c.quiet), top = 2)
-            }
-            add(ui.fingerprint("Mac fingerprint", peer.fingerprint), top = 16)
-            add(soundCheck, top = 14)
-            add(hevcCheck, top = 2)
-            add(ui.button("Connect to Mac", Style.PRIMARY) {
-                connect(soundCheck.isChecked, hevcCheck.isChecked)
-            }, top = 18)
-            add(ui.label("Control requires a separate approval on the Mac.", 15, color = c.quiet), top = 12)
-            add(ui.button("Forget Mac", Style.PLAIN, action = forget), top = 16)
-        })
     }
 
     fun waitForApproval(viewer: String, cancel: () -> Unit): View =

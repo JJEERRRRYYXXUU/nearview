@@ -435,7 +435,8 @@ public struct SessionOptions: View {
         } label: {
             Image(systemName: tools.hasAudio && tools.muted ? "speaker.slash.fill" : "slider.horizontal.3")
                 #if os(iOS)
-            .dynamicTypeSize(...DynamicTypeSize.xxxLarge).frame(width: 44, height: 44).contentShape(Rectangle())
+            .font(.system(size: 18, weight: .medium)).foregroundStyle(NearviewStyle.action)
+            .frame(width: 44, height: 44).contentShape(Rectangle())
                 #endif
         }
         .accessibilityLabel("Audio and clipboard")
@@ -489,6 +490,8 @@ public struct SessionOptions: View {
                     }
                 }
             }
+            // Use the native sheet palette independently of the video controls.
+            .foregroundStyle(.primary).tint(Color.nearviewAction)
         }
         #else
         .popover(isPresented: $open) {

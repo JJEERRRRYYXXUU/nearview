@@ -50,8 +50,14 @@ kotlin {
     jvmToolchain(17)
     sourceSets.main {
         kotlin.srcDirs("../app/src/main/kotlin", "../app/build/generated/nearview/kotlin")
+        // The Android plugin compiles these with real Compose resources.
+        kotlin.exclude("**/MainActivity.kt", "**/SessionScreen.kt", "**/Panels.kt",
+            "**/SessionChrome.kt", "**/ViewerHome.kt")
     }
-    sourceSets.test { kotlin.srcDir("../app/src/test/kotlin") }
+    sourceSets.test {
+        kotlin.srcDir("../app/src/test/kotlin")
+        kotlin.exclude("**/ActivityTest.kt", "**/PreviewTest.kt", "**/TestKeyStore.kt")
+    }
 }
 tasks.compileKotlin { dependsOn(":generateBindings") }
 tasks.test {

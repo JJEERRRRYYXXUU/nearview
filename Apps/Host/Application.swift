@@ -28,7 +28,13 @@ import TransportCore
     var body: some Scene {
         Window("Nearview Host", id: "host") {
             HostView(model: owner, pairing: pairing)
-                .onAppear { owner.refreshInterfaces() }
+                .task {
+                    await pairing.restoreIfPaired()
+                    owner.refreshInterfaces()
+                }
+                .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) {
+                    _ in owner.refreshPermissions()
+                }
                 .onDisappear {
                     pairing.cancelInvitation()
                     owner.stop()
@@ -54,8 +60,9 @@ import TransportCore
                 .onReceive(NotificationCenter.default.publisher(for: NSApplication.willTerminateNotification)) { _ in
                     pairing.cancelInvitation()
                     owner.stop()
+                    owner.statusItem?.remove()
                 }
-        }.defaultSize(width: 600, height: 660)
+        }.defaultSize(width: 620, height: 720)
             .commands {
                 CommandGroup(replacing: .newItem) {}
                 CommandMenu("Session") { ReportMenuItem(owner.reports) }

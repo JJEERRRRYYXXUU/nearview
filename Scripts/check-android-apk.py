@@ -2,6 +2,7 @@
 """Audit the installed form of the debug viewer, including both packaged native bridges."""
 
 import argparse
+import hashlib
 import os
 from pathlib import Path
 import re
@@ -15,6 +16,13 @@ from privacy_audit import artifact, dex_strings
 
 APK = ROOT / "Apps/AndroidViewer/app/build/outputs/apk/debug/app-debug.apk"
 CONNECT = "uniffi_nearview_bridge_fn_method_peernode_connect"
+NATIVE = ("nearview_bridge", "jnidispatch", "androidx.graphics.path")
+# AndroidX graphics-path 1.0.1, a transitive Compose UI dependency. Check
+# the exact binaries in addition to the architecture and 16 KB load segments.
+PATH_SHA256 = {
+    "arm64-v8a": "41e9a793c43a0f4fddb19e33f346bace464f30f888ba7b9eaf96294ea115bfb6",
+    "x86_64": "4e56c996f13670e70082658de7880c4020eabf4f25e43387f88ed78a713fc9f0",
+}
 
 
 def output(*args):
@@ -24,6 +32,11 @@ def output(*args):
 def require(condition, message):
     if not condition:
         raise ValueError(message)
+
+
+def verify_libraries(names):
+    expected = {f"lib/{abi}/lib{lib}.so" for abi in MACHINES for lib in NATIVE}
+    require({s for s in names if s.endswith(".so")} == expected, "Unexpected native library set")
 
 
 def verify_manifest(report, callback=False):
@@ -61,9 +74,7 @@ def main():
     with zipfile.ZipFile(apk) as package, tempfile.TemporaryDirectory(dir=ROOT / ".build") as tmp:
         names = set(package.namelist())
         require({"classes.dex", "AndroidManifest.xml"} <= names and not package.testzip(), "Incomplete APK")
-        require({s for s in names if s.endswith(".so")} == {
-            f"lib/{abi}/lib{lib}.so" for abi in MACHINES for lib in ("nearview_bridge", "jnidispatch")
-        }, "Unexpected native library set")
+        verify_libraries(names)
         dex = [s for s in names if re.fullmatch(r"classes\d*\.dex", s)]
         strings = set()
         for member in dex:
@@ -72,9 +83,11 @@ def main():
             strings.update(dex_strings(data))
         require(all(method.encode() in strings for method in methods), "Missing packaged Kotlin declarations")
         for abi in MACHINES:
-            for lib in ("nearview_bridge", "jnidispatch"):
+            for lib in NATIVE:
                 path = Path(tmp) / f"lib{lib}.so"
                 data = package.read(f"lib/{abi}/{path.name}")
+                if lib == "androidx.graphics.path":
+                    require(hashlib.sha256(data).hexdigest() == PATH_SHA256[abi], "Unexpected graphics-path binary")
                 path.write_bytes(data)
                 report = output(readelf, "--wide", "--file-header", "--program-headers", "--dyn-syms", path)
                 bridge = lib == "nearview_bridge"

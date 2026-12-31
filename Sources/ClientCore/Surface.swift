@@ -75,7 +75,8 @@ public struct RefreshDemand: Sendable {
     private var link: CADisplayLink?
     private var idleTicks = 0
     private var pump: PresentationPump?
-    private let crop = Locked(CGRect(x: 0, y: 0, width: 1, height: 1))
+    private let crop = Locked<RetinaLayout?>(nil)
+    private let coded: Geometry?
     private var lastLayout: RetinaLayout?
     private var subscriber: UInt64 = 0
     #if os(iOS)
@@ -112,6 +113,7 @@ public struct RefreshDemand: Sendable {
         mailbox: FrameMailbox, path: RenderPath, trace: Trace, paced: Bool = false,
         settings: PresentationSettings = .standard, coded: Geometry? = nil, failure: (() -> Void)? = nil
     ) {
+        self.coded = coded
         inbox = mailbox
         self.trace = trace
         self.failure = failure
@@ -179,7 +181,7 @@ public struct RefreshDemand: Sendable {
                 redraw: {
                     guard let drawable = layer.nextDrawable() else { return nil }
                     return { frame, _ in
-                        try metal.draw(frame, to: drawable.texture, drawable: drawable, trace: nil, source: crop.snapshot,
+                        try metal.draw(frame, to: drawable.texture, drawable: drawable, trace: nil, layout: crop.snapshot,
                                        stillCurrent: { mailbox.isLatest(frame.id) })
                     }
                 },
@@ -188,7 +190,7 @@ public struct RefreshDemand: Sendable {
                     return { frame, completion in
                         let sent = try metal.draw(
                             frame, to: drawable.texture, drawable: drawable, trace: trace,
-                            event: frame.eventID, source: crop.snapshot,
+                            event: frame.eventID, layout: crop.snapshot,
                             stillCurrent: { mailbox.isLatest(frame.id) }, onPresentation: completion)
                         #if os(iOS) && !targetEnvironment(simulator) && !targetEnvironment(macCatalyst)
                         if sent, activity.withLock({ $0?.submitted(at: Mono.ns) == true }) { arm() }
@@ -275,17 +277,25 @@ public struct RefreshDemand: Sendable {
         if scale > 0, contentScaleFactor != scale { contentScaleFactor = scale }
         let desktop = contentFrame ?? bounds
         #else
-        let desktop = bounds
+        let desktop: CGRect
+        if let coded {
+            desktop = AVMakeRect(aspectRatio: CGSize(width: coded.width, height: coded.height), insideRect: bounds)
+        } else {
+            desktop = bounds
+        }
         #endif
         surface.contentsScale = scale
         var changed = false
-        if let layer = surface as? CAMetalLayer,
-            let layout = RetinaLayout(bounds: bounds, content: desktop, scale: scale) {
-            changed = lastLayout != layout
-            lastLayout = layout
-            crop.withLock { $0 = layout.source }
-            layer.frame = layout.frame
-            if layer.drawableSize != layout.pixels { layer.drawableSize = layout.pixels }
+        if let layer = surface as? CAMetalLayer {
+            // During a transient empty layout, keep the last drawable intact.
+            // A fitted content rectangle is never a valid Metal layer frame.
+            if let layout = RetinaLayout(bounds: bounds, content: desktop, scale: scale) {
+                changed = lastLayout != layout
+                lastLayout = layout
+                if changed { crop.withLock { $0 = layout } }
+                layer.frame = layout.frame
+                if layer.drawableSize != layout.pixels { layer.drawableSize = layout.pixels }
+            }
         } else {
             surface.frame = desktop
         }

@@ -33,6 +33,7 @@ internal fun Context.dp(d: Int) = (resources.displayMetrics.density * d).roundTo
 internal class Palette(context: Context) {
     val dark = context.resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK == Configuration.UI_MODE_NIGHT_YES
     private fun tone(light: String, night: String) = Color.parseColor(if (dark) night else light)
+    val canvas = Color.rgb(11, 13, 17)
     val base = tone("#F7F9FC", "#101419")
     val panel = tone("#FFFFFF", "#1C222B")
     val ink = tone("#111C30", "#F2F6FC")
@@ -167,14 +168,30 @@ internal class Ui(val context: Context) {
         }
         return object : ScrollView(context) {
             private val focusBounds = Rect()
+            override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) {
+                // ScrollView normally starts a delayed scroll to the caret.
+                // On an IME resize that would override the whole-field
+                // correction below on the very next draw.
+                val smooth = isSmoothScrollingEnabled
+                if (h < oldh && findFocus() is EditText) isSmoothScrollingEnabled = false
+                try {
+                    super.onSizeChanged(w, h, oldw, oldh)
+                } finally {
+                    isSmoothScrollingEnabled = smooth
+                }
+            }
             override fun onLayout(changed: Boolean, left: Int, top: Int, right: Int, bottom: Int) {
                 super.onLayout(changed, left, top, right, bottom)
                 // The keyboard can resize a landscape editor without moving
                 // focus. Keep the whole field below the fixed panel header.
                 val field = findFocus() as? EditText ?: return
-                if (changed && field.height > 0) {
-                    focusBounds.set(0, 0, field.width, field.height)
-                    field.requestRectangleOnScreen(focusBounds, true)
+                if (field.height in 1..height) {
+                    field.getDrawingRect(focusBounds)
+                    offsetDescendantRectToMyCoords(field, focusBounds)
+                    val gap = minOf(dp(4), (height - field.height) / 2)
+                    val lower = focusBounds.bottom - height + gap
+                    val upper = focusBounds.top - gap
+                    if (lower <= upper) scrollTo(0, scrollY.coerceIn(lower, upper))
                 }
             }
         }.apply {

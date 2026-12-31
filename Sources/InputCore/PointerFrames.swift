@@ -68,6 +68,22 @@ public struct TrackpadCursor {
         }
         visible = true
     }
+    public var point: ContentPoint? {
+        guard visible else { return nil }
+        return try? ContentPoint(x: x, y: y, generation: generation)
+    }
+    /// The unit interval includes the last pixel on the right and bottom.
+    /// Bring the ring just inside a screen edge, leaving the actual cursor,
+    /// pointer payload and inverse hit test in precise desktop coordinates.
+    public func marker(in viewport: Viewport, radius: CGFloat, following: Bool) -> CGPoint? {
+        guard let p = local(in: viewport), radius.isFinite, radius >= 0 else { return nil }
+        let size = viewport.size
+        if !following && (p.x < -0.01 || p.y < -0.01 || p.x > size.width + 0.01 || p.y > size.height + 0.01) {
+            return nil
+        }
+        let r = min(radius, size.width / 2, size.height / 2)
+        return CGPoint(x: min(size.width - r, max(r, p.x)), y: min(size.height - r, max(r, p.y)))
+    }
     public func local(in viewport: Viewport) -> CGPoint? {
         guard visible, viewport.geometry.generation == generation,
               let point = try? ContentPoint(x: x, y: y, generation: generation) else { return nil }

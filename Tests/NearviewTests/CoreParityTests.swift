@@ -49,6 +49,12 @@ private struct CoreVectors: Decodable {
         let logicalWidth: Int
     }
     let viewport: [View]
+    struct PhoneView: Decodable {
+        let mode: String
+        let screen, video, focus, size, follow, keyboard: [Double]
+        let density, scale, inset: Double
+    }
+    let phoneViewport: [PhoneView]
     struct Pair: Decodable {
         let now: UInt64, expires: UInt64
         let host: String, viewer: String, proof: String, valid: String
@@ -168,6 +174,66 @@ extension VerificationTests {
             .key(226, false), .key(225, false), .key(224, false), .key(227, false),
         ])
         #expect(held.release().isEmpty)
+    }
+
+    @Test func sharedPhoneFitCursorKeyboardAndDrawable() throws {
+        for row in try CoreVectors.read().phoneViewport {
+            let size = CGSize(width: row.screen[0], height: row.screen[1])
+            let geometry = try Geometry(4, width: Int(row.video[0]), height: Int(row.video[1]))
+            let base = try Viewport(size: size, geometry: geometry)
+            let preset = try #require(PhoneFit(rawValue: row.mode == "Actual" ? "1×" : row.mode))
+            let view = try base.selecting(preset, density: row.density)
+            #expect(abs(view.zoom - row.scale) < 1e-8)
+            func check(_ value: CGSize, _ expected: [Double]) {
+                #expect(abs(value.width - expected[0]) < 1e-8 && abs(value.height - expected[1]) < 1e-8)
+            }
+            check(view.frame.size, row.size)
+            let cursor = try ContentPoint(x: row.focus[0], y: row.focus[1], generation: geometry.generation)
+            let edge = try view.following(cursor)
+            check(edge.pan, row.follow)
+            let keyboard = try view.avoidingKeyboard(insetPixels: row.inset, density: row.density, focus: cursor)
+            check(keyboard.pan, row.keyboard)
+            let restored = try keyboard.advancing(to: view.pan, elapsedMS: 16, density: row.density, reduceMotion: true)
+            #expect(restored.frame == view.frame)
+            #expect(try view.avoidingKeyboard(insetPixels: 0, density: row.density, focus: cursor).frame == view.frame)
+            let bounds = CGRect(origin: .zero, size: size)
+            for state in [base, view, edge, keyboard, restored] {
+                let layout = try #require(RetinaLayout(bounds: bounds, content: state.frame, scale: row.density))
+                #expect(layout.pixels == CGSize(width: (size.width * row.density).rounded(),
+                                                height: (size.height * row.density).rounded()))
+                let intersection = bounds.intersection(state.frame)
+                let click = CGPoint(x: intersection.midX, y: intersection.midY)
+                let result = try state.local(state.content(at: click))
+                #expect(hypot(result.x - click.x, result.y - click.y) < 1e-8)
+            }
+        }
+        #expect(PhoneFit.initial(for: CGSize(width: 390, height: 844)) == .readable)
+        #expect(PhoneFit.initial(for: CGSize(width: 844, height: 390)) == .fit)
+        #expect(PhoneFit.fit.next.next.next == .fit)
+    }
+
+    @Test func sharedActualRetainsPixelsOutsideGestureLimits() throws {
+        // The source can be either smaller than Fit or larger than 4× at
+        // native scale. Panning alone must not silently change that scale.
+        for (pixels, bounds, density) in [
+            (CGSize(width: 640, height: 360), CGSize(width: 390, height: 844), CGFloat(3)),
+            (CGSize(width: 2560, height: 1600), CGSize(width: 300, height: 568), CGFloat(2)),
+        ] {
+            let source = try Geometry(11, width: Int(pixels.width), height: Int(pixels.height))
+            let base = try Viewport(size: bounds, geometry: source)
+            let actual = try base.selecting(.actual, density: density)
+            #expect(actual.zoom < 1 || actual.zoom > 4)
+            let focus = CGPoint(x: bounds.width / 2, y: bounds.height / 2)
+            let moved = try actual.adjusted(factor: 1, focus: focus, translation: CGSize(width: 2000, height: -2000))
+            #expect(moved.zoom == actual.zoom)
+            #expect(abs(moved.frame.width * density - pixels.width) < 1e-8)
+            #expect(abs(moved.frame.height * density - pixels.height) < 1e-8)
+            let point = try moved.content(at: focus)
+            let roundTrip = try moved.local(point)
+            #expect(hypot(roundTrip.x - focus.x, roundTrip.y - focus.y) < 1e-8)
+            let pinch = try moved.adjusted(factor: 1.05, focus: focus, translation: .zero)
+            #expect((1...4).contains(pinch.zoom))
+        }
     }
 
     @Test func sharedRejectedFrames() throws {

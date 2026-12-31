@@ -1,6 +1,9 @@
 package local.nearview.viewer
 
 import android.app.Activity
+import androidx.compose.ui.test.*
+import androidx.compose.ui.test.junit4.createEmptyComposeRule
+import org.junit.Rule
 import android.content.Intent
 import android.os.Looper
 import android.view.WindowManager
@@ -21,8 +24,23 @@ import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
 
 @RunWith(RobolectricTestRunner::class)
-@Config(sdk = [28, 29, 35], manifest = Config.NONE)
+@Config(sdk = [28, 29, 35], manifest = Config.NONE, qualifiers = "w390dp-h844dp-mdpi")
 class ActivityTest {
+    @get:Rule val compose = createEmptyComposeRule()
+
+    private fun settings() {
+        compose.onNodeWithContentDescription("Settings and relays").performClick()
+        compose.waitForIdle()
+    }
+
+    private fun Activity.viewerCode(): String {
+        tap("Enter host details")
+        val code = text().single { it.contentDescription?.startsWith("This viewer,") == true }.text.toString()
+        text().filterIsInstance<android.widget.Button>().first { it.contentDescription == "Back" }.performClick()
+        awaitPage("Pair a Mac")
+        return code
+    }
+
     @Test fun nativeInvitationAndSavedTargetsAgreeWithSwiftAndRust() {
         val corpus = JSONObject(File(checkNotNull(System.getProperty("nearview.vectors"))).readText())
             .getJSONObject("peerV3")
@@ -69,6 +87,9 @@ class ActivityTest {
         repeat(200) {
             shadowOf(Looper.getMainLooper()).idle()
             if (text().any { it.text.toString() == label }) return
+            if (label == "Pair a Mac" || label == "Saved Macs") {
+                if (compose.onAllNodesWithText(label).fetchSemanticsNodes(atLeastOneRootRequired = false).isNotEmpty()) return
+            }
             Thread.sleep(10)
         }
         fail("No $label page")
@@ -102,7 +123,11 @@ class ActivityTest {
     }
 
     private fun Activity.tap(label: String) {
-        val button = text().filterIsInstance<android.widget.Button>().single { it.text.toString() == label }
+        val button = text().filterIsInstance<android.widget.Button>().singleOrNull { it.text.toString() == label }
+        if (button == null) {
+            compose.onNodeWithText(label).performScrollTo().performClick()
+            return
+        }
         val clicked = button.performClick()
         if (button is android.widget.RadioButton) assertTrue(button.isChecked) else assertTrue(clicked)
     }
@@ -112,8 +137,8 @@ class ActivityTest {
         Robolectric.buildActivity(MainActivity::class.java).setup().use { controller ->
             val app = controller.get()
             app.awaitPage("Pair a Mac")
-            val viewer = app.text().single { it.contentDescription?.startsWith("This viewer,") == true }.text
-            app.tap("Enter pairing code")
+            val viewer = app.viewerCode()
+            app.tap("Paste pairing URI")
             app.text().filterIsInstance<android.widget.EditText>().single().setText("nearview://pair/invalid")
             app.tap("Review pairing")
             assertTrue(app.text().any { it.text.startsWith("This code is invalid") })
@@ -152,24 +177,33 @@ class ActivityTest {
             val peerFile = java.io.File(app.noBackupFilesDir, "peer.v1")
             assertFalse(peerFile.exists())
             app.tap("Codes match · Save Mac")
-            app.awaitPage("Paired Mac")
-            assertTrue(app.text().any { it.text.toString() == "desk.local" })
+            app.awaitPage("Saved Macs")
+            compose.onNodeWithText("Connection · LAN").assertExists()
+            assertEquals("desk.local", Vault(app).peer()?.address)
+            val saved = Vault(app)
+            val selected = checkNotNull(saved.peer())
+            saved.updatePresentation(selected, SavedMac("Studio", local.nearview.core.PeerRoute.LAN))
             val encrypted = peerFile.readBytes()
             assertFalse(encrypted.decodeToString().contains("desk.local"))
+            assertFalse(encrypted.decodeToString().contains("Studio"))
             assertFalse(encrypted.decodeToString().contains("EFAD"))
             controller.pause().stop()
             assertTrue(app.text().isEmpty())
             controller.restart().start().resume().visible()
-            app.awaitPage("Paired Mac")
-            assertTrue(app.text().any { it.text.toString() == "Connect to Mac" })
+            app.awaitPage("Saved Macs")
+            compose.onNodeWithText("Connect").assertExists()
+            compose.onNodeWithText("Studio").assertExists()
+            compose.onNodeWithText("Last connection · LAN").assertExists()
+            settings()
             app.tap("Forget Mac")
             app.tap("Cancel")
             assertTrue(peerFile.exists())
+            settings()
             app.tap("Forget Mac")
             app.tap("Forget Mac")
             app.awaitPage("Pair a Mac")
             assertFalse(peerFile.exists())
-            val after = app.text().single { it.contentDescription?.startsWith("This viewer,") == true }.text
+            val after = app.viewerCode()
             assertEquals(viewer.toString(), after.toString())
             controller.pause().stop()
             // Tampering must not regenerate a key, restore trust or open the network.
@@ -183,13 +217,13 @@ class ActivityTest {
             app.tap("Reset options")
             app.tap("Reset viewer")
             app.awaitPage("Pair a Mac")
-            val replacement = app.text().single { it.contentDescription?.startsWith("This viewer,") == true }.text
+            val replacement = app.viewerCode()
             assertNotEquals(viewer.toString(), replacement.toString())
         }
     }
 
     private fun Activity.reviewDirect(code: String) {
-        tap("Enter pairing code")
+        tap("Paste pairing URI")
         text().filterIsInstance<android.widget.EditText>().single().setText(code)
         tap("Review pairing")
         awaitPage("Compare fingerprints")
@@ -207,7 +241,7 @@ class ActivityTest {
                 val vault = Vault(app)
                 val viewer = vault.endpointKey().use { key -> key.fingerprint() }
                 val peerFile = java.io.File(app.noBackupFilesDir, "peer.v1")
-                app.tap("Enter pairing code")
+                app.tap("Paste pairing URI")
                 app.text().filterIsInstance<android.widget.EditText>().single().setText("nearview://pair/3/broken")
                 app.tap("Review pairing")
                 assertTrue(app.text().any { it.text.startsWith("This code is invalid") })
@@ -230,7 +264,7 @@ class ActivityTest {
                                     assertFalse(peerFile.exists())
                                 } else {
                                     pending.approve()
-                                    app.awaitPage("Paired Mac")
+                                    app.awaitPage("Saved Macs")
                                     val peer = checkNotNull(vault.peer())
                                     assertTrue(peer.direct && peer.fingerprint == host.fingerprint())
                                     val raw = peerFile.readBytes().decodeToString()
@@ -244,6 +278,7 @@ class ActivityTest {
                         }
                     }
                 }
+                settings()
                 app.tap("Relay policy · Direct only")
                 app.tap("Custom Relays")
                 val input = app.text().filterIsInstance<android.widget.EditText>().single()
@@ -252,10 +287,12 @@ class ActivityTest {
                 assertEquals("direct_only", vault.policy())
                 input.setText("https://relay.invalid")
                 app.tap("Save relay policy")
-                app.awaitPage("Paired Mac")
+                app.awaitPage("Saved Macs")
                 assertEquals("https://relay.invalid", vault.policy())
                 controller.pause().stop().restart().start().resume().visible()
-                app.awaitPage("Relay policy · Custom Relays")
+                app.awaitPage("Saved Macs")
+                settings()
+                compose.onNodeWithText("Relay policy · Custom Relays").assertExists()
                 assertTrue(viewer == vault.endpointKey().use { key -> key.fingerprint() })
                 assertFalse(app.text().any { it.text.contains("relay.invalid") })
                 app.tap("Forget Mac")

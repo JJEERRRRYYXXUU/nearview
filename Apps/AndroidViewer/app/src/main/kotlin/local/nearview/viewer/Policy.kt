@@ -2,6 +2,9 @@ package local.nearview.viewer
 
 import local.nearview.core.Peer
 import local.nearview.core.SessionInterface
+import local.nearview.core.composeValid
+import local.nearview.core.shortcutUsage
+import local.nearview.core.stickyTap
 import kotlin.math.roundToInt
 
 /** Only the resumed Activity owns this object. No saved-state or disk representation. */
@@ -61,7 +64,7 @@ internal data class Dimensions(val width: Int, val height: Int) {
         return Dimensions((width * factor).roundToInt().coerceAtLeast(1), (height * factor).roundToInt().coerceAtLeast(1))
     }
 
-    // Called only on the aspect-fitted SurfaceView, never its letterbox.
+    // Already-cropped image coordinates. Live touch uses the shared inverse projection.
     fun point(x: Float, y: Float): Pair<UInt, UInt>? {
         if (x !in 0f..width.toFloat() || y !in 0f..height.toFloat()) return null
         return (x.toDouble() * 1_000_000 / width).roundToInt().toUInt() to
@@ -102,10 +105,39 @@ internal class Macro(val label: String, val text: String = "", val key: Int = 0,
     }
 }
 
+internal data class Shortcut(val name: String, val usage: Int, val mods: List<Int>)
+
+private val commandActions = listOf(
+    Shortcut("Copy", 6, listOf(227)), Shortcut("Paste", 25, listOf(227)),
+    Shortcut("Cut", 27, listOf(227)), Shortcut("Undo", 29, listOf(227)),
+    Shortcut("Redo", 29, listOf(227, 225)), Shortcut("All", 4, listOf(227)),
+    Shortcut("Spotlight", 44, listOf(227)), Shortcut("Switch App", 43, listOf(227)),
+    Shortcut("Save", 22, listOf(227)), Shortcut("Close", 26, listOf(227)),
+)
+private val controlActions = listOf('C', 'D', 'Z', 'L', 'R').map {
+    Shortcut("Ctrl+$it", 4 + (it - 'A'), listOf(224))
+}
+
+// Rust validates the whole draft, including its UTF-8 size and event budget.
+// Reject unpaired UTF-16 surrogates before JNA can replace them with '?'.
+internal fun validDraft(text: String) = text.length in 1..8192 &&
+    text.toByteArray().decodeToString() == text && composeValid(text)
+
 /** Mirrors the authenticated sender's access event. Never fabricates a key-up
  * or grants control from the UI. Admission is checked again in the Rust task. */
 internal class Controls(private val session: SessionInterface) {
     private var epoch = 0uL
+    val grant get() = epoch
+    // Ownership tracks the edges already submitted on the ordered input
+    // lane. An Access event can still describe an earlier key on that lane.
+    private val latches = linkedMapOf<Int, Boolean>()
+    private var lastTap: Pair<Int, Long>? = null
+    val sticky get() = latches.toMap()
+    val shortcuts: List<Shortcut> get() = when {
+        227 in latches -> commandActions.filter { it.mods.containsAll(latches.keys) }
+        224 in latches -> controlActions.filter { it.mods.containsAll(latches.keys) }
+        else -> emptyList()
+    }
     private val physical = mutableSetOf<Int>()
     private val borrowed = mutableSetOf<Int>()
     var held: Set<Int> = emptySet()
@@ -117,12 +149,18 @@ internal class Controls(private val session: SessionInterface) {
     val interactive get() = hostInteractiveAuthorized && !paused && !waiting
     val canToggle get() = hostInteractiveAuthorized && capable && !waiting
 
+    private fun clearKeys() {
+        lastTap = null
+        latches.clear()
+        physical.clear()
+        borrowed.clear()
+    }
+
     fun toggleInput(): Boolean {
         if (!canToggle) return false
         val enable = !interactive
         waiting = true
-        physical.clear()
-        borrowed.clear()
+        clearKeys()
         held = emptySet()
         return try {
             session.setInputEnabled(epoch, enable)
@@ -139,9 +177,8 @@ internal class Controls(private val session: SessionInterface) {
         waiting = false
         this.paused = paused
         capable = canToggle
-        if (epoch != grant) {
-            physical.clear()
-            borrowed.clear()
+        if (epoch != grant || paused) {
+            clearKeys()
         }
         epoch = grant
         held = if (interactive) keys.map { it.toInt() }.toSet() else emptySet()
@@ -150,6 +187,58 @@ internal class Controls(private val session: SessionInterface) {
     fun toggle(key: Int) = perform {
         require(key in modifiers.values && key !in physical)
         session.modifier(epoch, key.toUShort(), key !in held)
+    }
+
+    fun latch(key: Int, nowMs: Long) = perform {
+        require(key in modifiers.values && key !in physical)
+        val previous = latches[key]
+        // An intervening modifier ends the double tap, even if this key
+        // is still latched. Never treat a reversed timestamp as zero delay.
+        val interval = lastTap?.takeIf { it.first == key && nowMs >= it.second }
+            ?.let { (nowMs - it.second).toULong() } ?: ULong.MAX_VALUE
+        lastTap = null
+        when (stickyTap(previous != null, previous == true, interval).toInt()) {
+            1 -> {
+                session.modifier(epoch, key.toUShort(), true)
+                latches[key] = false
+                lastTap = key to nowMs
+            }
+            2 -> latches[key] = true
+            else -> {
+                session.modifier(epoch, key.toUShort(), false)
+                latches.remove(key)
+            }
+        }
+    }
+
+    private fun consumeOnce() {
+        lastTap = null
+        latches.filterValues { !it }.keys.toList().asReversed().forEach {
+            session.modifier(epoch, it.toUShort(), false)
+            latches.remove(it)
+        }
+    }
+
+    fun shortcut(action: Shortcut) = perform {
+        require(action in shortcuts && physical.isEmpty())
+        session.chord(epoch, action.mods.map { it.toUShort() }, action.usage.toUShort())
+        consumeOnce()
+    }
+
+    fun type(text: String) = perform {
+        require(physical.isEmpty() && validDraft(text))
+        if (latches.isEmpty()) {
+            session.compose(epoch, text)
+        } else {
+            session.tapKey(epoch, requireNotNull(shortcutUsage(text)))
+            consumeOnce()
+        }
+    }
+
+    fun softKey(usage: Int) = perform {
+        require(usage in 40..43 || usage in 58..69 || usage in 74..82)
+        session.tapKey(epoch, usage.toUShort())
+        consumeOnce()
     }
 
     fun tap(key: Int) = perform {
@@ -175,7 +264,8 @@ internal class Controls(private val session: SessionInterface) {
     // An already-sticky modifier remains down after a physical tap.
     fun hardware(usage: Int, down: Boolean) = perform {
         if (down && physical.add(usage)) {
-            if (usage in held) borrowed += usage
+            lastTap = null
+            if (usage in held || usage in latches) borrowed += usage
             else session.hardwareKey(epoch, usage.toUShort(), true)
         } else if (!down && physical.remove(usage) && !borrowed.remove(usage)) {
             session.hardwareKey(epoch, usage.toUShort(), false)
@@ -194,8 +284,7 @@ internal class Controls(private val session: SessionInterface) {
     fun select(id: UInt): Boolean = runCatching { session.selectDisplay(id) }.isSuccess
 
     fun release() {
-        physical.clear()
-        borrowed.clear()
+        clearKeys()
         if (interactive) runCatching { session.releaseHeld(epoch) }
         held = emptySet()
     }
@@ -210,6 +299,8 @@ internal class Controls(private val session: SessionInterface) {
         } catch (_: IllegalArgumentException) {
             false
         } catch (_: Exception) {
+            // A partial local submission must never strand a modifier.
+            release()
             revoke()
             false
         }
@@ -286,6 +377,7 @@ internal class CursorProjection {
     private var target: Pair<Double, Double>? = null
     private var visible = false
     val correcting get() = target != null
+    val unit get() = if (visible) x to y else null
 
     fun move(dx: Double, dy: Double, logicalWidth: Double, logicalHeight: Double) {
         val w = if (width > 0) width.toDouble() else logicalWidth
@@ -301,7 +393,10 @@ internal class CursorProjection {
         width = sample.width.toInt()
         height = sample.height.toInt()
         if (pending) return
-        target = sample.x.toDouble() / 1e6 to sample.y.toDouble() / 1e6
+        val goal = sample.x.toDouble() / 1e6 to sample.y.toDouble() / 1e6
+        // Repeated host reports with a stationary cursor must not pull a
+        // manually panned viewport back towards its previous position.
+        target = goal.takeUnless { visible && it.first == x && it.second == y }
         if (!visible) step(true)
     }
     fun step(reduced: Boolean) {

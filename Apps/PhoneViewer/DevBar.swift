@@ -154,8 +154,7 @@ struct DevBar: View {
     let disconnect: () -> Void
     let compact: Bool
     @Environment(\.dynamicTypeSize) private var typeSize
-    @Environment(\.colorScheme) private var scheme
-    private var fill: Color { Color(white: scheme == .dark ? 0.17 : 0.90) }
+    private var fill: Color { Color.white.opacity(0.12) }
     private let arrows: [(String, String, UInt16)] = [
         ("Left", "arrow.left", 80), ("Up", "arrow.up", 82), ("Down", "arrow.down", 81), ("Right", "arrow.right", 79),
     ]
@@ -192,7 +191,7 @@ struct DevBar: View {
                 input.toggle(code)
             } label: {
                 Text(name).fixedSize().frame(minWidth: 40, minHeight: 44).frame(maxWidth: .infinity)
-                    .foregroundStyle(held ? Color.white : Color(uiColor: .label))
+                    .foregroundStyle(Color.white)
                     .background(
                         held ? Color.nearviewSelected : fill, in: RoundedRectangle(cornerRadius: 9)
                     )
@@ -252,10 +251,11 @@ struct DevBar: View {
         // Match the compact command bars, while the editing sheets below
         // retain the full Dynamic Type range.
         .buttonStyle(.plain).font(.subheadline.weight(.medium)).dynamicTypeSize(...DynamicTypeSize.xxxLarge)
-        .padding(.vertical, compact ? 0 : 6).frame(maxWidth: .infinity).background(Color(uiColor: .systemBackground))
+        .padding(.vertical, compact ? 0 : 6).frame(maxWidth: .infinity).foregroundStyle(.white)
         .accessibilityElement(children: .contain).accessibilityLabel("Dev keys and macros")
         .sheet(isPresented: $input.managing, onDismiss: { manageFocused = true }) {
             MacroManager(library: library, disconnect: disconnect)
+                .foregroundStyle(.primary).tint(Color.nearviewAction)
         }
     }
 }

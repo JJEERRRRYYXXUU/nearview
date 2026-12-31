@@ -2,11 +2,104 @@
 
 ## Identity and task
 
-Nearview is an attended desktop link. The Mac owner chooses a source, any additional display access and one paired viewer. The viewer scans a code or enters a private address, compares both device fingerprints and opens a View Only session. A persistent Stop action is the most important host control. The running desktop gets the entire remaining client area.
+Nearview is an attended desktop link. The owner chooses a source and a paired viewer, then decides whether to allow control. The viewer needs a legible desktop, quick access to typing and a clear way to pause input. The owner must be able to stop sharing immediately, even behind another window.
 
-The connection symbol pairs a display outline with a smaller screen in a blue tile. Matching grouped hexadecimal codes are laid out identically on both platforms. An icon, text and color always convey connection state together. The reference for source selection is macOS sharing settings. The viewer borrows the focus and direct manipulation of a native photo viewer.
+Keep the blue display mark and the paired screen outline. Show both fingerprints in the same monospaced groups on both devices. Use native text, symbols, menus, focus rings and sheets. Save the strongest emphasis for the next safe action. Keep video free of decorative elements.
 
-## v0.4-dev controls
+## v0.4-dev interface
+
+### Shared visual system
+
+| Role | Native treatment |
+| --- | --- |
+| Home and settings | System surfaces, separators and text on Apple. Android uses `#F7F9FC`, white panels and `#111C30` text in light appearance, `#101419`, `#1C222B` panels and `#F2F6FC` text in dark appearance. |
+| Session | Edge-to-edge `#0B0D11` canvas in either appearance. Float compact controls on dark material with a `#141A24` backing at 90% opacity or stronger. Use white labels, `#A1C5FF` actions and `#FFADAA` for destructive actions on dark surfaces. |
+| Authority | White **Interactive** on `#1257C9`, neutral **View Only**, amber `#FFCB79` lock and **Approve on Mac** when permission is required. Announce the state and available action. A viewer may pause or resume an active grant with one tap. Host revocation removes that choice immediately. |
+| Activity | A connection dot with a spoken state, **Muted** or **Live** with a speaker symbol, and a path badge for **LAN**, **Direct P2P**, **Custom Relay** or **Public Relay**. Distinguish a saved route or policy from the current measured path. |
+| Typography | System sans with native fallback. Mac uses a 22 pt semibold title, headline section labels, 13 pt body and 12 pt detail. iOS uses Dynamic Type title, headline, body and footnote. Android uses 32 sp titles, 18–23 sp headings, 16 sp body and 13–15 sp detail. Use tabular readings and monospaced device codes. |
+| Layout | Use 4, 8, 12, 16, 20, 24 and 32 pt or dp intervals. Group keys closely and leave 12–16 between actions. Use a single readable column for forms. Keep device cards independently actionable. |
+
+Provide 44 × 44 pt iOS and 48 × 48 dp Android targets, including handles, icon buttons and accessory keys. Let cards wrap, switch rows to columns and give dense key strips horizontal scrolling at AX5 or increased font scale. Preserve full spoken labels and selection state on abbreviated controls. Keep text contrast at least 4.5 to 1. White on the blue action fill measures 6.50 to 1. The light action blue on the reference backing over white measures 7.45 to 1 using sRGB alpha blending. Check the actual material over both bright and dark content.
+
+### Home, pairing and sharing
+
+- **Viewers.** Returning users start at **Saved Macs** with the route and **Connect** together. First use starts with pairing. Open a code on the Mac, scan or paste the invitation, then compare both fingerprints and approve before connecting. On Mac, choose a QR image. Keep manual entry and relay settings available. After reviewing a pasted invitation, clear the raw code on Apple devices. Explain failures next to the retry action and keep editable relay addresses available for correction.
+- **[Host](Apps/Host/NearviewHost.swift).** Lead with **Ready** or **Sharing** and the viewer’s access. Place **View Only**, **Interactive** and **Keep Interactive across reconnects** near the active share. Pin red **Stop** and retain the floating safety panel. The menu bar mirrors idle, armed, sharing and control states and offers Open, View Only, Create Pairing Code and Stop Sharing.
+- **Host setup.** Group transport, crisp QR, fingerprint and copy action together. Choose Direct P2P with automatic relay selection, LAN, custom relays or local-only use. Show test latency beside each relay and invalidate it after edits. Give Screen Recording, Accessibility and Event Posting separate labeled outcomes. Put rename and revoke with the paired device. Collapse diagnostics and reports by default.
+- **[Mac viewer](Apps/MacViewer/NearviewMac.swift).** Keep the local strip above the desktop. Group display and quality menus, authority, clipboard, audio, HUD and full screen. Keep local menu shortcuts and Escape available. Exclude local controls from remote pointer and key delivery.
+
+### Phone canvas and typing
+
+The [iPhone](Apps/PhoneViewer/NearviewPhone.swift) and [Android](Apps/AndroidViewer/app/src/main/kotlin/local/nearview/viewer/SessionScreen.kt) viewers give the desktop the full window. Apply safe area and keyboard clearance to controls only. The status dot opens telemetry, beside the separate role toggle. Keep the bottom pill within thumb reach. Prioritize Keyboard during control, Rotate, viewport mode and Touch or Trackpad. Keep display and quality choices available in View Only when offered by the host. The collapse handle and two-finger double tap leave a small accessible tab.
+
+| Mode | Result |
+| --- | --- |
+| Fit | Show the whole desktop at its original aspect ratio. Default in landscape. |
+| Readable | Start portrait at twice Fit. In landscape, scale to cover the window, capped at 2.2 times Fit. Allow panning to every edge. |
+| Actual (1×) | One source pixel per physical screen pixel, accounting for the backing scale. Distinguish this from manual 1–4× magnification relative to Fit. |
+
+Use the same [projected rectangle](Core/nearview-core/src/viewport.rs) for rendering, marker placement and inverse hit testing. Reject letterbox taps. Keep the full native backing size fixed as the keyboard, controls and HUD change. Rotate through the platform window APIs while retaining the session. Never use a pointer movement to select video resolution.
+
+Double tap to toggle zoom when inspecting the desktop or using Touch. Wait briefly before sending a Touch tap to distinguish it from local zoom. Trackpad clicks and drags stay immediate. A two-finger drag pans the magnified desktop and scrolls the Mac in Trackpad at Fit. Defer a two-finger secondary click until a possible second tap has been ruled out. Collapsing controls must send no click.
+
+**Keyboard** opens live input with autocorrection and smart punctuation off. Send committed characters, Backspace and Return immediately. Dock the scrolling strip to the keyboard with a trailing dismiss button. A modifier tap arms the next key, a double tap locks it and a further tap releases it. Distinguish one-shot and locked states visually and in speech. Show the relevant Command or Control shortcuts as soon as the key is armed. Provide repeating navigation and editing keys plus an Fn menu for function and paging keys.
+
+**Compose / Dictate** edits a local draft with the system keyboard’s typing, paste and dictation features where available. Send only on **Send**, without appending Return. Warn when embedded line breaks or tabs will press Return or Tab on the Mac. A line break can execute a command. Bound a send to 8,192 UTF-8 bytes and 64 input events. Preserve invalid drafts for correction and clear accepted text. Keep composed text separate from held shortcuts.
+
+### Motion system
+
+The anchor is the native video surface. Only the projected desktop moves during automatic pan. Use the platform display clock to update the visible offset and stop at rest. Share target geometry through the core. No additional animation runtime is needed.
+
+| Interaction | Start, interruption and result |
+| --- | --- |
+| Direct input | Apply pointer prediction immediately. Track two-finger pan and pinch at the gesture centroid. A new gesture takes over at the displayed position. Never interpolate key events, role changes or telemetry. |
+| Trackpad follow | While zoomed, hold still inside the central region. When the cursor enters the outer 18% on either axis, move only enough to return it to the safe edge. Clamp to the desktop. Retarget from the displayed pan and stop without overshoot. |
+| Keyboard | Store the unobscured pan once. As the keyboard and accessory rise, center the cursor or tap in the remaining height where bounds permit. Compute each new target from the stored position. Restore it on dismissal, including a reversal midway through presentation. |
+| Automatic travel | Use elapsed time with a 45 ms exponential time constant. Snap within half a physical pixel. With Reduce Motion or animations disabled, apply the target immediately. Keep input projection aligned on every frame. |
+| Session controls | Collapse or reveal phone controls immediately. On Mac, reveal on approach and fade the idle strip over 140 ms after 2.5 s. Keep open controls usable. Leave a visible reveal tab and skip fading under Reduce Motion. |
+| Safety | Dismissal, pause, revocation, disconnect, lock and backgrounding cancel repeats and release held input immediately. Apply the privacy shield synchronously. No delayed completion can grant input or restore a key. |
+
+### Acceptance checks
+
+- Compare surface identity and native pixel dimensions before and after approval, pause, HUD, expanded keys, keyboard, Compose and collapse. Repeat in both orientations. Check 1× with a known pixel grid. Verify that rotation leaves the same connection active.
+- Test corner taps during a pan, an abrupt reversal, keyboard dismissal halfway through travel, repeated holds and a cutoff with a locked modifier. Check an empty input ledger and a fresh grant. Exercise mixed scripts, line breaks and an invalid draft.
+- Check light and dark forms, compact windows, AX5, enlarged Android labels, keyboard navigation, motion reduction, focus return, failed pairing and recovery. Confirm Stop is reachable with the host window obscured.
+- Compare idle and active presentation intervals on the same device. Budget 16.67 ms at 60 Hz and 8.33 ms at 120 Hz for the whole frame. Report measured cadence separately from these targets. Keep physical input, dictation and panel checks in [human checkpoints](HUMAN_CHECKPOINTS.md).
+
+### Native preview evidence · 31 December 2026
+
+The [iPhone Simulator fixture](Tests/Fixtures/Simulator/Gestures.swift) checked the same Metal layer at 32 points per run, including approval, pause, HUD, collapse, typing, shortcut chips and rotation with a live multiline draft. The drawable filled the window at each point. Dimensions reversed in landscape. Typing continued after rotation without a tap to refocus.
+
+| iOS 27.3 Simulator | Portrait pixels | Scale |
+| --- | --- | --- |
+| iPhone SE (3rd generation) | 750 × 1334 | 2× |
+| iPhone 17e | 1170 × 2532 | 3× |
+| iPhone 18 Pro Max | 1320 × 2868 | 3× |
+
+The [1× Metal readback](Tests/NearviewTests/ClarityTests.swift) used a 2476 × 1600 single-pixel checkerboard on the Mac. All 1,694,223 pixels in the 1179 × 1437 crop kept the expected light or dark value. Rounding the two edges separately had added a pixel when half-pixel positions straddled zero. Round the origin and extent independently.
+
+The [iPhone 17e pan probe](Tests/Fixtures/Simulator/PanProbe.swift) sampled display callbacks after warming the system keyboard. The idle median was 16.67 ms in both runs. A long interval exceeded 1.5 times that median. The keyboard rows include all opening and restoration time, including callbacks before the first moving frame.
+
+| Activity | Samples | Median ms | p95 ms | Maximum ms | Long intervals |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Idle | 60 | 16.67 | 16.70 | 32.87 | 1 |
+| Trackpad drag | 80 | 16.67 | 16.82 | 17.04 | 0 |
+| Keyboard including a mid-return reversal | 99 | 16.67 | 66.66 | 133.33 | 17 |
+| Idle with Reduce Motion and AX5 | 60 | 16.67 | 16.69 | 16.71 | 0 |
+| Trackpad drag with Reduce Motion and AX5 | 40 | 16.67 | 16.73 | 16.81 | 0 |
+| Keyboard with Reduce Motion and AX5 | 12 | 50.00 | 116.31 | 116.31 | 9 |
+
+The pointer and both tested corners stayed aligned. Keyboard dismissal restored the exact starting offset. Reduce Motion applied the offset immediately, leaving only six changes across three open and close cycles. The short sample includes native focus work. Rapid reopening can stall on the Simulator. A separate profile measured 117 ms in the native focus request during a reversal. Delaying the request still took 99 ms and added 209 ms of waiting, so the app requests focus on tap. Confirm keyboard presentation and latency on hardware.
+
+On [ARM64 AOSP 35](Apps/AndroidViewer/README.md#v04-android-playback-and-input-check), one secure video layer stayed active at 11 checkpoints. The portrait picture moved from y = 592 to 77 with the live keyboard and returned to 592 on dismissal. Its displayed height held at 1216 pixels. Landscape Fit showed the entire 960 × 540 source. The emulator used system rotation lock and a real AOSP keyboard.
+
+The [Mac viewer preview](Tests/Fixtures/MacViewer/Application.swift) kept the full 1240 × 1256 drawable with the strip hidden, restored, and showing the HUD. The compact window held 960 × 640 through the HUD and report. During local H.264 playback, main-thread display link intervals had a median of 8.34 ms and p95 of 10.21 ms idle (119 samples), then 7.91 ms and 10.25 ms during toolbar changes (127 samples). Two idle and three active intervals exceeded 1.5 times the nominal 120 Hz interval. These callbacks measure software cadence, separate from panel scanout.
+
+## Design history
+
+The following notes describe earlier builds and their test results. The reserved toolbar rows and partial drawable measurements below belong to the baseline before the full-window update.
+
+### v0.4-dev controls at `4d53b848`
 
 Maintain the system typefaces, blue display mark and black video stage. Use a visible role and an independent Stop or Disconnect even on narrow screens. Route, permission and display identity need distinct labels. The role pill changes local input only after a Mac grant. A host revocation removes that choice.
 

@@ -51,7 +51,7 @@ let package = Package(
             exclude: ["Info.plist"]),
         .executableTarget(
             name: "NearviewMac",
-            dependencies: ["ClientCore", "SharedProtocol", "TransportCore", "MediaCore", "InputCore"],
+            dependencies: ["ClientCore", "SharedProtocol", "TransportCore", "MediaCore", "InputCore", "NativePeer"],
             path: "Apps/MacViewer"),
         .testTarget(
             name: "NearviewTests",

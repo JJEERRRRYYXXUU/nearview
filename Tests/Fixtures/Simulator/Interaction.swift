@@ -111,6 +111,24 @@ private final class TouchSink: InputInjector {
         }
     }
     func verify(_ model: PhoneModel) {
+        if ProcessInfo.processInfo.arguments.contains("--retina") {
+            let clean = authority.held == 0 && authority.releaseFailures == 0 &&
+                model.input.sticky.isEmpty && !model.input.dragging && !model.input.keyboardOpen
+            let log = sink.received
+            let copied = log.contains(.key(227, true)) && log.contains(.key(6,true)) && log.contains(.key(227,false))
+            let composed = log.contains(.text("near")) && log.contains(.text("view")) &&
+                log.contains(.key(40, true)) && log.contains(.key(40, false))
+            let noClick = !log.contains(.button(.secondary, true))
+            let presses = log.filter { $0 == .key(41, true) }.count
+            let releases = log.filter { $0 == .key(41, false) }.count
+            let repeatSafe = ProcessInfo.processInfo.arguments.contains("--pan-probe") ||
+                (presses >= 2 && presses == releases && log.filter { $0 == .key(59, true) }.count == 1 &&
+                 log.filter { $0 == .key(59, false) }.count == 1)
+            proof = clean && copied && composed && noClick && repeatSafe ? "Verified keyboard cleanup" :
+                "Check clean \(clean), copy \(copied), draft \(composed), no click \(noClick), repeat \(presses)/\(releases)"
+            authority.revoke(.stop, terminal: true)
+            return
+        }
         if precision {
             let log = sink.received
             let keys: [Injection] = [
@@ -172,6 +190,11 @@ private struct MetalProbe: UIViewRepresentable {
                 let size = layer.drawableSize
                 guard abs(layer.frame.width * scale - size.width) <= 1,
                       abs(layer.frame.height * scale - size.height) <= 1 else { return "mismatched drawable" }
+                guard abs(window.bounds.width * scale - size.width) <= 1,
+                      abs(window.bounds.height * scale - size.height) <= 1,
+                      view.convert(view.bounds, to: window).equalTo(window.bounds) else {
+                    return "partial " + String(describing: size) + " window " + String(describing: window.bounds.size)
+                }
                 return "Retina \(Int(scale))x \(Int(size.width))x\(Int(size.height))"
             }
             set {}
@@ -188,6 +211,7 @@ private struct MetalProbe: UIViewRepresentable {
 }
 
 @main struct TouchFixture: App {
+    @UIApplicationDelegateAdaptor(PhoneOrientation.self) private var orientation
     @StateObject private var session = TouchSession()
     @StateObject private var model = PhoneModel()
     var body: some Scene {
@@ -204,12 +228,17 @@ private struct MetalProbe: UIViewRepresentable {
                     )
                     .overlay {
                         if !model.interactive && !model.canToggleInput {
-                            Button("Grant mock input") { session.grant(model) }.buttonStyle(.borderedProminent)
+                            Button { session.grant(model) } label: {
+                                Text("Grant mock input").frame(minHeight: 44)
+                            }.buttonStyle(.borderedProminent).tint(NearviewStyle.interactive)
                         }
                     }
                     .background {
                         if ProcessInfo.processInfo.arguments.contains("--retina") {
                             MetalProbe().frame(width: 4, height: 4)
+                        }
+                        if ProcessInfo.processInfo.arguments.contains("--pan-probe") {
+                            PanProbe(model: model, trace: session.trace).frame(width: 4, height: 4)
                         }
                     }
                     .onChange(of: model.interactive) { before, after in

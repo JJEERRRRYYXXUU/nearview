@@ -77,14 +77,14 @@ deps = dict(
     NearviewLab=modules,
     NearviewHost=modules[:6] + ["NativePeer"],
     NativePeer=["SharedProtocol", "TransportCore"],
-    NearviewMac=modules[:4] + ["ClientCore"],
+    NearviewMac=modules[:4] + ["ClientCore", "NativePeer"],
 )
 apps = dict(NearviewLab="Sources/NearviewLab", NearviewHost="Apps/Host", NearviewMac="Apps/MacViewer")
 if phone:
     apps["NearviewPhone"] = "Apps/PhoneViewer"
     deps["NearviewPhone"] = modules[:4] + ["ClientCore", "NativePeer"]
 if fixtures and not phone:
-    deps["NearviewMac"] = modules[:6]
+    deps["NearviewMac"] = modules[:6] + ["NativePeer"]
 # Pipe-driven interoperability fixtures need test-only hooks.
 if requested == ["CorePeer"] and not fixtures:
     out = P(".build/core-peer")
@@ -96,12 +96,14 @@ if requested == ["CorePeer"] and not fixtures:
 apple = P(".build/apple")
 native = apple / "NearviewCoreFFI.xcframework/macos-arm64"
 library = native / "libNearviewCoreFFI.a"
-if not phone and "NearviewHost" in (requested or apps) and library.is_file():
+if not phone and {"NearviewHost", "NearviewMac"}.intersection(requested or apps) and library.is_file():
     if platform.machine() != "arm64":
         raise ValueError("The native peer framework requires an Apple Silicon host")
     deps["NearviewCore"] = []
     deps["NativePeer"].append("NearviewCore")
-    deps["NearviewHost"].append("NearviewCore")
+    deps["InputCore"].append("NearviewCore")
+    for target in ("NearviewHost", "NearviewMac", "NearviewLab"):
+        deps[target].append("NearviewCore")
     flags += ["-Xcc", "-fmodule-map-file=" + str(native / "Headers/module.modulemap")]
 built = {}
 

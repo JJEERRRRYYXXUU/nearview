@@ -18,8 +18,16 @@ private struct ViewerMenuItems: View {
         Toggle("Show Telemetry HUD", isOn: $model.showHUD)
             .keyboardShortcut("i", modifiers: [.command, .option])
             .disabled(model.geometry == nil)
+        Button("Show Session Controls") { model.chrome.reveal() }
+            .keyboardShortcut("t", modifiers: [.option, .command])
+            .disabled(model.geometry == nil)
+        Button(model.interactive ? "Switch to View Only" : "Resume Interactive", action: model.toggleInput)
+            .disabled(!model.canToggleInput)
         Divider()
         ReportMenuItem(model.reports)
+        Button("Disconnect", action: model.disconnect)
+            .keyboardShortcut(.cancelAction)
+            .disabled(model.geometry == nil)
     }
 }
 
@@ -103,13 +111,13 @@ struct TelemetryHUD: View {
                         model.interactive ? "Interactive" : "View Only",
                         systemImage: model.interactive ? "cursorarrow.rays" : "lock.fill"
                     )
-                    .foregroundStyle(model.interactive ? Color.orange : Color.white)
+                    .foregroundStyle(model.interactive ? NearviewStyle.action : Color.white)
                 }
             }
             .fixedSize()
             .font(.system(size: 12)).monospacedDigit().foregroundStyle(.white)
             .padding(.horizontal, 12).padding(.vertical, 8)
-            .background(.black.opacity(0.88), in: RoundedRectangle(cornerRadius: 10))
+            .background(NearviewStyle.panel, in: RoundedRectangle(cornerRadius: 10))
             .overlay { RoundedRectangle(cornerRadius: 10).strokeBorder(.white.opacity(0.24)) }
             .contentShape(Rectangle())
             // Consume local clicks above the approved click surface.

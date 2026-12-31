@@ -1,8 +1,10 @@
 #if os(iOS) && targetEnvironment(simulator)
 @testable import ClientCore
 import Foundation
+import InputCore
 import MediaCore
 import NativePeer
+import QuartzCore
 import SharedProtocol
 import SwiftUI
 import TransportCore
@@ -11,6 +13,7 @@ import UIKit
 /// Disposable Simulator only. Drive the production phone scene with in-memory
 /// enrollment, and observe the real lifecycle callbacks without invoking them.
 @main struct PeerStreamProbeApp: App {
+    @UIApplicationDelegateAdaptor(PhoneOrientation.self) private var orientation
     @StateObject var test = DirectCheck()
     var body: some Scene {
         WindowGroup {
@@ -57,6 +60,54 @@ import UIKit
             "covered-\(pauses)",
             (phone.veiled && phone.receiver == nil && phone.geometry == nil && !phone.interactive
                 && phone.input.sticky.isEmpty && !phone.input.dragging) ? "ok" : "failed")
+    }
+    func rotate(_ rx: Receiver) async throws {
+        guard let pad = phone.input.pad, let window = pad.window, let lease = phone.input.lease,
+              let source = phone.geometry, let screen = window.windowScene?.screen else { throw Fault.state }
+        func layer(in node: UIView) -> CAMetalLayer? {
+            if let canvas = node as? VideoCanvas {
+                return canvas.layer.sublayers?.first { $0 is CAMetalLayer } as? CAMetalLayer
+            }
+            for child in node.subviews {
+                if let found = layer(in: child) { return found }
+            }
+            return nil
+        }
+        guard let original = layer(in: window) else { throw Fault.missing }
+        defer { PhoneOrientation.set(.allButUpsideDown, window: window) }
+        for wide in [true, false] {
+            let mask: UIInterfaceOrientationMask = wide ? .landscapeRight : .portrait
+            PhoneOrientation.set(mask, window: window)
+            try await wait(wide ? "landscape" : "portrait") {
+                let frame = window.bounds
+                return (frame.width > frame.height) == wide && frame.size == pad.bounds.size
+                    && self.phone.viewport.mode == (wide ? .fit : .readable)
+                    && original.drawableSize == CGSize(width: frame.width * screen.scale, height: frame.height * screen.scale)
+            }
+            let rendered = rx.trace.total(.gpuDone), audio = rx.trace.total(.audioDecode)
+            try await wait("post-rotation-media") {
+                rx.trace.total(.gpuDone) > rendered + 3 && rx.trace.total(.audioDecode) > audio + 3
+            }
+            guard phone.receiver === rx, phone.geometry == source, rx.active,
+                  phone.input.lease == lease, phone.input.pad === pad, layer(in: window) === original,
+                  rx.videoSpec?.width == source.width, rx.videoSpec?.height == source.height
+            else { throw Fault.validation }
+        }
+    }
+    func typeIntoRecorder() throws {
+        stage = "native-keyboard"
+        phone.input.openKeyboard()
+        guard let pad = phone.input.pad, let dock = pad.subviews.compactMap({ $0 as? TypingDock }).first,
+            let proxy = dock.subviews.compactMap({ $0 as? UITextView }).first, proxy.isFirstResponder
+        else { throw Fault.state }
+        dock.toggle(227)
+        proxy.insertText("c")
+        proxy.insertText("é漢🎹")
+        proxy.insertText("\n")
+        dock.toggle(224)
+        pad.dismissKeyboard()
+        guard !phone.input.keyboardOpen && phone.interactive else { throw Fault.validation }
+        phone.input.toggleDev()
     }
     func run() async {
         guard !once else { return }
@@ -108,6 +159,7 @@ import UIKit
                 }
                 guard phone.input.mode == .direct && phone.input.showDev else { throw Fault.validation }
                 if cycle == 0 || cycle == 5 {
+                    try await rotate(rx)
                     try await wait("displays-\(cycle)") { self.phone.displays?.displays.count == 2 }
                     for (id, width) in [(UInt32(2), 1024), (UInt32(1), 960)] {
                         let prior = phone.geometry?.generation
@@ -117,7 +169,7 @@ import UIKit
                         try await wait("display-\(cycle)-\(id)") {
                             self.phone.displays?.active.id == id && self.phone.geometry?.generation != prior
                                 && self.phone.geometry?.width == width && rx.videoSpec?.width == width
-                                && self.phone.viewport.zoom == 1
+                                && self.phone.viewport.mode == .readable && self.phone.viewport.zoom == 2
                         }
                         let rendered = rx.trace.total(.gpuDone)
                         try await wait("picture-\(cycle)-\(id)") {
@@ -140,6 +192,7 @@ import UIKit
                             rx.trace.total(.audioUnavailable) == 0 else { throw Fault.validation }
                     }
                 }
+                try typeIntoRecorder()
                 phone.input.toggle(227)
                 phone.input.toggleDrag()
                 guard phone.input.sticky.contains(227), phone.input.dragging, phone.interactive,

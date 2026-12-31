@@ -110,7 +110,7 @@ public final class MetalRenderer {
     public func draw(
         _ frame: RawFrame, to output: MTLTexture, drawable: CAMetalDrawable? = nil, trace: Trace?, event: UInt64? = nil,
         wait: Bool = false, source: CGRect = CGRect(x: 0, y: 0, width: 1, height: 1),
-        stillCurrent: () -> Bool = { true }, onPresentation: ((Bool) -> Void)? = nil
+        layout: RetinaLayout? = nil, stillCurrent: () -> Bool = { true }, onPresentation: ((Bool) -> Void)? = nil
     ) throws -> Bool {
         guard slots.wait(timeout: .now()) == .success else { return false }
         var committed = false
@@ -129,10 +129,31 @@ public final class MetalRenderer {
         else { throw Fault.hardware }
         let pass = MTLRenderPassDescriptor()
         pass.colorAttachments[0].texture = output
-        pass.colorAttachments[0].loadAction = .dontCare
+        // An in-flight drawable during rotation can still have the previous
+        // dimensions. Scale the viewport to that texture, never the layer.
+        let target = CGRect(x: 0, y: 0, width: output.width, height: output.height)
+        var destination = target
+        if let layout {
+            let x = target.width / layout.pixels.width, y = target.height / layout.pixels.height
+            destination = layout.destination.applying(CGAffineTransform(scaleX: x, y: y)).integral.intersection(target)
+            guard !destination.isEmpty else { return false }
+        }
+        let letterbox = destination != target
+        pass.colorAttachments[0].loadAction = letterbox ? .clear : .dontCare
+        if letterbox {
+            pass.colorAttachments[0].clearColor = MTLClearColorMake(11.0/255, 13.0/255, 17.0/255, 1)
+        }
         pass.colorAttachments[0].storeAction = .store
         guard let encoder = command.makeRenderCommandEncoder(descriptor: pass) else { throw Fault.hardware }
         encoder.setRenderPipelineState(pipeline)
+        if letterbox {
+            encoder.setViewport(MTLViewport(originX: destination.minX, originY: destination.minY,
+                                            width: destination.width, height: destination.height, znear: 0, zfar: 1))
+            // The oversized cover triangle must never paint outside this viewport.
+            encoder.setScissorRect(MTLScissorRect(x: Int(destination.minX), y: Int(destination.minY),
+                                                   width: Int(destination.width), height: Int(destination.height)))
+        }
+        let source = layout?.source ?? source
         var crop = SIMD4<Float>(Float(source.minX), Float(source.minY), Float(source.width), Float(source.height))
         encoder.setVertexBytes(&crop, length: MemoryLayout.size(ofValue: crop), index: 0)
         encoder.setFragmentTexture(yt, index: 0)

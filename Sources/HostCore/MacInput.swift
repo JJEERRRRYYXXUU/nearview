@@ -80,7 +80,7 @@ final class MacInputInjector: InputInjector {
         }
         switch action {
         case .key(let usb, let down):
-            guard let code = Self.keys[usb],
+            guard let code = MacKeyboard.keyCode(for: usb),
                 let event = CGEvent(keyboardEventSource: source, virtualKey: code, keyDown: down)
             else { return false }
             if usb >= 224 {
@@ -137,22 +137,6 @@ final class MacInputInjector: InputInjector {
             return true
         }
     }
-    /// USB HID Keyboard/Keypad page to public macOS virtual key codes. Unsupported usages fail closed.
-    private static let keys: [UInt16: CGKeyCode] = {
-        var map = [UInt16: CGKeyCode]()
-        let letters: [CGKeyCode] = [
-            0, 11, 8, 2, 14, 3, 5, 4, 34, 38, 40, 37, 46, 45, 31, 35, 12, 15, 1, 17, 32, 9, 13, 7, 16, 6,
-        ]
-        let digits: [CGKeyCode] = [18, 19, 20, 21, 23, 22, 26, 28, 25, 29]
-        let punctuation: [CGKeyCode] = [36, 53, 51, 48, 49, 27, 24, 33, 30, 42, 10, 41, 39, 50, 43, 47, 44, 57]
-        let fn: [CGKeyCode] = [122, 120, 99, 118, 96, 97, 98, 100, 101, 109, 103, 111]
-        let navigation: [CGKeyCode] = [114, 115, 116, 117, 119, 121, 124, 123, 125, 126]
-        let mods: [CGKeyCode] = [59, 56, 58, 55, 62, 60, 61, 54]
-        for (start, codes) in [(4, letters), (30, digits), (40, punctuation), (58, fn), (73, navigation), (224, mods)] {
-            for (i, k) in codes.enumerated() { map[UInt16(start + i)] = k }
-        }
-        return map
-    }()
 }
 
 public final class SessionGuard: @unchecked Sendable {

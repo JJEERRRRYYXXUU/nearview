@@ -3,6 +3,7 @@ import java.util.Properties
 plugins {
     id("com.android.application")
     kotlin("android")
+    id("org.jetbrains.kotlin.plugin.compose")
 }
 
 val checkout = rootDir.resolve("../..").canonicalFile
@@ -42,14 +43,28 @@ android {
     buildTypes {
         release { isMinifyEnabled = false }
     }
+    buildFeatures { compose = true }
+    sourceSets["test"].java.srcDir("src/uiTest/kotlin")
+    testOptions.unitTests.isIncludeAndroidResources = true
     lint { abortOnError = true }
 }
-kotlin { jvmToolchain(17) }
+kotlin {
+    jvmToolchain(17)
+    sourceSets["test"].kotlin.srcDir("../host-tests/src/test/kotlin")
+    sourceSets["test"].kotlin.exclude("**/AndroidMediaTest.kt", "**/BindingTest.kt", "**/MobileInputTest.kt",
+        "**/ViewportParityTest.kt", "**/KeyboardTest.kt")
+}
 
 dependencies {
     implementation("com.google.zxing:core:3.5.3")
     implementation("net.java.dev.jna:jna:5.17.0@aar")
+    implementation(viewerUi.activity)
+    implementation(viewerUi.ui)
+    implementation(viewerUi.material)
     testImplementation("junit:junit:4.13.2")
+    testImplementation(viewerUi.testing)
+    testImplementation("org.robolectric:robolectric:4.15.1")
+    testImplementation("net.java.dev.jna:jna:5.17.0")
 }
 
 val buildRust by tasks.registering(Exec::class) {
@@ -63,3 +78,21 @@ val buildRust by tasks.registering(Exec::class) {
     outputs.upToDateWhen { false }
 }
 tasks.named("preBuild") { dependsOn(buildRust) }
+
+// These are host-side tests against the same generated Kotlin API, with
+// Android resources and Compose enabled. No test activity enters the APK.
+tasks.withType<Test>().configureEach {
+    val native = System.getenv("CARGO_TARGET_DIR")?.let(::file) ?: checkout.resolve(".build/rust")
+    val desktop = native.resolve("debug")
+    val vectors = checkout.resolve("Tests/Fixtures/CoreParity.json")
+    inputs.file(desktop.resolve(System.mapLibraryName("nearview_bridge")))
+    inputs.file(vectors)
+    systemProperty("nearview.vectors", vectors.absolutePath)
+    systemProperty("jna.library.path", desktop.absolutePath)
+    systemProperty("robolectric.dependency.repo.url", "https://repo.maven.apache.org/maven2")
+    systemProperty("nearview.captures", layout.buildDirectory.dir("previews").get().asFile.absolutePath)
+    outputs.dir(layout.buildDirectory.dir("previews"))
+    maxHeapSize = "3g"
+    maxParallelForks = 1
+    testLogging { events("passed", "failed", "skipped") }
+}

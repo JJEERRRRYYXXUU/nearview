@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Build the unsigned iPhone app and verify a generated stream in the iOS Simulator."""
+"""Build the iPhone app locally and verify a generated stream in the iOS Simulator."""
 
 import argparse
 import json
@@ -55,14 +55,18 @@ def build(cwd, fixture=False, configuration="Debug"):
         "generic/platform=iOS Simulator",
         "-derivedDataPath",
         str(path),
-        "CODE_SIGNING_ALLOWED=NO",
-        "CODE_SIGNING_REQUIRED=NO",
         "-disableAutomaticPackageResolution",
         "ONLY_ACTIVE_ARCH=YES",
         "ARCHS=arm64",
     ]
     if fixture:
+        args += ["CODE_SIGNING_ALLOWED=NO", "CODE_SIGNING_REQUIRED=NO"]
         args += [f"PRODUCT_BUNDLE_IDENTIFIER={PROBE}", "INFOPLIST_KEY_CFBundleDisplayName=Nearview Checks"]
+    else:
+        # Let Xcode embed the simulated application identifier. Disabling
+        # signing also denies the ordinary saved-peer lookup on a fresh phone.
+        args += ["CODE_SIGNING_ALLOWED=YES", "CODE_SIGNING_REQUIRED=YES",
+                 "CODE_SIGN_IDENTITY=-", "DEVELOPMENT_TEAM="]
     print("Building", kind, configuration, flush=True)
     with log.open("w") as output:
         result = subprocess.run(
@@ -83,6 +87,9 @@ def build(cwd, fixture=False, configuration="Debug"):
         ("SimulatorProbeApp" in symbols) == fixture, "Wrong entry point or test harness in the production app"
     )
     if not fixture:
+        run("codesign", "--verify", "--strict", app)
+        check(not (app / "embedded.mobileprovision").exists(), "Unexpected Simulator profile")
+        validate_simulator_identity(run("xcrun", "otool", "-l", code), code.read_bytes(), bundle)
         for marker in [
             "TransientRecords",
             "SyntheticFrameSource",
@@ -92,6 +99,20 @@ def build(cwd, fixture=False, configuration="Debug"):
         ]:
             check(marker not in symbols, "Fixture leaked into production")
     return app
+
+
+def validate_simulator_identity(header, executable, bundle):
+    # The arm64 Simulator uses the executable's __TEXT section, separate from
+    # the device signature. Debug keeps this on the main executable too.
+    section = re.search(
+        r"sectname __entitlements\s+segname __TEXT\s+addr \w+\s+size (\w+)\s+offset (\d+)", header
+    )
+    check(section is not None, "Missing Simulator Keychain identity")
+    size, start = int(section[1], 0), int(section[2])
+    check(0 < size <= len(executable) - start, "Invalid Simulator entitlement extent")
+    fields = plistlib.loads(executable[start:start + size].rstrip(b"\0"))
+    identifier = fields.get("application-identifier", "")
+    check(identifier == bundle or identifier.endswith("." + bundle), "Wrong Simulator application identifier")
 
 
 def validate_bundle(info, bundle):

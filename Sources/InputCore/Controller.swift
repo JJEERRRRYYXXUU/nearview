@@ -21,7 +21,14 @@ public final class RemoteController: @unchecked Sendable {
             return scroll ? .scroll(after.0, after.1) : .relative(after.0, after.1)
         }
     }
+    /// A local input lifetime. Compare this value before sending a delayed
+    /// gesture, key repeat, draft, or cleanup. It contains no wire grant.
+    public struct Lease: Equatable, Sendable {
+        fileprivate let controller: ObjectIdentifier
+        fileprivate let session, edition: UInt64
+    }
     private struct State {
+        var edition: UInt64 = 0
         var generation: UInt64 = 0, token: UInt64 = 0, event: UInt64 = 0
         var motion = MotionTotal(), wheel = MotionTotal()
         var available = true, paused = false, supportsPause = false
@@ -36,6 +43,11 @@ public final class RemoteController: @unchecked Sendable {
         self.trace = trace
         transmit = send
     }
+    private func lease(_ state: State) -> Lease? {
+        guard state.available, !state.paused, state.token != 0 else { return nil }
+        return Lease(controller: ObjectIdentifier(self), session: session, edition: state.edition)
+    }
+    public var lease: Lease? { lease(state.snapshot) }
     public var hostInteractiveAuthorized: Bool { state.withLock { $0.available && $0.token != 0 } }
     public var viewerInputEnabled: Bool { state.withLock { $0.available && $0.token != 0 && !$0.paused } }
     public var interactive: Bool { viewerInputEnabled }
@@ -45,6 +57,7 @@ public final class RemoteController: @unchecked Sendable {
     @discardableResult public func setInputEnabled(_ enabled: Bool) -> Bool {
         let packet = state.withLock { s -> Packet? in
             guard s.available, s.token != 0, s.supportsPause, s.paused == enabled, s.event < .max else { return nil }
+            s.edition &+= 1
             s.paused = !enabled
             s.cursor = nil
             s.motion = MotionTotal()
@@ -60,6 +73,7 @@ public final class RemoteController: @unchecked Sendable {
     public func setGeometry(_ generation: UInt64) {
         state.withLock { s in
             s.cursor = nil
+            s.edition &+= 1
             s.generation = generation
             s.token = 0
         }
@@ -81,6 +95,7 @@ public final class RemoteController: @unchecked Sendable {
                 let token = try reader.read(UInt64.self)
                 let geo = try reader.read(UInt64.self)
                 guard s.token == 0, token > 0, geo == s.generation else { throw Fault.stale }
+                s.edition &+= 1
                 s.token = token
                 s.paused = p.kind == .pausedGrant
                 s.cursor = nil
@@ -108,7 +123,8 @@ public final class RemoteController: @unchecked Sendable {
         guard snapshot.available, !snapshot.paused, snapshot.token != 0, target.generation == snapshot.generation else { return false }
         for action: RemoteAction in [.absolute(target), .button(.primary, true), .button(.primary, false)] {
             let sent = transmitAction { s in
-                guard s.token == snapshot.token && s.generation == target.generation else { return nil }
+                guard s.edition == snapshot.edition, s.token == snapshot.token,
+                    s.generation == target.generation else { return nil }
                 return action
             }
             guard sent else { return false }
@@ -118,18 +134,29 @@ public final class RemoteController: @unchecked Sendable {
     /// A chord cannot continue under a new grant if the host revokes and
     /// reapproves while its transitions are in flight. Abort a partial send
     /// with a release so a successful down never depends on a later tap.
-    @discardableResult public func sequence(_ actions: [RemoteAction]) -> Bool {
-        let original = state.snapshot
-        guard original.available, !original.paused, original.token != 0, (1...10).contains(actions.count) else { return false }
+    @discardableResult public func sequence(_ actions: [RemoteAction], expected: Lease? = nil) -> Bool {
+        guard (1...10).contains(actions.count), let live = lease, expected == nil || expected == live else { return false }
+        return deliver(actions, under: live)
+    }
+
+    /// Only a validated composition can exceed the ordinary chord limit. Pin
+    /// the lease before parsing so even an interrupted parse cannot cross grants.
+    @discardableResult public func compose(_ text: String, expected: Lease? = nil) -> Bool {
+        guard let live = lease, expected == nil || expected == live,
+            let actions = try? PhoneTyping.compose(text), (1...64).contains(actions.count)
+        else { return false }
+        return deliver(actions, under: live)
+    }
+    private func deliver(_ actions: [RemoteAction], under original: Lease) -> Bool {
         for action in actions {
             guard
                 transmitAction({ current in
-                    guard current.token == original.token, current.generation == original.generation else { return nil }
+                    guard lease(current) == original else { return nil }
                     return action
                 })
             else {
                 let release = state.withLock { s -> Bool in
-                    guard s.token == original.token else { return false }
+                    guard lease(s) == original else { return false }
                     s.token = 0
                     return true
                 }
@@ -151,10 +178,11 @@ public final class RemoteController: @unchecked Sendable {
         trace.mark(.i2, event: message.id)
         return transmit(message)
     }
-    public func delta(x: Double, y: Double, scroll: Bool = false) {
+    public func delta(x: Double, y: Double, scroll: Bool = false, expected: Lease? = nil) {
         guard x.isFinite, y.isFinite, abs(x) <= 16384, abs(y) <= 16384 else { return }
         // Accumulation, generation, grant token and event ID must all come from the same snapshot.
         _ = transmitAction { s in
+            guard expected == nil || lease(s) == expected else { return nil }
             if scroll { return s.wheel.add(dx: x, dy: y, scroll: true) }
             return s.motion.add(dx: x, dy: y, scroll: false)
         }

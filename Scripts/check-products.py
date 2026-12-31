@@ -111,7 +111,7 @@ def product(name, platform, *, mac_dir=Path('.build/apps'), native=False):
     evidence = output("nm", binary) + output("strings", "-a", binary)
     check(not re.search(r"\$[sS]12Verification|\bVerification\.|^Verification$", evidence, re.MULTILINE),
           name + " contains the verification module")
-    if native and name in ("NearviewHost", "NearviewPhone") and platform != "Catalyst":
+    if native and platform != "Catalyst":
         data = binary.read_bytes()
         for token in (b"nearview/pair/3", b"nearview/3", b"nearview://pair/3/", b"Direct P2P"):
             check(token in data, name + " is missing the linked v3 transport")
@@ -216,10 +216,10 @@ if __name__ == "__main__":
     )
     parser.add_argument("--iphoneos", action="store_true", help="Also verify the unsigned iPhone Release build")
     parser.add_argument("--mac-dir", type=Path, default=Path(".build/apps"), help="Directory containing both signed Mac bundles")
-    parser.add_argument("--require-peer", action="store_true", help="Require v3 in the host and any iPhoneOS build")
+    parser.add_argument("--require-peer", action="store_true", help="Require v3 in both Mac apps and any iPhoneOS build")
     args = parser.parse_args()
     product("NearviewHost", "macOS", mac_dir=args.mac_dir, native=args.require_peer)
-    product("NearviewMac", "macOS", mac_dir=args.mac_dir)
+    product("NearviewMac", "macOS", mac_dir=args.mac_dir, native=args.require_peer)
     if args.iphoneos:
         product("NearviewPhone", "iPhoneOS", native=args.require_peer)
     if not args.mac_only:

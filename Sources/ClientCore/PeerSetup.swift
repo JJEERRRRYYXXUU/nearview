@@ -59,10 +59,11 @@ extension View {
     }
 }
 
-struct RelayPicker: View {
+public struct RelayPicker: View {
     @State private var editing = false
     @ObservedObject var model: Pairing
-    var body: some View {
+    public init(model: Pairing) { self.model = model }
+    public var body: some View {
         VStack(alignment: .leading, spacing: 8) {
             #if os(iOS)
             SetupMenu("Relay policy", selection: $model.relay, title: model.relay.rawValue) {
@@ -82,7 +83,11 @@ struct RelayPicker: View {
                           #endif
                 }.sheet(isPresented: $editing) { RelayEditor(model) }
                 if !model.customRelay.isEmpty {
+                    #if os(macOS)
+                    DesktopRelayCheck(model: model)
+                    #else
                     Text(model.customRelay).font(.callout.monospaced()).fixedSize(horizontal: false, vertical: true)
+                    #endif
                 }
             }
             if model.missingHint {

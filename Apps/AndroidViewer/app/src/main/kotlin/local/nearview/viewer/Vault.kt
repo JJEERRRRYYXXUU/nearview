@@ -14,6 +14,7 @@ import javax.crypto.spec.GCMParameterSpec
 import local.nearview.core.Device
 import local.nearview.core.Peer
 import local.nearview.core.PeerKey
+import local.nearview.core.PeerRoute
 import local.nearview.core.peerTarget
 import local.nearview.core.validPeerPolicy
 import local.nearview.core.reviewedPeer
@@ -42,6 +43,24 @@ internal object SealedRecord {
             doFinal(bytes, 13, bytes.size - 13)
         }
     }
+}
+
+/** The label and last measured path belong to the same encrypted peer
+ * record as the pin. They are presentation data, never connection inputs. */
+internal data class SavedMac(val label: String = "My Mac", val lastRoute: PeerRoute? = null) {
+    init { require(validLabel(label)) }
+    companion object {
+        fun validLabel(value: String) = value.isNotBlank() && value.codePointCount(0, value.length) <= 42 &&
+            value.none { it.isISOControl() || Character.getType(it) == Character.FORMAT.toInt() } &&
+            value.toByteArray().decodeToString() == value
+    }
+}
+
+internal fun PeerRoute.title() = when (this) {
+    PeerRoute.LAN -> "LAN"
+    PeerRoute.DIRECT -> "Direct P2P"
+    PeerRoute.RELAY -> "Public Relay"
+    PeerRoute.CUSTOM_RELAY -> "Custom Relay"
 }
 
 /** The Android Keystore holds a non-exportable wrapping key. P-256 and Ed25519 seeds
@@ -152,6 +171,18 @@ internal class Vault(private val context: Context) {
         return fields.optString("policy", "auto").also { require(validPeerPolicy(it)) }
     }
 
+    @Synchronized fun presentation(): SavedMac {
+        val fields = read(PEER)?.let { JSONObject(it.decodeToString()) } ?: return SavedMac()
+        val label = fields.optString("label", "My Mac")
+        val path = fields.optString("lastRoute")
+        return SavedMac(label, PeerRoute.entries.firstOrNull { it.name == path })
+    }
+
+    @Synchronized fun updatePresentation(peer: Peer, info: SavedMac) {
+        check(peer() == peer)
+        writePeer(validate(peer), policy(), info)
+    }
+
     @Synchronized fun remember(peer: Peer, policy: String = "auto") {
         check(peer() == null)
         writePeer(validate(peer), policy)
@@ -159,14 +190,16 @@ internal class Vault(private val context: Context) {
 
     @Synchronized fun updatePolicy(peer: Peer, policy: String) {
         check(peer.direct && peer() == peer)
-        writePeer(peer, policy)
+        writePeer(peer, policy, presentation())
     }
 
-    private fun writePeer(validated: Peer, policy: String) {
+    private fun writePeer(validated: Peer, policy: String, info: SavedMac = SavedMac()) {
         require(validPeerPolicy(policy))
         if (validated.direct) check(file(ENDPOINT).baseFile.exists())
         val fields = JSONObject().put("address", validated.address)
             .put("port", validated.port.toInt()).put("pin", validated.fingerprint)
+        fields.put("label", info.label)
+        info.lastRoute?.let { fields.put("lastRoute", it.name) }
         if (validated.direct) fields.put("policy", policy)
         save(PEER, fields.toString().toByteArray())
     }

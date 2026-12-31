@@ -387,6 +387,8 @@ extension VerificationTests {
         }
         defer { host.stop() }
         let authority = Locked<InputAuthority?>(nil)
+        let lateSender = Locked<RemoteController?>(nil)
+        let lateSent = Locked(false)
         let reports = Locked<Trace?>(nil)
         let sessions = Locked(Set<UInt64>())
         var waits = 0
@@ -408,7 +410,16 @@ extension VerificationTests {
             pub.onControl = { packet in
                 _ = authority.snapshot?.receive(packet, now: Mono.ns, permitted: true)
             }
-            pub.onStop = { _ in authority.snapshot?.revoke(.disconnect, terminal: true) }
+            pub.onStop = { _ in
+                authority.snapshot?.revoke(.disconnect, terminal: true)
+                guard let remote = lateSender.snapshot else { return }
+                // A viewer key can arrive during local teardown before the
+                // host sends endSharing. Deliberately widen this race window.
+                #expect(authority.snapshot?.held == 0)
+                let sent = remote.submit(.key(5, true))
+                lateSent.withLock { $0 = sent }
+                Thread.sleep(forTimeInterval: 0.075)
+            }
             return pub
         }
         try await until("bind") { host.port != nil }
@@ -488,8 +499,10 @@ extension VerificationTests {
             try #require(remote.submit(.key(227, true)) && remote.submit(.key(4, true)))
             try await until("held keys") { ledger.held == 2 }
             if cycle == 7 {
+                lateSender.withLock { $0 = remote }
                 host.stop()
-                #expect(ledger.held == 0 && host.phase == .stopped)
+                #expect(lateSent.snapshot)
+                #expect(ledger.held == 0 && ledger.releaseFailures == 0 && host.phase == .stopped)
                 try await until("explicit Stop") { cutoff.snapshot != nil }
                 #expect(cutoff.snapshot == .hostStopped)
                 #expect(intent.retryDelayMS(for: try #require(cutoff.snapshot)) == nil)

@@ -101,6 +101,8 @@ import UIKit
             view.contentScaleFactor == scale && layer.contentsScale == scale && aligned
                 && model.receiver === stream && stream.active && !model.veiled && !model.interactive && stream.clock != nil
                 && layer.device != nil && layer.drawableSize == layout.pixels
+                && view.convert(view.bounds, to: window) == window.bounds
+                && layout.pixels == CGSize(width: window.bounds.width * scale, height: window.bounds.height * scale)
                 && stream.trace.total(.failure) == 0 && checked.snapshot.errors == 0)
         var data = frameStats()
         data["appearance"] = window.traitCollection.userInterfaceStyle == .dark ? "dark" : "light"
@@ -397,11 +399,14 @@ import UIKit
         ]
         try await wait("decode") { checked.snapshot.count >= 120 || model.receiver == nil }
         try require(model.receiver === stream && checked.snapshot.count >= 120)
+        try require(model.viewport.mode == .readable && model.viewport.zoom == 2)
+        // Let the external pixel probe see all four uncropped source markers.
+        model.input.collapsed = true
+        model.viewport = ViewportState()
         try await capture("portrait")
         try await verifyViewport()
         try await rotate(.landscapeLeft, mask: .landscapeLeft)
-        try require(model.viewport.zoom == 3 && model.viewport.pan == .zero)
-        model.viewport = ViewportState()
+        try require(model.viewport.mode == .fit && model.viewport.pan == .zero)
         try await capture("left")
         try await rotate(.landscapeRight, mask: .landscapeRight)
         try await capture("right")
@@ -410,7 +415,10 @@ import UIKit
         model.input.interrupt()
         try require(!model.interactive && !model.input.showDev && trace.total(.i1) == 0)
         settling.withLock { $0 = true }
+        try require(model.viewport.mode == .readable && model.viewport.zoom == 2)
+        model.viewport = ViewportState()
         try await capture("restored")
+        model.input.collapsed = false
         try await companion(stream)
         checkpoint = "background"
         try write("ready", frameStats())

@@ -8,22 +8,17 @@ enum TouchMode: String, CaseIterable {
     case trackpad = "Trackpad"
     case direct = "Touch"
 }
-enum TextMode: String, CaseIterable {
-    case host = "Host IME"
-    case client = "Client text"
-}
-
 @MainActor final class PhoneInput: ObservableObject {
     @Published var mode = TouchMode.trackpad
-    @Published var textMode = TextMode.host
+    @Published var collapsed = false
+    @Published fileprivate(set) var keyboardOpen = false
     @Published private(set) var dragging = false
     @Published private(set) var keys = DeveloperKeys()
     var sticky: Set<UInt16> { keys.sticky }
     @Published private(set) var showDev = false
     @Published var managing = false
     @Published private var optionsVisible = false
-    @Published var choosingKeyboard = false
-    var editingLocally: Bool { managing || optionsVisible || choosingKeyboard }
+    var editingLocally: Bool { managing || optionsVisible }
     func setOptionsVisible(_ visible: Bool) {
         if visible { releaseLocal() }
         optionsVisible = visible
@@ -43,7 +38,7 @@ enum TextMode: String, CaseIterable {
     // Remember only the layout inside this connection attempt. Input,
     // editing, text entry and clipboard consent are never restored.
     private var layout: (dev: Bool, mode: TouchMode)?
-    func forgetLayout() { layout = nil }
+    func forgetLayout() { layout = nil; collapsed = false }
     func use(_ control: RemoteController?) {
         pad?.clearPointer()
         if remote != nil { layout = (showDev, mode) }
@@ -51,11 +46,19 @@ enum TextMode: String, CaseIterable {
         remote = control
         showDev = control == nil ? false : layout?.dev ?? false
         managing = false
-        choosingKeyboard = false
         mode = control == nil ? .trackpad : layout?.mode ?? .trackpad
-        textMode = .host
+    }
+    var lease: RemoteController.Lease? { remote?.lease }
+    func openKeyboard() {
+        guard !editingLocally, !keyboardOpen, let remote, let session = TypingSession(remote), let pad else { return }
+        pad.commitFieldTap()
+        releaseLocal()
+        showDev = false
+        pad.openKeyboard(session)
     }
     func releaseLocal() {
+        pad?.dismissKeyboard()
+        pad?.cancelTap()
         pad?.flush()
         for action in held.release() { remote?.submit(action) }
         physical.removeAll()
@@ -75,7 +78,6 @@ enum TextMode: String, CaseIterable {
     func toggleDev() {
         guard !editingLocally, remote?.interactive == true else { return }
         releaseLocal()
-        textMode = .host
         showDev.toggle()
     }
     func manageMacros() {
@@ -102,7 +104,7 @@ enum TextMode: String, CaseIterable {
     }
     func handleKey(_ usb: UInt16, flags: UIKeyModifierFlags, down: Bool) {
         pad?.flush()
-        guard !editingLocally, remote?.interactive == true, textMode == .host, RemoteAction.validUSB(usb) else {
+        guard !editingLocally, remote?.interactive == true, !keyboardOpen, RemoteAction.validUSB(usb) else {
             return
         }
         if usb >= 224 {
@@ -143,7 +145,7 @@ enum TextMode: String, CaseIterable {
     }
     func toggleDrag() {
         pad?.flush()
-        guard !editingLocally, let remote, remote.interactive, held.change(-1, down: !dragging) else { return }
+        guard !editingLocally, !keyboardOpen, let remote, remote.interactive, held.change(-1, down: !dragging) else { return }
         guard remote.submit(.button(.primary, !dragging)) else { releaseLocal(); return }
         dragging.toggle()
     }
@@ -157,6 +159,18 @@ enum TextMode: String, CaseIterable {
         let which: ButtonID = secondary ? .secondary : .primary
         _ = remote?.sequence([.button(which, true), .button(which, false)])
     }
+    func click(at point: ContentPoint?, secondary: Bool, expected: RemoteController.Lease) {
+        guard !editingLocally, let remote, remote.lease == expected else { return }
+        pad?.flush()
+        let which: ButtonID = secondary ? .secondary : .primary
+        var actions: [RemoteAction] = point.map { [.absolute($0)] } ?? []
+        actions += dragging ? [.button(.primary, false)] : [.button(which, true), .button(which, false)]
+        guard remote.sequence(actions, expected: expected) else { releaseLocal(); return }
+        if dragging {
+            _ = held.change(-1, down: false)
+            dragging = false
+        }
+    }
     func position(_ point: CGPoint, in viewport: Viewport) -> Bool {
         guard !editingLocally, let valid = try? viewport.content(at: point) else { return false }
         return remote?.submit(.absolute(valid)) == true
@@ -165,15 +179,6 @@ enum TextMode: String, CaseIterable {
         guard !editingLocally else { return }
         remote?.delta(x: delta.x, y: delta.y, scroll: scroll)
     }
-    func text(_ text: String) -> Bool {
-        pad?.flush()
-        guard !editingLocally, !dragging, physical.isEmpty, sticky.isEmpty, textMode == .client,
-            RemoteAction.validText(text)
-        else {
-            return false
-        }
-        return remote?.submit(.text(text)) == true
-    }
 }
 
 struct ControlPad: UIViewRepresentable {
@@ -181,13 +186,16 @@ struct ControlPad: UIViewRepresentable {
     let viewport: Viewport
     let interactive: Bool
     let logicalWidth: Int
+    let toggleChrome: () -> Void
     let update: (Viewport) -> Void
     func makeUIView(context: Context) -> PadView { PadView(input: input, viewport: viewport) }
     func updateUIView(_ view: PadView, context: Context) {
         let mode: MobileGesture.Mode = !interactive || input.editingLocally ? .inspect
             : input.mode == .direct ? .touch : .trackpad
         let changed = view.mode != mode || view.viewport.geometry.generation != viewport.geometry.generation
-        if changed || view.viewport.size != viewport.size { view.cancel() }
+        let resized = view.viewport.size != viewport.size
+        if changed || resized { view.cancel() }
+        if resized || view.viewport.zoom != viewport.zoom { view.resetTravel() }
         input.pad = view
         view.mode = mode
         view.viewport = viewport
@@ -196,9 +204,11 @@ struct ControlPad: UIViewRepresentable {
             view.clearPointer()
             if let sample = input.currentCursor { view.reconcile(sample) }
         }
+        view.toggleChrome = toggleChrome
         view.update = update
+        if resized { view.setNeedsLayout() }
         view.paint()
-        view.isAccessibilityElement = interactive
+        view.isAccessibilityElement = interactive && !input.keyboardOpen
         view.updateResponder()
     }
     static func dismantleUIView(_ view: PadView, coordinator: ()) {
@@ -212,6 +222,96 @@ struct ControlPad: UIViewRepresentable {
         var logicalWidth = 0
         var mode = MobileGesture.Mode.inspect
         var update: ((Viewport) -> Void)?
+        var toggleChrome: (() -> Void)?
+        private var keyboard: TypingDock?
+        private var unobscured: Viewport?
+        private var targetPan: CGSize?
+        private var lastTick: CFTimeInterval?
+        private var focusPoint: ContentPoint?
+        private var keyboardTop: CGFloat?
+        private var following = false
+        private var density: CGFloat { window?.windowScene?.screen.scale ?? traitCollection.displayScale }
+        private var delayedTap: (point: CGPoint, secondary: Bool, task: Task<Void, Never>, commit: () -> Void)?
+        private func setViewport(_ next: Viewport) {
+            viewport = next
+            update?(next)
+            paint()
+        }
+        func openKeyboard(_ session: TypingSession) {
+            guard keyboard == nil, window != nil, session.active else { session.close(); return }
+            cancel()
+            following = false
+            targetPan = nil
+            // Reopening during restoration must keep the original resting
+            // pan, not an intermediate frame of the outgoing animation.
+            if unobscured == nil { unobscured = viewport }
+            input.keyboardOpen = true
+            let dock = TypingDock(pad: self, session: session)
+            keyboard = dock
+            dock.present()
+        }
+        func dismissKeyboard() { keyboard?.close() }
+        func keyboardClosed(_ dock: TypingDock) {
+            guard keyboard === dock else { return }
+            keyboard = nil
+            keyboardTop = nil
+            if let base = unobscured, base.size == viewport.size {
+                moveTo(base.pan)
+            }
+            if targetPan == nil { unobscured = nil }
+            input.keyboardOpen = false
+        }
+        func resetTravel() {
+            following = false
+            targetPan = nil
+            lastTick = nil
+            keyboardTop = nil
+            unobscured = nil
+        }
+        private var focus: ContentPoint? {
+            if mode == .trackpad, let point = cursor.point { return point }
+            if let focusPoint { return focusPoint }
+            if let sample = input.currentCursor {
+                return try? ContentPoint(x: sample.x, y: sample.y, generation: viewport.geometry.generation)
+            }
+            return try? viewport.content(at: CGPoint(x: bounds.midX, y: bounds.midY))
+        }
+        func keyboardChanged(top: CGFloat, force: Bool = false) {
+            guard keyboard != nil, top > 0, bounds.height > top, bounds.size == viewport.size,
+                  force || keyboardTop != top, let point = focus else { return }
+            keyboardTop = top
+            if unobscured == nil { unobscured = viewport }
+            guard let base = unobscured, let target = try? base.avoidingKeyboard(
+                insetPixels: (bounds.height - top) * density, density: density, focus: point) else { return }
+            moveTo(target.pan)
+        }
+        private func moveTo(_ pan: CGSize) {
+            targetPan = pan == viewport.pan ? nil : pan
+            if targetPan != nil { wake() }
+        }
+        private func followCursor() {
+            guard mode == .trackpad, let point = cursor.point else { return }
+            if let top = keyboardTop {
+                keyboardChanged(top: top, force: true)
+            } else if viewport.zoom > 1, let next = try? viewport.following(point) {
+                unobscured = nil
+                moveTo(next.pan)
+            }
+        }
+        private func stepPan(_ link: CADisplayLink) {
+            guard let pan = targetPan else { lastTick = nil; return }
+            let elapsed = link.targetTimestamp - (lastTick ?? link.timestamp)
+            lastTick = link.targetTimestamp
+            guard let next = try? viewport.advancing(to: pan, elapsedMS: max(1, elapsed * 1000),
+                                                     density: density, reduceMotion: UIAccessibility.isReduceMotionEnabled)
+            else { targetPan = nil; return }
+            if next.pan == pan {
+                targetPan = nil
+                lastTick = nil
+                if keyboard == nil { unobscured = nil }
+            }
+            setViewport(next)
+        }
         private var contacts = Set<UITouch>()
         private var gesture = MobileGesture()
         private var ownsDrag = false
@@ -240,9 +340,12 @@ struct ControlPad: UIViewRepresentable {
         }
         private func display(_ link: CADisplayLink) {
             flush(edge: false, at: UInt64(link.targetTimestamp * 1e9))
+            let wasCorrecting = cursor.correcting
             cursor.step(reduceMotion: UIAccessibility.isReduceMotionEnabled)
+            if wasCorrecting && following { followCursor() }
+            stepPan(link)
             paint()
-            link.isPaused = !frames.pending && !cursor.correcting
+            link.isPaused = !frames.pending && !cursor.correcting && targetPan == nil
         }
         func flush(edge: Bool = true, at now: UInt64 = Mono.ns) {
             guard mode != .inspect, let action = frames.take(at: now, fps: input.pointerFPS(), edge: edge) else { return }
@@ -262,19 +365,24 @@ struct ControlPad: UIViewRepresentable {
             frames = PointerFrames()
             cursor = TrackpadCursor(generation: viewport.geometry.generation)
             lastMove = 0
-            clock?.isPaused = true
+            following = false
+            focusPoint = nil
+            if targetPan == nil { clock?.isPaused = true }
             paint()
         }
         func paint() {
             CATransaction.begin()
             CATransaction.setDisableActions(true)
-            if mode == .trackpad, let p = cursor.local(in: viewport), bounds.contains(p) {
+            if mode == .trackpad, let p = cursor.marker(in: viewport, radius: 9, following: following) {
                 marker.position = p
                 marker.isHidden = false
             } else { marker.isHidden = true }
             CATransaction.commit()
         }
         func detach() {
+            cancel()
+            dismissKeyboard()
+            resetTravel()
             clock?.invalidate()
             clock = nil
             clearPointer()
@@ -308,15 +416,16 @@ struct ControlPad: UIViewRepresentable {
             ]
         }
         required init?(coder: NSCoder) { nil }
-        override var canBecomeFirstResponder: Bool { mode != .inspect && input.textMode == .host && !input.editingLocally }
+        override var canBecomeFirstResponder: Bool { mode != .inspect && !input.keyboardOpen && !input.editingLocally }
         override func layoutSubviews() {
             super.layoutSubviews()
+            if let keyboard { keyboardChanged(top: keyboard.frame.minY) }
             paint()
         }
         override func didMoveToWindow() {
             super.didMoveToWindow()
             marker.contentsScale = traitCollection.displayScale
-            if window == nil { clock?.invalidate(); clock = nil }
+            if window == nil { dismissKeyboard(); cancel(); clock?.invalidate(); clock = nil }
             if window != nil && (frames.pending || cursor.correcting) { wake() }
             updateResponder()
         }
@@ -338,24 +447,32 @@ struct ControlPad: UIViewRepresentable {
             for action in actions {
                 switch action {
                 case .pan(let factor, let focus, let offset):
+                    following = false
+                    targetPan = nil
+                    if keyboard == nil { unobscured = nil }
                     if let next = try? viewport.adjusted(factor: factor, focus: focus, translation: offset) {
-                        viewport = next
-                        update?(next)
+                        setViewport(next)
                     }
                 case .absolute(let point):
                     if let target = try? viewport.content(at: point) {
+                        focusPoint = target
                         frames.position(target)
                         wake()
                     }
                 case .click(let point, let secondary):
                     flush()
-                    if mode == .touch && !input.position(point, in: viewport) { continue }
-                    input.click(secondary: secondary)
+                    if mode == .trackpad && !secondary {
+                        input.click(secondary: false)
+                    } else {
+                        resolveTap(point, secondary: secondary)
+                    }
                 case .move(let delta, let elapsed):
                     if let scaled = try? viewport.trackpad(delta, elapsedMS: elapsed, logicalWidth: logicalWidth) {
                         frames.move(scaled)
                         cursor.move(scaled, logicalWidth: logicalWidth,
                                     logicalHeight: logicalWidth * viewport.geometry.height / max(viewport.geometry.width, 1))
+                        following = true
+                        followCursor()
                         paint()
                         wake()
                     }
@@ -373,28 +490,83 @@ struct ControlPad: UIViewRepresentable {
                 }
             }
         }
+        func cancelTap() {
+            delayedTap?.task.cancel()
+            delayedTap = nil
+        }
+        /// A tap on Keyboard rules out a second tap on the desktop. Complete
+        /// the pending field selection before the first IME character arrives.
+        func commitFieldTap() {
+            guard mode == .touch, let pending = delayedTap, !pending.secondary else { return }
+            cancelTap()
+            pending.commit()
+        }
+        /// Local double taps must never produce a stray click on the Mac.
+        /// Trackpad primary clicks keep their immediate double-click/drag semantics.
+        private func resolveTap(_ point: CGPoint, secondary: Bool) {
+            let last = delayedTap
+            cancelTap()
+            if let last, last.secondary == secondary, hypot(point.x - last.point.x, point.y - last.point.y) < 45 {
+                if secondary {
+                    toggleChrome?()
+                } else if let next = try? viewport.adjusted(factor: viewport.zoom > 1 ? 1 / viewport.zoom : 2,
+                                                            focus: point, translation: .zero) {
+                    following = false
+                    targetPan = nil
+                    if keyboard == nil { unobscured = nil }
+                    setViewport(next)
+                }
+                return
+            }
+            // A rapid second tap on a different control is a distinct click.
+            // Preserve the first target in its original projection and lease.
+            last?.commit()
+            let base = viewport, originalMode = mode, lease = input.lease
+            let commit = { [weak self] in
+                guard let self, let lease, self.input.lease == lease, self.mode == originalMode,
+                      self.mode != .inspect, !self.input.editingLocally, self.window != nil else { return }
+                let target: ContentPoint?
+                if self.mode == .touch {
+                    guard let projected = try? base.content(at: point) else { return }
+                    target = projected
+                    self.focusPoint = target
+                    if let top = self.keyboardTop { self.keyboardChanged(top: top, force: true) }
+                } else { target = nil }
+                self.input.click(at: target, secondary: secondary, expected: lease)
+            }
+            let task = Task { @MainActor [weak self] in
+                do { try await Task.sleep(for: .milliseconds(320)) } catch { return }
+                guard let self, !Task.isCancelled else { return }
+                self.delayedTap = nil
+                commit()
+            }
+            delayedTap = (point, secondary, task, commit)
+        }
         private var points: [CGPoint] { contacts.map { $0.location(in: self) } }
         func cancel() {
+            cancelTap()
             flush()
             contacts.removeAll()
             apply(gesture.cancel())
         }
         override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent?) {
             contacts.formUnion(touches)
-            apply(gesture.begin(points, time: event?.timestamp ?? ProcessInfo.processInfo.systemUptime, mode: mode))
+            apply(gesture.begin(points, time: event?.timestamp ?? ProcessInfo.processInfo.systemUptime, mode: mode, zoomed: viewport.zoom > 1))
         }
         override func touchesMoved(_ touches: Set<UITouch>, with event: UIEvent?) {
-            apply(gesture.move(points, time: event?.timestamp ?? ProcessInfo.processInfo.systemUptime))
+            let actions = gesture.move(points, time: event?.timestamp ?? ProcessInfo.processInfo.systemUptime)
+            if !actions.isEmpty { cancelTap() }
+            apply(actions)
         }
         override func touchesEnded(_ touches: Set<UITouch>, with event: UIEvent?) {
             flush()
-            apply(gesture.end(time: event?.timestamp ?? ProcessInfo.processInfo.systemUptime))
+            apply(gesture.end(time: event?.timestamp ?? ProcessInfo.processInfo.systemUptime, includeInspectionTaps: true))
             contacts.subtract(touches)
         }
         override func touchesCancelled(_ touches: Set<UITouch>, with event: UIEvent?) { cancel() }
         override func resignFirstResponder() -> Bool {
             cancel()
-            input.releaseLocal()
+            if keyboard == nil { input.releaseLocal() }
             return super.resignFirstResponder()
         }
         override func pressesBegan(_ presses: Set<UIPress>, with event: UIPressesEvent?) {
@@ -404,163 +576,5 @@ struct ControlPad: UIViewRepresentable {
             for press in presses { input.key(press, down: false) }
         }
         override func pressesCancelled(_ presses: Set<UIPress>, with event: UIPressesEvent?) { input.releaseLocal() }
-    }
-}
-
-struct InputTools: View {
-    @Environment(\.dynamicTypeSize) private var typeSize
-    @ObservedObject var input: PhoneInput
-    let singleRow: Bool
-    @State private var draft = ""
-    @FocusState private var typing: Bool
-    private let keys: [(String, UInt16)] = [("Ctrl", 224), ("Shift", 225), ("Opt", 226), ("Cmd", 227)]
-
-    private var pointerMode: some View {
-        Button {
-            input.releaseLocal()
-            input.mode = input.mode == .trackpad ? .direct : .trackpad
-        } label: {
-            Text(input.mode.rawValue).fixedSize().frame(minWidth: 44, minHeight: 44).contentShape(.rect)
-        }.accessibilityLabel("Pointer mode").accessibilityValue(input.mode.rawValue)
-            .accessibilityHint(input.mode == .trackpad ? "Switch to direct touch" : "Switch to trackpad")
-    }
-    private var keyboard: some View {
-        Button {
-            input.releaseLocal()
-            typing = false
-            input.choosingKeyboard = true
-        } label: {
-            HStack(spacing: 4) {
-                if input.textMode == .client { Image(systemName: "keyboard") }
-                else { Text(input.textMode.rawValue) }
-                Image(systemName: "chevron.down").font(.caption2.weight(.semibold))
-            }.frame(minWidth: 44, minHeight: 44).contentShape(.rect)
-        }
-        .accessibilityLabel("Keyboard input")
-        .accessibilityValue(input.textMode.rawValue)
-        .accessibilityHint("Choose Host IME or Client text. Releases held input.")
-    }
-    private var modes: some View {
-        HStack(spacing: 16) {
-            pointerMode
-            keyboard
-        }
-    }
-    @ViewBuilder private var pointer: some View {
-        Group {
-            HStack(spacing: 12) {
-                Button(action: input.toggleDrag) {
-                    Text(input.dragging ? "Drop" : "Drag").fixedSize()
-                        .frame(minWidth: 44, minHeight: 44).contentShape(.rect)
-                }.tint(input.dragging ? Color.nearviewControl : Color.nearviewAction)
-                Button { input.click(secondary: true) } label: {
-                    Text("Right click").fixedSize().frame(minHeight: 44).contentShape(.rect)
-                }.disabled(input.dragging)
-            }
-        }
-    }
-    @ViewBuilder private var modifiers: some View {
-        if input.textMode == .host {
-            HStack(spacing: 10) {
-                ForEach(keys, id: \.1) { name, usb in
-                    let held = input.sticky.contains(usb)
-                    Button {
-                        input.toggle(usb)
-                    } label: {
-                        Text(name).fixedSize().frame(minWidth: 52, minHeight: 44)
-                            .foregroundStyle(held ? Color.white : Color.primary)
-                            .background(
-                                held ? Color.nearviewSelected : Color(uiColor: .tertiarySystemFill),
-                                in: RoundedRectangle(cornerRadius: 10))
-                    }.modifier(ModifierKeyAccessibility(code: usb, name: name, held: held))
-                }
-            }
-        }
-    }
-    private var composer: some View {
-        HStack {
-            TextField("Type locally, then send", text: $draft).textFieldStyle(.roundedBorder)
-                .autocorrectionDisabled().textInputAutocapitalization(.never)
-                .accessibilityLabel("Text for the host").focused($typing)
-            Button {
-                if input.text(draft) { draft = "" }
-            } label: {
-                Text("Send").frame(minWidth: 44, minHeight: 44).contentShape(.rect)
-            }.disabled(input.dragging || !RemoteAction.validText(draft))
-        }
-    }
-    // AnyLayout keeps the actual text field and first responder alive as
-    // the software keyboard removes the margin for a second row.
-    private var localText: some View {
-        let layout = singleRow ? AnyLayout(HStackLayout(spacing: 16)) : AnyLayout(VStackLayout(spacing: 4))
-        return ScrollView(.horizontal, showsIndicators: true) {
-            layout {
-                HStack(spacing: 8) {
-                    keyboard
-                    composer.frame(width: 280).fixedSize(horizontal: false, vertical: true)
-                }
-                HStack(spacing: 16) {
-                    pointerMode
-                    pointer
-                }
-            }.fixedSize()
-        }.fixedSize(horizontal: false, vertical: true)
-    }
-    var body: some View {
-        VStack(spacing: 4) {
-            Group {
-                if input.textMode == .client {
-                    localText
-                } else if singleRow {
-                    ScrollView(.horizontal, showsIndicators: true) {
-                        HStack(spacing: 18) {
-                            modes
-                            pointer
-                            modifiers
-                        }.fixedSize()
-                    }
-                    .fixedSize(horizontal: false, vertical: true)
-                } else if typeSize >= .xxLarge {
-                    VStack(spacing: 0) {
-                        modes
-                        pointer
-                        modifiers
-                    }
-                } else {
-                    ViewThatFits(in: .horizontal) {
-                        HStack(spacing: 18) {
-                            modes
-                            pointer
-                            modifiers
-                        }.fixedSize()
-                        VStack(spacing: 0) {
-                            HStack(spacing: 14) {
-                                modes
-                                pointer
-                            }
-                            modifiers
-                        }.fixedSize()
-                        VStack(spacing: 0) {
-                            modes
-                            pointer
-                            modifiers
-                        }
-                    }
-                }
-            }.font(.subheadline.weight(.medium))
-        }.padding(.horizontal, singleRow ? 0 : 12)
-            .padding(.vertical, singleRow ? 0 : 4)
-            .frame(maxWidth: .infinity).background(Color(uiColor: .systemBackground))
-            // The system keyboard can obscure a menu anchored to this row.
-            // Let the system present the choices separately from the bar.
-            .confirmationDialog("Keyboard input", isPresented: $input.choosingKeyboard, titleVisibility: .visible) {
-                ForEach(TextMode.allCases, id: \.self) { mode in
-                    Button(mode.rawValue) {
-                        draft = ""
-                        input.textMode = mode
-                    }
-                }
-                Button("Cancel", role: .cancel) {}
-            }
     }
 }

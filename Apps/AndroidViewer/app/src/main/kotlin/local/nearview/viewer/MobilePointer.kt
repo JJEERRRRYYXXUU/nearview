@@ -1,6 +1,16 @@
 package local.nearview.viewer
 
+import android.animation.ValueAnimator
+import android.os.Handler
+import android.os.Looper
 import android.view.Choreographer
+import android.view.ViewConfiguration
+import local.nearview.core.MobileFrame
+import local.nearview.core.ViewportMode
+import local.nearview.core.followCursor
+import local.nearview.core.frameForMode
+import local.nearview.core.keyboardFrame
+import local.nearview.core.stepPan
 import android.view.KeyEvent
 import local.nearview.core.SessionEvent
 import android.view.MotionEvent
@@ -56,8 +66,9 @@ internal fun usbKey(code: Int): Int? = when (code) {
     else -> null
 }
 
-/** All distances here are dp. The shared core owns both the drawing
- * rectangle and its inverse. Only the secure SurfaceView is transformed. */
+/** The remote image, marker and inverse projection use the same displayed
+ * transform. Only the SurfaceView's compositor transform changes on a pan.
+ * Screen and finger coordinates are dp, insets and drawing are physical px. */
 internal class MobilePointer(
     private val density: Double,
     private val draw: (Double, Double, Double, Double, Double) -> Unit,
@@ -65,8 +76,19 @@ internal class MobilePointer(
     enum class Mode { INSPECT, TOUCH, TRACKPAD }
     var mode = Mode.INSPECT
         private set
+    var preset: ViewportMode? = null
+        private set
     var logicalWidth = 0
+    var edge = 0.18
+        set(value) { field = value.coerceIn(0.0, 0.45) }
+    var collapse: () -> Unit = {}
     private var view: MobileViewport? = null
+    private var rendered: MobileFrame? = null
+    private var imeBase: MobileViewport? = null
+    private var inset = 0
+    private var focus: Pair<Double, Double>? = null
+    private var destination: Pair<Double, Double>? = null
+    private var tick: Long? = null
     private var fingers = 0
     private var x = 0.0
     private var y = 0.0
@@ -74,7 +96,6 @@ internal class MobilePointer(
     private var initialSpan = 0.0
     private var began = 0L
     private var last = 0L
-    private var tapTime: Long? = null
     private var candidate = false
     private var moved = false
     private var pinching = false
@@ -82,41 +103,69 @@ internal class MobilePointer(
     val frames = PointerFrames()
     var paint: (Pair<Double, Double>?) -> Unit = {}
     private var cursor = CursorProjection()
-    private var box: ((CursorProjection) -> Pair<Double, Double>?)? = null
     private var scheduled = false
     private var target: Controls? = null
     private val clock = Choreographer.FrameCallback { now -> display(now) }
+
     private fun display(now: Long) {
         scheduled = false
         frames.send(now, target)
+        val reduced = !ValueAnimator.areAnimatorsEnabled()
         if (cursor.correcting) {
-            cursor.step(!android.animation.ValueAnimator.areAnimatorsEnabled())
+            cursor.step(reduced)
             paintCursor()
+            if (mode == Mode.TRACKPAD) follow()
         }
-        if (frames.pending || cursor.correcting) schedule()
+        val current = view
+        val goal = destination
+        if (goal != null && current != null) {
+            val ms = tick?.let { (now - it).coerceAtLeast(0L) / 1e6 } ?: 16.0
+            tick = now
+            val next = stepPan(current, goal.first, goal.second, ms, density, reduced)
+            render(next)
+            if (next.panX == goal.first && next.panY == goal.second) stopPan()
+        }
+        if (frames.pending || cursor.correcting || destination != null) schedule()
     }
+
     private fun schedule() {
         if (!scheduled) {
             scheduled = true
             Choreographer.getInstance().postFrameCallback(clock)
         }
     }
+
     private fun paintCursor() {
-        paint(if (mode == Mode.TRACKPAD) box?.invoke(cursor) else null)
+        val frame = rendered
+        paint(if (mode != Mode.TRACKPAD || frame == null) null else cursor.local(
+            frame.left * density, frame.top * density, frame.width * density, frame.height * density))
     }
+
     fun flush(input: Controls?) = frames.send(System.nanoTime(), input, edge = true)
+
     fun clear() {
+        val base = imeBase
         if (scheduled) Choreographer.getInstance().removeFrameCallback(clock)
         scheduled = false
+        stopPan()
+        cancelTap()
         frames.clear()
         target = null
         cursor = CursorProjection()
+        focus = null
         paint(null)
+        // A safety cutoff must not leave the image at a keyboard-only pan.
+        if (base != null) render(stepPan(base, base.panX, base.panY, 0.0, density, true))
+        imeBase = null
+        inset = 0
     }
+
     fun reconcile(sample: SessionEvent.Cursor) {
+        val previous = cursor.unit
         cursor.reconcile(sample, frames.pending)
         if (mode == Mode.TRACKPAD) {
             paintCursor()
+            if (previous != cursor.unit) follow()
             if (cursor.correcting) schedule()
         }
     }
@@ -132,31 +181,106 @@ internal class MobilePointer(
         val old = view
         val w = width / density
         val h = height / density
+        val rotated = old == null || (old.width < old.height) != (w < h)
         val resized = old?.width != w || old.height != h
+        val sourceChanged = old?.videoWidth != video.width.toDouble() || old.videoHeight != video.height.toDouble()
+        if (!reset && !resized && !sourceChanged) return
+        val previousInset = inset
+        val unobscured = imeBase ?: old
+        cancel(input)
+        stopPan()
+        imeBase = null
+        inset = 0
         if (reset) clear()
-        if (reset || resized) cancel(input)
-        view = MobileViewport(w, h, video.width.toDouble(), video.height.toDouble(),
-            if (reset) 1.0 else old?.scale ?: 1.0,
-            if (reset || resized) 0.0 else old?.panX ?: 0.0,
-            if (reset || resized) 0.0 else old?.panY ?: 0.0)
-        adjust(1.0, 0.0, 0.0)
+        if (reset || rotated) preset = if (w < h) ViewportMode.READABLE else ViewportMode.FIT
+        val current = MobileViewport(w, h, video.width.toDouble(), video.height.toDouble(),
+            unobscured?.scale ?: 1.0, unobscured?.panX ?: 0.0, unobscured?.panY ?: 0.0)
+        view = current
+        val selection = preset
+        val frame = if (selection != null && (reset || rotated || selection == ViewportMode.ACTUAL)) {
+            frameForMode(current, selection, density)
+        } else adjustViewport(current, 1.0, 0.0, 0.0, 0.0, 0.0)
+        render(frame)
+        if (!reset && previousInset > 0) keyboard(previousInset)
     }
 
-    private fun adjust(factor: Double, dx: Double, dy: Double) {
+    fun select(mode: ViewportMode, input: Controls?) {
         val current = view ?: return
-        val frame = adjustViewport(current, factor, x, y, dx, dy)
+        cancel(input)
+        stopPan()
+        preset = mode
+        render(frameForMode(current, mode, density))
+        if (inset > 0) {
+            imeBase = view
+            updateKeyboard()
+        }
+    }
+
+    private fun render(frame: MobileFrame) {
+        val current = view ?: return
         view = current.copy(scale = frame.scale, panX = frame.panX, panY = frame.panY)
-        box = { it.local(frame.left * density, frame.top * density, frame.width * density, frame.height * density) }
+        rendered = frame
         paintCursor()
         draw(frame.scale, density * frame.panX, density * frame.panY, density * frame.width, density * frame.height)
     }
 
-    fun zoom(factor: Double, input: Controls?) {
+    private fun stopPan() {
+        if (inset == 0) imeBase = null
+        destination = null
+        tick = null
+    }
+
+    private fun aim(px: Double, py: Double) {
         val current = view ?: return
-        cancel(input)
-        x = current.width / 2
-        y = current.height / 2
-        adjust(factor, 0.0, 0.0)
+        if (current.panX == px && current.panY == py) return stopPan()
+        if (!ValueAnimator.areAnimatorsEnabled()) {
+            stopPan()
+            render(stepPan(current, px, py, 0.0, density, true))
+        } else {
+            destination = px to py
+            schedule()
+        }
+    }
+
+    private fun follow() {
+        val current = view ?: return
+        val point = cursor.unit ?: return
+        if (inset > 0) return updateKeyboard()
+        if (current.scale <= 1.0) return
+        val goal = followCursor(current, point.first, point.second, edge)
+        aim(goal.panX, goal.panY)
+    }
+
+    fun keyboard(pixels: Int) {
+        val current = view ?: return
+        val next = pixels.coerceAtLeast(0)
+        if (next == inset) return
+        inset = next
+        if (next == 0) {
+            // Retain the base through the return animation. A new IME or
+            // grant cutoff arriving mid-restoration needs the same origin.
+            val base = imeBase ?: return
+            aim(base.panX, base.panY)
+        } else {
+            if (imeBase == null) imeBase = current
+            updateKeyboard()
+        }
+    }
+
+    private fun updateKeyboard() {
+        val base = imeBase ?: return
+        val point = if (mode == Mode.TRACKPAD) cursor.unit else focus ?: cursor.unit
+        val goal = keyboardFrame(base, inset.toDouble(), density, point?.first ?: 0.5, point?.second ?: 0.5)
+        aim(goal.panX, goal.panY)
+    }
+
+    private fun adjust(factor: Double, dx: Double, dy: Double) {
+        val current = view ?: return
+        stopPan()
+        val frame = adjustViewport(current, factor, x, y, dx, dy)
+        if (factor != 1.0) preset = if (frame.scale == 1.0) ViewportMode.FIT else null
+        render(frame)
+        if (inset > 0) imeBase = view
     }
 
     private fun point(px: Double, py: Double): Pair<UInt, UInt>? {
@@ -164,26 +288,72 @@ internal class MobilePointer(
         return (projected.x * 1_000_000).roundToInt().toUInt() to (projected.y * 1_000_000).roundToInt().toUInt()
     }
 
+    private fun direct(input: Controls, point: Pair<UInt, UInt>?, secondary: Boolean) {
+        if (point == null || !input.click(point, secondary)) return
+        focus = point.first.toDouble() / 1e6 to point.second.toDouble() / 1e6
+        if (inset > 0) updateKeyboard()
+    }
+
     fun activate(secondary: Boolean, input: Controls) {
         flush(input)
         val current = view ?: return
         when (mode) {
             Mode.INSPECT -> Unit
-            Mode.TOUCH -> input.click(point(current.width / 2, current.height / 2), secondary)
+            Mode.TOUCH -> direct(input, point(current.width / 2, current.height / 2), secondary)
             Mode.TRACKPAD -> input.relativeClick(secondary)
         }
     }
 
-    // Retain Android's Touch-mode hold gesture without interpreting a
-    // stationary finger during a pinch or a cancelled tap as a click.
     fun longPress(input: Controls?) {
         if (mode != Mode.TOUCH || fingers != 1 || moved || pinching || input?.interactive != true) return
         val target = point(x, y) ?: return
         cancel(input)
-        input.click(target, true)
+        direct(input, target, true)
     }
 
-    fun cancel(input: Controls?) {
+    // A double tap is a local command, including during Interactive. Defer
+    // the first click until it cannot be the start of zoom or collapse.
+    private data class Tap(
+        val time: Long, val x: Double, val y: Double, val count: Int,
+        val position: Pair<UInt, UInt>?, val mode: Mode, val input: Controls?, val grant: ULong?,
+    )
+
+    private val taps = Handler(Looper.getMainLooper())
+    private var pending: Tap? = null
+    private val click = Runnable { commitTap() }
+    private val timeout = ViewConfiguration.getDoubleTapTimeout().toLong()
+
+    private fun cancelTap() {
+        taps.removeCallbacks(click)
+        pending = null
+    }
+
+    fun commitTap() {
+        val tap = pending ?: return
+        cancelTap()
+        val input = tap.input ?: return
+        if (input.grant != tap.grant || !input.interactive || tap.mode != mode) return
+        if (mode == Mode.TOUCH) direct(input, tap.position, tap.count == 2)
+        else if (mode == Mode.TRACKPAD) input.relativeClick(tap.count == 2)
+    }
+
+    private fun tap(time: Long, n: Int, input: Controls?) {
+        val current = view ?: return
+        val first = pending
+        if (first != null && first.count == n && began - first.time in 0L..timeout &&
+            hypot(first.x - x, first.y - y) <= 36) {
+            cancelTap()
+            if (n == 2) collapse()
+            else if (current.scale != 1.0) select(ViewportMode.FIT, input)
+            else adjust(2.0, 0.0, 0.0)
+        } else {
+            commitTap()
+            pending = Tap(time, x, y, n, point(x, y), mode, input, input?.grant)
+            taps.postDelayed(click, timeout)
+        }
+    }
+
+    private fun finish(input: Controls?) {
         flush(input)
         if (dragging) input?.drag(false)
         dragging = false
@@ -191,7 +361,11 @@ internal class MobilePointer(
         moved = false
         pinching = false
         candidate = false
-        tapTime = null
+    }
+
+    fun cancel(input: Controls?) {
+        cancelTap()
+        finish(input)
     }
 
     fun event(e: MotionEvent, input: Controls?) {
@@ -209,9 +383,12 @@ internal class MobilePointer(
         when (e.actionMasked) {
             MotionEvent.ACTION_DOWN, MotionEvent.ACTION_POINTER_DOWN -> {
                 if (dragging || moved) return cancel(input)
-                candidate = n == 1 && mode == Mode.TRACKPAD && tapTime?.let { t - it in 0L..320L } == true &&
-                    hypot(dx, dy) <= 28
-                tapTime = null
+                val first = pending
+                // The second gesture may finish after the timeout. Hold
+                // the first click once its next down falls in the window.
+                if (first != null && t - first.time in 0L..timeout) taps.removeCallbacks(click)
+                candidate = n == 1 && mode == Mode.TRACKPAD && first?.count == 1 &&
+                    t - first.time in 0L..timeout && hypot(dx, dy) <= 28
                 fingers = n
                 began = t
                 initialSpan = distance
@@ -220,10 +397,13 @@ internal class MobilePointer(
                 if (n != fingers) return cancel(input)
                 if (abs(distance - initialSpan) > 4) pinching = true
                 if (!moved && !pinching && hypot(dx, dy) < 3) return
-                if (!moved && candidate) dragging = input?.drag(true) == true
+                if (!moved) {
+                    commitTap()
+                    if (candidate) dragging = input?.drag(true) == true
+                }
                 moved = true
                 when {
-                    mode == Mode.INSPECT || (n == 2 && (mode == Mode.TOUCH || pinching)) ->
+                    mode == Mode.INSPECT || (n == 2 && (mode == Mode.TOUCH || pinching || current.scale > 1)) ->
                         adjust(if (pinching && distance > 0 && span > 0) distance / span else 1.0, dx, dy)
                     n == 2 -> {
                         flush(input)
@@ -240,19 +420,16 @@ internal class MobilePointer(
                         target = input
                         frames.move(delta.x, delta.y)
                         cursor.move(delta.x, delta.y, width, width * current.videoHeight / current.videoWidth)
+                        follow()
                         paintCursor()
                         schedule()
                     }
                 }
             }
             MotionEvent.ACTION_POINTER_UP, MotionEvent.ACTION_UP -> {
-                val tap = !moved && fingers == n && t - began in 0L..449L && mode != Mode.INSPECT
-                cancel(input)
-                if (tap) {
-                    if (mode == Mode.TOUCH) point(x, y)?.let { input?.click(it, n == 2) }
-                    else input?.relativeClick(n == 2)
-                    if (n == 1) tapTime = t
-                }
+                val isTap = !moved && fingers == n && t - began in 0L..449L
+                finish(input)
+                if (isTap) tap(t, n, input) else cancelTap()
                 return // Any remaining finger must lift before a new gesture.
             }
             else -> return

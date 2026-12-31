@@ -14,6 +14,7 @@ public struct MobileGesture {
         case drag(Bool)
     }
     private var fingers = 0
+    private var zoomed = false
     private var mode = Mode.inspect
     private var start = CGPoint.zero, previous = CGPoint.zero
     private var lastTap: (CGPoint, Double)?
@@ -25,9 +26,10 @@ public struct MobileGesture {
         if points.count == 1 { return points[0] }
         return CGPoint(x: (points[0].x + points[1].x) / 2, y: (points[0].y + points[1].y) / 2)
     }
-    public mutating func begin(_ points: [CGPoint], time: Double, mode: Mode) -> [Action] {
+    public mutating func begin(_ points: [CGPoint], time: Double, mode: Mode, zoomed: Bool = false) -> [Action] {
         guard (1...2).contains(points.count), !drag, !moved else { return cancel() }
         self.mode = mode
+        self.zoomed = zoomed
         fingers = points.count
         began = time
         last = time
@@ -54,7 +56,7 @@ public struct MobileGesture {
         }
         moved = true
         let delta = CGPoint(x: p.x - previous.x, y: p.y - previous.y)
-        if mode == .inspect || (fingers == 2 && (mode == .touch || pinching)) {
+        if mode == .inspect || (fingers == 2 && (mode == .touch || pinching || zoomed)) {
             let factor = pinching && span > 0 && currentSpan > 0 ? currentSpan / span : 1
             actions.append(.pan(factor: factor, focus: previous, offset: CGSize(width: delta.x, height: delta.y)))
         } else if fingers == 2 {
@@ -69,9 +71,9 @@ public struct MobileGesture {
         span = currentSpan
         return actions
     }
-    public mutating func end(time: Double) -> [Action] {
+    public mutating func end(time: Double, includeInspectionTaps: Bool = false) -> [Action] {
         guard fingers > 0 else { return [] }
-        let tap = !moved && time - began < 0.45 && mode != .inspect
+        let tap = !moved && time - began < 0.45 && (mode != .inspect || includeInspectionTaps)
         let point = start, secondary = fingers == 2
         let release = cancel()
         if tap && !secondary { lastTap = (point, time) }

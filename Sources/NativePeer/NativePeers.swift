@@ -7,7 +7,7 @@ import TransportCore
 import NearviewCore
 #endif
 
-/// Kept out of the Network.framework viewer and protocol-only builds.
+/// Available to native Apple clients. Protocol-only builds keep the LAN fallback.
 public enum NativePeers {
     public static var engine: (any PeerEngine)? {
         #if NEARVIEW_NATIVE_PEER

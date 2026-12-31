@@ -310,8 +310,21 @@ public final class Publisher: @unchecked Sendable {
     }
 
     private func receive(_ p: Packet) throws {
+        // Stop closes admission and revokes input before it sends endSharing.
+        // Throwing from a late ACK, key or probe would tear down the feedback
+        // lane first and turn an explicit Stop into a retryable network loss.
+        guard !state.snapshot.closed else { return }
+        do {
+            try receiveWhileOpen(p)
+        } catch {
+            // Teardown may have cleared pending ACKs or blocked a reply
+            // while this packet was being processed. Live errors still fail.
+            if !state.snapshot.closed { throw error }
+        }
+    }
+
+    private func receiveWhileOpen(_ p: Packet) throws {
         let now = Mono.ns
-        guard !state.snapshot.closed else { throw Fault.closed }
         if p.kind == .hello || p.kind == .sharing {
             guard let link = state.snapshot.link, session == 0 else { throw Fault.state }
             let capabilities: Capabilities

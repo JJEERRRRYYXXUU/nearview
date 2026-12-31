@@ -125,7 +125,7 @@ for name, folder, bid in [
     products.append(product)
     deps = []
     frameworks = []
-    for lib in libraries + (["HostCore"] if bid == "host" else []) + (["NativePeer"] if bid != "viewer" else []):
+    for lib in libraries + (["HostCore"] if bid == "host" else []) + ["NativePeer"]:
         token = add(name + lib, "XCSwiftPackageProductDependency", package=local, productName=lib)
         deps.append(token)
         frameworks.append(add(name + lib + "link", "PBXBuildFile", productRef=token))

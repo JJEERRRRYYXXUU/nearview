@@ -1,3 +1,4 @@
+import struct
 import tempfile
 import unittest
 import zipfile
@@ -48,6 +49,38 @@ class PrivacyTests(unittest.TestCase):
         for path in ("../foo", "Payload/Test.app/embedded.mobileprovision", ".build/test", "a.local.xcconfig"):
             with self.assertRaises(ValueError):
                 validate_path(path, "test")
+
+    def test_compose_offsets_are_exempt_only_in_complete_dex_source_strings(self):
+        def dex(value, code=b"\0" * 6, section=0x2001, methods=16000):
+            data = bytearray(160)
+            data[:8] = b"dex\n039\0"
+            struct.pack_into("<III", data, 52, 112, 1, 108)
+            struct.pack_into("<I", data, 88, methods)
+            struct.pack_into("<I", data, 108, 160)
+            struct.pack_into("<I", data, 112, 2)
+            struct.pack_into("<HxxII", data, 116, section, 1, 144)
+            struct.pack_into("<HxxII", data, 128, 0x2002, 1, 160)
+            data[144:144 + len(code)] = code
+            return bytes(data) + bytes([len(value)]) + value + b"\0"
+
+        span = b"12345" + b"L6789"
+        location = b"*4@" + span
+        instruction = b"p" + b"@H.Tv"
+        inspect("fixture", dex(location, instruction))
+        inspect("fixture", dex(b"CC(Screen)P(1,0)" + location + b",5@99L2:Panel.kt#sk8"))
+        with self.assertRaises(ValueError):
+            inspect("source", location)
+        for section in (0x2002, 0x2003, 0x2004):
+            with self.assertRaises(ValueError):
+                inspect("fixture", dex(location, instruction, section=section))
+        with self.assertRaises(ValueError):
+            inspect("fixture", dex(location, instruction, methods=1))
+        for value in (span, b"X" + location, location + b" extra", instruction,
+                      b"C(" + span + b")1@123L4:Name.kt#xyz", b"a" + b"@example.org"):
+            with self.assertRaises(ValueError):
+                inspect("fixture", dex(value))
+        with self.assertRaises(ValueError):
+            inspect("fixture", dex(location, b"a" + b"@example.org"))
 
     def test_compressed_wrapper_and_android_members_scanned(self):
         with tempfile.TemporaryDirectory() as directory:

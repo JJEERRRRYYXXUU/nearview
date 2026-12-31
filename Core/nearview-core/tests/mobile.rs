@@ -140,3 +140,136 @@ fn drag_and_physical_key_releases_are_grant_scoped() {
         assert!(s.cutoff(why).is_empty());
     }
 }
+
+#[test]
+fn shared_preset_edge_and_keyboard_vectors() {
+    use nearview_core::viewport::Mode;
+    for row in vectors()["phoneViewport"].as_array().unwrap() {
+        let n = |key: &str| row[key].as_f64().unwrap();
+        let pair =
+            |key: &str| Point::new(row[key][0].as_f64().unwrap(), row[key][1].as_f64().unwrap());
+        let close = |p: Point, key: &str| {
+            let q = pair(key);
+            assert!(
+                (p.x - q.x).abs() < 1e-8 && (p.y - q.y).abs() < 1e-8,
+                "{key}: {p:?} != {q:?}"
+            );
+        };
+        let mode = match row["mode"].as_str().unwrap() {
+            "Fit" => Mode::Fit,
+            "Readable" => Mode::Readable,
+            "Actual" => Mode::Actual,
+            _ => unreachable!(),
+        };
+        let v = Viewport::new(pair("screen"), pair("video"), 1., Point::new(0., 0.))
+            .unwrap()
+            .preset(mode, n("density"))
+            .unwrap();
+        assert!((v.scale - n("scale")).abs() < 1e-8);
+        close(v.size, "size");
+        let focus = pair("focus");
+        close(v.follow(focus, 0.18).unwrap().pan, "follow");
+        let target = v.keyboard(n("inset"), n("density"), focus).unwrap();
+        close(target.pan, "keyboard");
+        assert_eq!(v.keyboard(0., n("density"), focus).unwrap(), v);
+        assert_eq!(target.step(v.pan, 16., n("density"), true).unwrap(), v);
+    }
+}
+
+#[test]
+fn pan_is_monotone_interruptible_and_independent_of_tick_rate() {
+    use nearview_core::viewport::Mode;
+    let zero = Point::new(0., 0.);
+    let v = Viewport::new(
+        Point::new(390., 844.),
+        Point::new(2476., 1600.),
+        2.,
+        Point::new(25., 0.),
+    )
+    .unwrap();
+    let target = v.keyboard(1164., 3., Point::new(0.6, 0.6)).unwrap();
+    let mid = v.step(target.pan, 16., 3., false).unwrap();
+    assert!(mid.pan.y < 0. && mid.pan.y > target.pan.y);
+    let halves = v
+        .step(target.pan, 8., 3., false)
+        .unwrap()
+        .step(target.pan, 8., 3., false)
+        .unwrap();
+    assert!((halves.pan.y - mid.pan.y).abs() < 1e-10);
+    let mut restore = mid;
+    for _ in 0..48 {
+        let next = restore.step(v.pan, 16., 3., false).unwrap();
+        assert!(next.pan.y >= restore.pan.y && next.pan.y <= 0.);
+        restore = next;
+    }
+    assert_eq!(restore, v);
+    assert_eq!(v.follow(Point::new(0.5, 0.5), 0.18).unwrap(), v);
+    let edge = v.follow(Point::new(1., 1.), 0.18).unwrap();
+    assert_eq!(edge.follow(Point::new(1., 1.), 0.18).unwrap(), edge);
+    let actual = v.preset(Mode::Actual, 3.).unwrap();
+    assert!((actual.size.x * 3. - 2476.).abs() < 1e-10);
+    assert!(v.preset(Mode::Actual, 0.).is_err());
+    assert!(v.keyboard(-1., 3., zero).is_err());
+    assert!(v.follow(zero, f64::NAN).is_err());
+    assert!(v.follow(Point::new(1.1, 0.), 0.18).is_err());
+    assert!(v.step(zero, -1., 3., false).is_err());
+}
+
+#[test]
+fn sticky_key_edges_and_compose_obey_the_grant_and_cutoffs() {
+    use nearview_core::typing::{compose, parts, sticky_tap, usage, Sticky};
+    assert_eq!(sticky_tap(false, false, 0), Sticky::Once);
+    assert_eq!(sticky_tap(true, false, 320), Sticky::Locked);
+    assert_eq!(sticky_tap(true, false, 321), Sticky::Off);
+    assert_eq!(sticky_tap(true, true, 50), Sticky::Off);
+    assert_eq!(usage("c"), Some(6));
+    assert_eq!(usage("C"), Some(6));
+    assert_eq!(usage("é"), None);
+    assert_eq!(
+        parts("A🦀\r\n中文\tβ").unwrap(),
+        ["A🦀", "\n", "中文", "\t", "β"]
+    );
+    let long = "é".repeat(511) + "🦀";
+    assert_eq!(parts(&long).unwrap().concat(), long);
+    assert_eq!(parts(&"a".repeat(8192)).unwrap().len(), 8);
+    for bad in ["", "a\u{0}b", &"\n".repeat(33), &"x".repeat(8193)] {
+        assert!(compose(bad).is_err());
+    }
+    let cmd = Control::Key(227);
+    for why in [
+        Cutoff::Background,
+        Cutoff::Pause,
+        Cutoff::Revoke,
+        Cutoff::Disconnect,
+        Cutoff::ScreenLock,
+        Cutoff::HostStop,
+        Cutoff::SendFailed,
+    ] {
+        let mut s = Sender::new(1, 3).unwrap();
+        let composed = compose("🙂\r\nx\tend").unwrap();
+        assert!(s.batch(&composed).is_err());
+        s.receive(
+            &Packet::new(
+                Kind::Grant,
+                1,
+                1,
+                [2u64.to_be_bytes(), 3u64.to_be_bytes()].concat(),
+            )
+            .unwrap(),
+        )
+        .unwrap();
+        s.batch(&[Action::Change(cmd, true)]).unwrap();
+        assert!(s.batch(&composed).is_err());
+        assert_eq!(s.chord(&[227, 6]).unwrap().len(), 2);
+        assert_eq!(s.release_held().unwrap().len(), 1);
+        let sent = s.batch(&composed).unwrap();
+        assert_eq!(sent.len(), 7);
+        for (packet, action) in sent.iter().zip(&composed) {
+            assert!(&Action::decode(packet, 2, 3).unwrap() == action);
+        }
+        assert!(s.held().is_empty());
+        s.batch(&[Action::Change(cmd, true)]).unwrap();
+        assert_eq!(s.cutoff(why), [cmd]);
+        assert!(s.held().is_empty() && s.batch(&composed).is_err());
+    }
+}

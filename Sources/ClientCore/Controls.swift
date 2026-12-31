@@ -10,10 +10,75 @@ import TransportCore
     @Published public private(set) var removalFailed = false
     public private(set) var identity: DeviceIdentity?
     @Published public private(set) var code = ""
-    @Published public private(set) var saved: Fingerprint?
+    @Published public private(set) var saved: Fingerprint? {
+        didSet {
+            guard let saved else { card = nil; return }
+            card = (try? vault.card(for: saved, direct: direct)) ?? SavedPeerCard(saved)
+        }
+    }
+    @Published private var card: SavedPeerCard?
+    public var lastRoute: TransportRoute? { card?.route }
+    public var savedAddress: String { card?.address ?? "" }
+    public var savedPort: UInt16 { card?.port ?? QUICLink.port }
+    public var savedName: String { card?.name ?? "" }
+
+    /// Restoring an existing pairing never creates identity material on first launch.
+    /// Keep routing and new enrollment actions disabled until the pin is rechecked.
+    public func restoreIfPaired() async {
+        guard !direct, !busy, saved == nil, identity == nil, !removalFailed else { return }
+        let pin: Fingerprint
+        do {
+            guard let stored = try vault.savedPeer() else { return }
+            pin = stored
+        } catch {
+            notice = "Unlock the Keychain to open saved devices."
+            return
+        }
+        restoring = true
+        defer { restoring = false }
+        do {
+            let local = try await vault.returningIdentity()
+            guard !Task.isCancelled, !direct, saved == nil, identity == nil,
+                try vault.savedPeer() == pin else { return }
+            loaded(local, peer: pin)
+        } catch {
+            if !Task.isCancelled { identityFailed() }
+        }
+    }
+
+    /// Only record an observed transport after the paired stream is live.
+    /// No invitations, direct endpoint records or relay origins enter the card.
+    public func rememberConnection(route: TransportRoute?, address: String = "", port: UInt16 = QUICLink.port) {
+        guard let saved, var next = card, !busy, !removalFailed else { return }
+        if let route { next.route = route }
+        if role != .host, !direct, LAN.validCandidate(address), port > 0 {
+            next.address = address
+            next.port = port
+        }
+        guard next != card else { return }
+        // Unavailable optional metadata must never interrupt a live session.
+        card = next
+        try? vault.saveCard(next, for: saved, direct: direct, using: engine)
+    }
+
+    @discardableResult public func rename(_ value: String) -> Bool {
+        let name = value.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard let saved, var next = card, !busy, !removalFailed,
+            !name.isEmpty, SavedPeerCard.validName(name)
+        else { return false }
+        next.name = name
+        do {
+            try vault.saveCard(next, for: saved, direct: direct, using: engine)
+            card = next
+            return true
+        } catch { return false }
+    }
     @Published public var peerText = ""
     @Published public var notice = ""
     @Published public var invitationText = ""
+    static let emptyCode = "Enter the pairing code from your Mac first."
+    static let invalidCode = "Invalid or expired code. Try a new one."
+    public var invitationError: Bool { notice == Self.invalidCode || notice == Self.emptyCode }
     @Published private(set) var invite: Invitation?
     @Published private(set) var candidate: Fingerprint?
     @Published private(set) var waiting = false
@@ -31,7 +96,7 @@ import TransportCore
     private var service: (any PairingEndpoint)?
     private var key: (any PeerSecret)?
     private var target: PeerTarget?
-    public var supportsDirect: Bool { engine != nil && role != .mac }
+    public var supportsDirect: Bool { engine != nil }
     public var localPin: Fingerprint? { direct ? key?.pin : identity?.pin }
     public var destination: String? { target?.record }
     private var peerPolicy: String {
@@ -192,7 +257,7 @@ import TransportCore
     }
 
     func joinDirect() {
-        guard !waiting, role == .phone, direct, let offer = directOffer, offer.valid,
+        guard !waiting, role != .host, direct, let offer = directOffer, offer.valid,
             let engine, let key, saved == nil, validPolicy, !removalFailed
         else { return }
         waiting = true
@@ -227,7 +292,8 @@ import TransportCore
     private var exchange: InvitationExchange?
     private var resolution: Task<Void, Never>?
     private var reviewExpiry: Task<Void, Never>?
-    public var busy: Bool { exchange != nil || service != nil || waiting || invite != nil || directOffer != nil }
+    @Published private var restoring = false
+    public var busy: Bool { restoring || exchange != nil || service != nil || waiting || invite != nil || directOffer != nil }
     public var canPair: Bool {
         !direct && !busy && !code.isEmpty && (try? Fingerprint(peerText)) != nil
             && (try? Fingerprint(peerText).display) != code
@@ -253,22 +319,25 @@ import TransportCore
                 return
             }
             let local = try vault.identity()
-            let peer = try vault.savedPeer()
-            identity = local
-            code = local.pin.display
-            saved = peer
-            notice = ""
-            loadFailed = false
-            removalFailed = false
-        } catch {
-            identity = nil
-            key = nil
-            target = nil
-            code = ""
-            saved = nil
-            loadFailed = true
-            notice = "Couldn’t open this device’s identity. Unlock the Keychain, check the date and try again."
-        }
+            loaded(local, peer: try vault.savedPeer())
+        } catch { identityFailed() }
+    }
+    private func loaded(_ local: DeviceIdentity, peer: Fingerprint?) {
+        identity = local
+        code = local.pin.display
+        saved = peer
+        notice = ""
+        loadFailed = false
+        removalFailed = false
+    }
+    private func identityFailed() {
+        identity = nil
+        key = nil
+        target = nil
+        code = ""
+        saved = nil
+        loadFailed = true
+        notice = "Couldn’t open this device’s identity. Unlock the Keychain, check the date and try again."
     }
     public func resetFailedIdentity() {
         guard loadFailed, identity == nil, saved == nil else { return }
@@ -316,6 +385,34 @@ import TransportCore
         invitationText = ""
         waiting = false
     }
+    /// A viewer can show both independently enrolled transport families at
+    /// once. Selecting a card reloads its identity and rechecks the pin.
+    public struct SavedMac: Equatable {
+        public let pin: Fingerprint
+        public let card: SavedPeerCard
+        public let direct: Bool
+    }
+    public func otherMac() -> SavedMac? {
+        guard role != .host, let engine else { return nil }
+        let pin: Fingerprint?
+        if direct { pin = try? vault.savedPeer() }
+        else { pin = try? vault.savedTarget(using: engine)?.pin }
+        guard let pin else { return nil }
+        let card = (try? vault.card(for: pin, direct: !direct)) ?? SavedPeerCard(pin)
+        return SavedMac(pin: pin, card: card, direct: !direct)
+    }
+    #if os(macOS)
+    public func createPairingCode(on route: LAN) {
+        guard role == .host, !busy, saved == nil, !removalFailed, validPolicy else { return }
+        if direct { startDirectPairing() }
+        else if !route.loopback { createInvitation(on: route) }
+        else {
+            notice = supportsDirect ? "Choose Direct P2P or a private network address to create a code."
+                : "Choose a private network address to create a code."
+        }
+    }
+    #endif
+
     func createInvitation(on route: LAN) {
         guard !direct, role == .host, !route.loopback, !busy, !removalFailed else { return }
         if identity == nil { load() }
@@ -392,7 +489,10 @@ import TransportCore
             let offer = try Invitation(trimmed)
             if direct { selectDirect(false) }
             if identity == nil { load() }
-            guard let identity, saved == nil else { return }
+            guard let identity, saved == nil else {
+                if saved != nil { notice = "Check the saved pairing before adding a Mac." }
+                return
+            }
             guard identity.pin != offer.host else { throw Fault.unauthorized }
             invite = offer
             notice = ""
@@ -404,7 +504,7 @@ import TransportCore
                 self.cancelInvitation()
                 self.notice = "Code expired. Create a new one on the Mac."
             }
-        } catch { notice = "Invalid or expired code. Create a new code on the host." }
+        } catch { notice = Self.invalidCode }
     }
     func requestPairing(setEndpoint: @escaping (String, UInt16) -> Void) {
         guard !waiting, role != .host, let offer = invite, let identity, saved == nil else { return }
@@ -465,12 +565,20 @@ public struct DevicePairing: View {
     private let revoke: () -> Void
     private let active: Bool
     private let route: LAN?
+    private let offersRelaySettings: Bool
+    private let offersInvitation: Bool
+    private let manualFocus: FocusState<Bool>.Binding?
+    @FocusState private var localFocus: Bool
     private let setEndpoint: ((String, UInt16) -> Void)?
     @State private var confirmReset = false
     public init(
         _ model: Pairing, active: Bool, route: LAN? = nil, setEndpoint: ((String, UInt16) -> Void)? = nil,
-        revoke: @escaping () -> Void
+        offersRelaySettings: Bool = true, offersInvitation: Bool = true,
+        manualFocus: FocusState<Bool>.Binding? = nil, revoke: @escaping () -> Void
     ) {
+        self.manualFocus = manualFocus
+        self.offersRelaySettings = offersRelaySettings
+        self.offersInvitation = offersInvitation
         self.route = route
         self.setEndpoint = setEndpoint
         self.model = model
@@ -480,7 +588,11 @@ public struct DevicePairing: View {
     private var peer: String { model.role == .host ? "viewer" : "host" }
     public var body: some View {
         VStack(alignment: .leading, spacing: 12) {
+            #if os(macOS)
+            let heading = model.saved == nil ? (model.role == .host ? "Pair a viewer" : "Verify your host") : "Paired \(peer)"
+            #else
             let heading = model.saved == nil ? "Device pairing" : "Paired \(peer)"
+            #endif
             ViewThatFits(in: .horizontal) {
                 HStack(spacing: 12) {
                     pairingTitle(heading).fixedSize()
@@ -492,12 +604,12 @@ public struct DevicePairing: View {
                     removeButton
                 }.frame(maxWidth: .infinity, alignment: .leading)
             }
-            if model.direct && !active
-                && (!model.busy || (model.role == .phone && model.directOffer != nil && !model.waiting))
+            if offersRelaySettings && model.direct && !active
+                && (!model.busy || (model.role != .host && model.directOffer != nil && !model.waiting))
             {
                 RelayPicker(model: model)
             }
-            if !active && !model.removalFailed && model.saved == nil {
+            if offersInvitation && !active && !model.removalFailed && model.saved == nil {
                 InvitationPanel(model: model, route: route, setEndpoint: setEndpoint)
             }
             if model.busy && model.saved == nil {
@@ -506,13 +618,18 @@ public struct DevicePairing: View {
                 Button("Retry removing device", role: .destructive, action: revoke)
             } else if model.direct && !model.code.isEmpty && model.saved == nil {
                 #if os(macOS)
-                Text("Scan the code once to pair your phone for Wi-Fi and cellular.")
+                Text(model.role == .host ? "Scan or paste the code on your viewer, then compare the fingerprints." : "Choose the QR image or paste your host’s pairing URI.")
                     .font(.callout).foregroundStyle(Color.nearviewDetail).fixedSize(horizontal: false, vertical: true)
                 #endif
             } else if model.code.isEmpty {
+                #if os(macOS)
+                Button("Open my device code", action: model.load)
+                    .help("Pair manually by comparing the device codes in person")
+                #else
                 Text("Already paired or using manual codes? Open this device’s code.")
                     .foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
                 Button("Open my device code", action: model.load).buttonStyle(.borderedProminent).controlSize(.large)
+                #endif
                 if model.loadFailed && !active {
                     Button("Reset this device code…", role: .destructive) { confirmReset = true }
                         .alert("Replace this device’s identity?", isPresented: $confirmReset) {
@@ -534,6 +651,7 @@ public struct DevicePairing: View {
                         #if os(iOS)
                         TextField("8 groups of 4 characters", text: $model.peerText, axis: .vertical)
                             .lineLimit(2...5).textInputAutocapitalization(.characters).keyboardType(.asciiCapable)
+                            .focused(manualFocus ?? $localFocus)
                             .textFieldStyle(.roundedBorder).font(.system(.body, design: .monospaced))
                             .autocorrectionDisabled().accessibilityLabel("\(peer.capitalized) device code")
                             .frame(minHeight: 44)
@@ -580,6 +698,9 @@ public struct DevicePairing: View {
     @ViewBuilder private var removeButton: some View {
         if model.saved != nil {
             Button("Remove device", role: .destructive, action: revoke)
+                #if os(iOS)
+                .frame(minHeight: 44).tint(.nearviewDisconnect).buttonStyle(.borderless)
+                #endif
                 .accessibilityHint("Ends the session and removes this pairing")
         }
     }
@@ -606,22 +727,24 @@ public struct DevicePairing: View {
 import AppKit
 public struct DesktopShell<Content: View, Actions: View>: View {
     let title: String, sub: String, icon: String, error: String
+    let liveViewer: Bool
     private let content: Content, actions: Actions
     public init(
-        _ title: String, subtitle: String, icon: String, error: String,
+        _ title: String, subtitle: String, icon: String, error: String, liveViewer: Bool = false,
         @ViewBuilder content: () -> Content, @ViewBuilder actions: () -> Actions
     ) {
         self.title = title
         sub = subtitle
         self.icon = icon
         self.error = error
+        self.liveViewer = liveViewer
         self.content = content()
         self.actions = actions()
     }
     public var body: some View {
         VStack(spacing: 0) {
             ScrollView {
-                VStack(alignment: .leading, spacing: 20) {
+                VStack(alignment: .leading, spacing: liveViewer ? 12 : 20) {
                     HStack(spacing: 16) {
                         Image(systemName: icon).font(.system(size: 26, weight: .medium))
                             .foregroundStyle(.white).frame(width: 54, height: 54)
@@ -629,12 +752,15 @@ public struct DesktopShell<Content: View, Actions: View>: View {
                             .accessibilityHidden(true)
                         VStack(alignment: .leading, spacing: 4) {
                             Text(title).font(.system(size: 22, weight: .semibold))
-                            Text(sub).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                                .fixedSize(horizontal: false, vertical: true).accessibilityAddTraits(.isHeader)
+                            Text(sub).foregroundStyle(Color.nearviewDetail).fixedSize(horizontal: false, vertical: true)
+                            if liveViewer {
+                                DesktopBadge("1 viewer connected", symbol: "person.fill", tone: .live)
+                            }
                         }
                     }
-                    Divider()
                     content
-                }.frame(maxWidth: 590, alignment: .leading).padding(.horizontal, 28).padding(.vertical, 24)
+                }.frame(maxWidth: 590, alignment: .leading).padding(.horizontal, 24).padding(.vertical, liveViewer ? 16 : 20)
                     .frame(maxWidth: .infinity)
             }
             Divider()

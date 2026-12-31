@@ -97,6 +97,7 @@ class MobileInputTest {
         input.reflect(7u, emptyList())
         pointer.mode(MobilePointer.Mode.TOUCH, input)
         tap(100, 300, 200)
+        pointer.commitTap()
         assertEquals("click", calls.single().first)
         assertEquals(625000, calls.single().second[1])
         pointer.layout(800, 800, size, true, input)
@@ -126,6 +127,7 @@ class MobileInputTest {
         send(410, add, 100 to 200, 300 to 200)
         send(420, remove, 100 to 200, 300 to 200)
         send(430, 1, 100 to 200)
+        pointer.commitTap()
         assertEquals(true, calls.single().second.last())
         send(500, 0, 100 to 200)
         send(510, add, 100 to 200, 300 to 200)
@@ -135,5 +137,137 @@ class MobileInputTest {
         assertEquals("pointerDelta", calls[1].first)
         assertEquals(listOf(12.0, -5.0, true), calls[1].second.drop(1))
         assertEquals(2, calls.size)
+    }
+
+    @Test fun portraitDefaultsLandscapeResetInsetsAndEdgeRetargetingShareProjection() {
+        var visible = DoubleArray(5)
+        val pointer = MobilePointer(3.0) { scale, x, y, w, h -> visible = doubleArrayOf(scale, x, y, w, h) }
+        val video = Dimensions(2476, 1600)
+        pointer.layout(1170, 2532, video, true, null)
+        assertEquals(ViewportMode.READABLE, pointer.preset)
+        assertEquals(2.0, visible[0], 1e-9)
+        assertEquals(2340.0, visible[3], 1e-8)
+        pointer.select(ViewportMode.ACTUAL, null)
+        assertEquals(2476.0, visible[3], 1e-7)
+        assertEquals(1600.0, visible[4], 1e-7)
+        pointer.mode(MobilePointer.Mode.TRACKPAD, null)
+        pointer.reconcile(SessionEvent.Cursor(986000u, 800000u, 1238u, 800u, 1u))
+        fun settle() = org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper())
+            .idleFor(java.time.Duration.ofMillis(620))
+        settle()
+        assertEquals((1170 - 2476) / 2.0, visible[1], 0.01)
+        assertFalse(CursorProjection().apply {
+            repeat(2) { reconcile(SessionEvent.Cursor(986000u, 800000u, 1238u, 800u, 1u), false) }
+        }.correcting)
+        val base = visible.copyOf()
+        pointer.keyboard(1200)
+        settle()
+        assertTrue(visible[2] < base[2])
+        val shifted = visible.copyOf()
+        pointer.keyboard(1300)
+        pointer.keyboard(1200)
+        settle()
+        assertArrayEquals(shifted, visible, 1e-6)
+        pointer.keyboard(0)
+        settle()
+        assertArrayEquals(base, visible, 1e-6)
+        pointer.keyboard(1300)
+        settle()
+        pointer.keyboard(0)
+        org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper()).idleFor(java.time.Duration.ofMillis(48))
+        pointer.keyboard(950)
+        org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper()).idleFor(java.time.Duration.ofMillis(32))
+        pointer.keyboard(0)
+        settle()
+        assertArrayEquals("Rapid re-open changed the rest offset", base, visible, 1e-6)
+        pointer.keyboard(1300)
+        settle()
+        pointer.keyboard(0)
+        pointer.clear()
+        settle()
+        assertArrayEquals("Revocation interrupted keyboard restoration", base, visible, 1e-6)
+        pointer.layout(2532, 1170, video, false, null)
+        assertEquals(ViewportMode.FIT, pointer.preset)
+        assertEquals(1.0, visible[0], 0.0)
+        assertEquals(1170.0, visible[4], 1e-7)
+    }
+
+    @Test fun displayTicksConvergeOnceAndDisabledAnimationsSnapImmediately() {
+        val previous = android.animation.ValueAnimator.getDurationScale()
+        val offsets = mutableListOf<Double>()
+        val pointer = MobilePointer(1.0) { _, _, y, _, _ -> offsets += y }
+        val looper = org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper())
+        try {
+            android.animation.ValueAnimator.setDurationScale(1f)
+            pointer.layout(390, 844, Dimensions(2476, 1600), true, null)
+            val origin = offsets.single()
+            pointer.keyboard(350)
+            looper.idleFor(java.time.Duration.ofMillis(640))
+            assertTrue("Expected an intermediate offset", offsets.size > 2)
+            val frames = offsets.size
+            val target = offsets.last()
+            assertTrue(target < origin)
+            assertTrue(offsets.zipWithNext().all { (a, b) -> b <= a })
+            looper.idleFor(java.time.Duration.ofMillis(160))
+            assertEquals("No idle render work after convergence", frames, offsets.size)
+            android.animation.ValueAnimator.setDurationScale(0f)
+            pointer.keyboard(0)
+            assertEquals(origin, offsets.last(), 1e-9)
+            pointer.keyboard(350)
+            assertEquals(target, offsets.last(), 1e-9)
+            looper.idleFor(java.time.Duration.ofMillis(160))
+            assertEquals("One render per reduced-motion update", frames + 2, offsets.size)
+        } finally {
+            pointer.clear()
+            android.animation.ValueAnimator.setDurationScale(previous)
+        }
+    }
+
+    @Test fun doubleTapsAreLocalAndExpiredTapsCannotCrossGrants() {
+        val calls = mutableListOf<String>()
+        val wire = Proxy.newProxyInstance(javaClass.classLoader, arrayOf(SessionInterface::class.java)) { _, method, _ ->
+            calls += method.name
+            null
+        } as SessionInterface
+        val input = Controls(wire).apply { reflect(12uL, emptyList()) }
+        var collapsed = false
+        var scale = 0.0
+        val pointer = MobilePointer(1.0) { z, _, _, _, _ -> scale = z }
+        pointer.collapse = { collapsed = !collapsed }
+        pointer.layout(390, 820, Dimensions(2476, 1600), true, input)
+        pointer.mode(MobilePointer.Mode.TOUCH, input)
+        fun send(t: Long, action: Int, count: Int) {
+            val ids = Array(count) { id -> MotionEvent.PointerProperties().apply { this.id = id } }
+            val coords = Array(count) { i -> MotionEvent.PointerCoords().apply { x = 130f + i * 90; y = 410f } }
+            val event = MotionEvent.obtain(0L, t, action, count, ids, coords, 0, 0, 1f, 1f, 0, 0,
+                android.view.InputDevice.SOURCE_TOUCHSCREEN, 0)
+            try { pointer.event(event, input) } finally { event.recycle() }
+        }
+        fun tap(t: Long, count: Int) {
+            send(t, MotionEvent.ACTION_DOWN, 1)
+            if (count == 2) {
+                send(t + 8, MotionEvent.ACTION_POINTER_DOWN or 256, 2)
+                send(t + 18, MotionEvent.ACTION_POINTER_UP or 256, 2)
+            }
+            send(t + 25, MotionEvent.ACTION_UP, 1)
+        }
+        tap(0, 1)
+        tap(80, 1)
+        assertEquals(1.0, scale, 0.0)
+        tap(180, 2)
+        tap(280, 2)
+        assertTrue(collapsed)
+        tap(400, 2)
+        send(680, MotionEvent.ACTION_DOWN, 1)
+        send(688, MotionEvent.ACTION_POINTER_DOWN or 256, 2)
+        // The timeout elapsed while the second gesture was still down.
+        org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper()).idleFor(java.time.Duration.ofMillis(350))
+        send(775, MotionEvent.ACTION_POINTER_UP or 256, 2)
+        send(780, MotionEvent.ACTION_UP, 1)
+        assertFalse(collapsed)
+        tap(850, 1)
+        input.reflect(16uL, emptyList())
+        pointer.commitTap()
+        assertTrue(calls.isEmpty())
     }
 }

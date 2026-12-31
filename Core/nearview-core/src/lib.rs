@@ -14,6 +14,7 @@ pub mod quality;
 pub mod session;
 mod stats;
 pub mod transport;
+pub mod typing;
 pub mod viewport;
 pub mod wire;
 

@@ -20,7 +20,15 @@ private final class RecordedInput: InputInjector {
     }
     var clean: Bool {
         let events = log.snapshot
-        return events.count == 4 && events.prefix(2) == [.key(227, true), .button(.primary, true)]
+        // The phone drives the real proxy against this recording injector.
+        // Check the exact ordering, one-shot unlatch and dismissal release
+        // before the legacy drag + sticky teardown check on every return.
+        let sent: [Injection] = [
+            .key(227, true), .key(6, true), .key(6, false), .key(227, false),
+            .text("é漢🎹"), .key(40, true), .key(40, false), .key(224, true), .key(224, false),
+            .key(227, true), .button(.primary, true),
+        ]
+        return events.count == sent.count + 2 && events.starts(with: sent)
             && Set(events.suffix(2).map { $0 == .key(227, false) ? 1 : $0 == .button(.primary, false) ? 2 : 0 }) == [1, 2]
     }
 }
