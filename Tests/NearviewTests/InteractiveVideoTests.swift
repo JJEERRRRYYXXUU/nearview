@@ -10,6 +10,22 @@ import Testing
 @testable import TransportCore
 @testable import Verification
 
+/// Feed the same 60 Hz timeline as the strict synthetic capture clock.
+/// Coalesced sleeps can otherwise deliver a burst of input after a long
+/// gap on a background test runner. Never block the main actor or skip a tick.
+@MainActor private func parityTick(at target: UInt64) async throws {
+    while Mono.ns < target {
+        try Task.checkCancellation()
+        let wake = DispatchSource.makeTimerSource(flags: .strict, queue: .global(qos: .userInteractive))
+        await withCheckedContinuation { (done: CheckedContinuation<Void, Never>) in
+            wake.setEventHandler { done.resume() }
+            wake.schedule(deadline: .init(uptimeNanoseconds: target), leeway: .microseconds(100))
+            wake.activate()
+        }
+        wake.cancel()
+    }
+}
+
 private final class ParityMouse: InputInjector {
     let position = Locked(0.0)
     let reads = Locked([UInt64]())
@@ -132,6 +148,13 @@ extension VerificationTests {
 
     @MainActor private func compareVideo(_ pair: PairedSockets, route: TransportRoute,
                                          approve: Bool = true, delayACK: Bool = false) async throws {
+        // Keep the view-only reference and every input phase under the
+        // same scheduling policy. End the activity even on a thrown check.
+        let process = ProcessInfo.processInfo
+        let measurement = process.beginActivity(
+            options: [.userInitiatedAllowingIdleSystemSleep, .latencyCritical],
+            reason: "Measure live 60 Hz capture, input and decode on a common clock")
+        defer { process.endActivity(measurement) }
         let listener = try await CellularListener(pair.listen(), datagrams: true, route: route)
         let host = ArmedHost(direct: listener)
         defer { host.stop() }
@@ -211,8 +234,7 @@ extension VerificationTests {
             if approve && name == "idle" { try bridge.enableFromLocalAction() }
             for n in 1...ticks {
                 let next = start + UInt64(n) * 1_000_000_000 / 60
-                let now = Mono.ns
-                if next > now { try await Task.sleep(nanoseconds: next - now) }
+                try await parityTick(at: next)
                 if approve && name == "moving" { remote.delta(x: 1, y: 0) }
                 if approve && name == "trackpad" { try trackpadTick(n) }
                 minimum = min(minimum, publisher.targetKbps)
@@ -241,7 +263,8 @@ extension VerificationTests {
             try $0.report(route: route, tx: tx, rx: rx, syncIDs: ids, pictureBytes: sizes)
         }
         print("Parity tail", route == .direct ? "direct" : "relay", "config", channel.configs.snapshot - initialConfigs,
-              "IDR", ids.count - initialSyncs, "target", publisher.targetKbps)
+              "IDR", ids.count - initialSyncs, "target", publisher.targetKbps,
+              "recoveries", tx.total(.recoveryRequested), "encoder skips", tx.total(.encoderSkipped))
         // Per-frame timing has scheduling noise. Bound regressions separately
         // from the exact admission invariants checked by deterministic tests.
         #expect(startingRate == 7000)
@@ -288,8 +311,7 @@ extension VerificationTests {
         let start = Mono.ns
         for n in 1...more {
             let target = start + UInt64(n) * 1_000_000_000 / 60
-            let now = Mono.ns
-            if target > now { try await Task.sleep(nanoseconds: target - now) }
+            try await parityTick(at: target)
             remote.delta(x: 1, y: 0)
         }
         #expect(remote.sequence([.key(225, true), .key(225, false)]))
