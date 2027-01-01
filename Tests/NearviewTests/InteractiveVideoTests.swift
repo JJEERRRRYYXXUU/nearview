@@ -56,6 +56,7 @@ private struct ParityWindow {
     let minimumKbps, datagrams, cursorReads, cursorPackets: Int
     let widths: Set<Int>
     struct Results {
+        let phase: String
         let encode, decode, latency, depth: Double
         let frames, syncs, flight: Int
     }
@@ -99,7 +100,7 @@ private struct ParityWindow {
             try #require((0...1).contains(active))
         }
         area += UInt64(active) * (end - last)
-        let result = try Results(encode: median(work, encoded), decode: median(arrivals, decoded),
+        let result = try Results(phase: name, encode: median(work, encoded), decode: median(arrivals, decoded),
                                  latency: median(captures, decoded), depth: Double(area) / Double(end - start),
                                  frames: frames.count, syncs: syncIDs.intersection(frames).count, flight: flight)
         // A retry can encode one source ID more than once. Count only the
@@ -114,10 +115,13 @@ private struct ParityWindow {
             try #require(delivered == finalSizes[id])
             bytes += delivered
         }
+        let admission = try median(captures, work)
+        let transfer = try median(encoded, arrivals)
         let payloadKbps = Int(Double(bytes) * 8_000_000 / Double(end - start))
         print("Parity", route == .direct ? "direct" : "relay", name, "width", widths.sorted(),
               "kbps", minimumKbps, "IDR", result.syncs, "flight", flight, "depth", result.depth,
               "frames", result.frames, "encode", result.encode, "decode", result.decode, "F1-F9", result.latency,
+              "F1-F3", admission, "F4-F8", transfer,
               "payload", payloadKbps, "datagrams", datagrams, "reads", cursorReads, "cursor", cursorPackets)
         return result
     }
@@ -125,29 +129,37 @@ private struct ParityWindow {
 
 extension VerificationTests {
     @Test(.enabled(if: NativePeers.engine != nil)) @MainActor func interactiveVideoParity() async throws {
-        let pair = try await PairedSockets.make()
-        for route in [TransportRoute.direct, .relay] {
-            try await compareVideo(pair, route: route)
-        }
+        try await compareVideo(route: .direct)
     }
 
-    /// Repeat the very same timeline without a grant. Content complexity
-    /// and encoder warm-up affect payload size even at a constant target.
     @Test(.enabled(if: NativePeers.engine != nil)) @MainActor func viewOnlyVideoControl() async throws {
-        let pair = try await PairedSockets.make()
-        for route in [TransportRoute.direct, .relay] {
-            try await compareVideo(pair, route: route, approve: false)
-        }
+        try await compareVideo(route: .relay)
     }
 
     @Test(.enabled(if: NativePeers.engine != nil)) @MainActor func delayedApplicationACKsDoNotCutVideoRate() async throws {
-        let pair = try await PairedSockets.make()
-        try await compareVideo(pair, route: .relay, delayACK: true)
-        try await compareVideo(pair, route: .relay, approve: false, delayACK: true)
+        try await compareVideo(route: .relay, delayACK: true)
     }
 
-    @MainActor private func compareVideo(_ pair: PairedSockets, route: TransportRoute,
-                                         approve: Bool = true, delayACK: Bool = false) async throws {
+    // Match the same elapsed phase of the same scrolling desktop. Hardware
+    // encode time can change late in *both* runs even with no input at all.
+    // Admission, format, quality, recovery and lease checks apply in each run.
+    @MainActor private func compareVideo(route: TransportRoute, delayACK: Bool = false) async throws {
+        let pair = try await PairedSockets.make()
+        let control = try await runVideo(pair, route: route, approve: false, delayACK: delayACK)
+        let active = try await runVideo(pair, route: route, approve: true, delayACK: delayACK)
+        try #require(control.count == 4 && active.count == 4)
+        for (reference, report) in zip(control, active) {
+            print("Parity delta", report.phase, "F1-F9", report.latency - reference.latency,
+                  "encode", report.encode - reference.encode, "decode", report.decode - reference.decode)
+            #expect(reference.phase == "control-" + report.phase)
+            #expect(report.latency < reference.latency + 15)
+            #expect(report.encode < reference.encode + 5)
+            #expect(report.decode < reference.decode + 3)
+        }
+    }
+
+    @MainActor private func runVideo(_ pair: PairedSockets, route: TransportRoute,
+                                     approve: Bool, delayACK: Bool) async throws -> [ParityWindow.Results] {
         // Keep the view-only reference and every input phase under the
         // same scheduling policy. End the activity even on a thrown check.
         let process = ProcessInfo.processInfo
@@ -197,8 +209,32 @@ extension VerificationTests {
         }
         let publisher = try #require(host.viewer)
         let bridge = try #require(control.snapshot)
+        // WAN timestamps advance per coded picture, not per desktop tick.
+        // Observe one second of codec time before comparing input modes.
+        // A cold encoder can exceed its peak hint even on an unloaded path.
+        // Require an actual oversized attempt for any startup recovery and
+        // forbid a second one, a rate cut or a format change.
+        let budget = WANBudget(kbps: WANBudget.initialKbps)
+        let firstConfig = channel.configs.snapshot
+        try await until("parity codec startup") { rx.total(.decoded) >= spec.fps }
+        let startup = tx.samples
+        let recoveries = startup.indices.filter { startup[$0].stage == .recoveryRequested }
+        #expect(recoveries.count <= 1)
+        for index in recoveries {
+            let previous = try #require(startup[..<index].last {
+                $0.stage == .codedAttemptBytes || $0.stage == .f4 || $0.stage == .f3
+            })
+            let bytes = try #require(previous.count)
+            #expect(previous.stage == .codedAttemptBytes && bytes > budget.pictureBytes)
+            print("Startup prediction rejected", bytes, "limit", budget.pictureBytes)
+        }
+        #expect(startup.filter { $0.stage == .wanBudget }.allSatisfy { $0.count == budget.windowBytes })
+        #expect(channel.pictureBytes.snapshot.values.allSatisfy { $0 <= budget.pictureBytes })
+        #expect(widths.snapshot == [spec.width])
         let initialConfigs = channel.configs.snapshot
         let initialSyncs = channel.syncs.snapshot.count
+        #expect(initialConfigs == firstConfig && initialConfigs == 1)
+        #expect(initialSyncs == 1 + recoveries.count)
         let startingRate = publisher.targetKbps
         let ticks = 90
         var phases = [ParityWindow](), pictures = [RawFrame]()
@@ -222,6 +258,23 @@ extension VerificationTests {
                 try #require(remote.trackpad(payload, expected: lease))
             }
         }
+        if delayACK {
+            // Keep a full healthy 90-tick interval for rate and codec checks.
+            // Then change just the ACK delay. Measure the View Only reference
+            // under exactly the same feedback conditions as every input phase.
+            let before = rx.total(.decoded)
+            let start = Mono.ns
+            var minimum = startingRate
+            for n in 1...ticks {
+                try await parityTick(at: start + UInt64(n) * 1_000_000_000 / 60)
+                minimum = min(minimum, publisher.targetKbps)
+            }
+            #expect(rx.total(.decoded) >= before + 10)
+            #expect(widths.snapshot == [spec.width])
+            #expect(minimum == startingRate && listener.slowACK.count == 0)
+            #expect(channel.syncs.snapshot.count == initialSyncs && channel.configs.snapshot == initialConfigs)
+            listener.slowACK.start()
+        }
         // Repeat the same moving source timeline in the View Only control.
         // Exercise the actual recognizer, fenced stream and host input queue.
         for name in ["view", "idle", "moving", "trackpad"] {
@@ -230,7 +283,7 @@ extension VerificationTests {
             widths.withLock { $0.removeAll() }
             var minimum = publisher.targetKbps
             let start = Mono.ns
-            if delayACK && name == "idle" { listener.slowACK.withLock { $0 = true } }
+            let priorACKs = listener.slowACK.count
             if approve && name == "idle" { try bridge.enableFromLocalAction() }
             for n in 1...ticks {
                 let next = start + UInt64(n) * 1_000_000_000 / 60
@@ -239,6 +292,9 @@ extension VerificationTests {
                 if approve && name == "trackpad" { try trackpadTick(n) }
                 minimum = min(minimum, publisher.targetKbps)
             }
+            let delayed = listener.slowACK.count - priorACKs
+            #expect(delayACK ? delayed > 0 : delayed == 0)
+            if delayACK { print("Delayed video ACKs", name, delayed) }
             #expect(remote.interactive == (approve && name != "view"))
             pictures.append(try #require(latest.snapshot))
             phases.append(ParityWindow(name: approve ? name : "control-" + name, start: start, end: Mono.ns, minimumKbps: minimum,
@@ -265,11 +321,11 @@ extension VerificationTests {
         print("Parity tail", route == .direct ? "direct" : "relay", "config", channel.configs.snapshot - initialConfigs,
               "IDR", ids.count - initialSyncs, "target", publisher.targetKbps,
               "recoveries", tx.total(.recoveryRequested), "encoder skips", tx.total(.encoderSkipped))
-        // Per-frame timing has scheduling noise. Bound regressions separately
-        // from the exact admission invariants checked by deterministic tests.
+        // Timing is compared with the matching control after both complete.
         #expect(startingRate == 7000)
         #expect(channel.configs.snapshot == initialConfigs)
         #expect(ids.count == initialSyncs)
+        #expect(tx.total(.recoveryRequested) == recoveries.count)
         let expectedCounts = [0, 0, approve ? ticks : 0, 0]
         #expect(phases.map(\.datagrams) == expectedCounts)
         #expect(phases[1].cursorReads == 0 && phases[1].cursorPackets == 0)
@@ -281,9 +337,6 @@ extension VerificationTests {
             #expect(phase.minimumKbps == startingRate)
             #expect(report.flight <= 2 && report.depth <= 1)
             #expect(report.syncs == 0)
-            #expect(report.latency < reports[0].latency + 15)
-            #expect(report.encode < reports[0].encode + 5)
-            #expect(report.decode < reports[0].decode + 3)
         }
         // Measure one retained decoder output per window against its own
         // exact synthetic source, off the timed streaming path. No image files.
@@ -299,7 +352,7 @@ extension VerificationTests {
         #expect(scores.allSatisfy { $0.ssim >= scores[0].ssim - 0.04 })
         guard approve else {
             #expect(!bridge.interactive && !remote.interactive && sink.reads.snapshot.isEmpty)
-            return
+            return reports
         }
 
         // A stationary display must stay idle during relative input. On the
@@ -351,6 +404,7 @@ extension VerificationTests {
         #expect(bridge.interactive && remote.interactive)
         bridge.revoke(.local)
         try await until("parity revoked") { !remote.hostInteractiveAuthorized }
+        return reports
     }
 }
 #endif

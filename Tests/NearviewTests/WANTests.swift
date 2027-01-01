@@ -331,6 +331,27 @@ extension VerificationTests {
         #expect(seen.snapshot == [1, 101, 102] && trace.total(.displayFallback) == 1)
         pending.snapshot?(true)
     }
+    @Test func oversizedMotionCannotBorrowRecoveryCredit() throws {
+        // Observed on a moving 2476 × 1600 desktop before any input or ACK delay.
+        let budget = WANBudget(kbps: 7000)
+        let spec = try VideoSpec(width: 2476, height: 1600, fps: 60, mbps: 20)
+        let frame = try SyntheticFrameSource(spec).frame(id: 92)
+        var tuning = EncoderTuning()
+        tuning.wanBudget = budget
+        let encoder = try VideoEncoder(spec, tuning: tuning)
+        var pacer = VideoPacer()
+        #expect(budget.pictureBytes == 104_400)
+        for size in [budget.pictureBytes, budget.pictureBytes + 1, 105_896] {
+            let unit = try AccessUnit(id: frame.id, sync: false, bytes: oversizeP(size - 5), hevc: false)
+            let result = try BoundedVideo.fit(unit, frame: frame, encoder: encoder, budget: budget, refinement: false)
+            let fits = size <= budget.pictureBytes
+            #expect(unit.bytes.count == size)
+            #expect((result?.bytes == unit.bytes) == fits)
+            #expect(budget.admits(bytes: size, outstanding: 0) == fits)
+            #expect((pacer.creditTime(bytes: size, budget: budget, at: 0) != nil) == fits)
+        }
+    }
+
     @Test func wanEncoderLimits() throws {
         for preset in [MediaPreset.h264Realtime, .hevcRealtime] {
             let spec = try VideoSpec(preset: preset)

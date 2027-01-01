@@ -10,6 +10,21 @@ import Testing
 @testable import TransportCore
 @testable import Verification
 
+/// An impairment belongs to the transport fixture, independent of the
+/// permission state. Count applications on the reader that sets the deadline.
+final class ApplicationACKDelay: Sendable {
+    private let delayed = Locked<Int?>(nil)
+    func start() { delayed.withLock { $0 = 0 } }
+    var count: Int { delayed.snapshot ?? 0 }
+    func apply(to data: Data) -> Bool {
+        guard delayed.snapshot != nil,
+            let h = try? Packet.parseHeader(data.prefix(Packet.header)), h.0 == .ack
+        else { return false }
+        delayed.withLock { $0 = ($0 ?? 0) + 1 }
+        return true
+    }
+}
+
 /// Propagation sits after a real authenticated iroh connection. Read ahead
 /// so a 25 ms delay in each direction adds RTT without serializing frames.
 /// Every fifth pointer update is lost. A reliable stream pays one extra
@@ -18,7 +33,7 @@ private final class Transit: @unchecked Sendable {
     private let condition = NSCondition()
     private var fifo = [(at: UInt64, data: Data)]()
     private var started = false, closed = false
-    func next(delay: UInt64, reliableLoss: Bool, slowACK: Locked<Bool>? = nil,
+    func next(delay: UInt64, reliableLoss: Bool, slowACK: ApplicationACKDelay? = nil,
               read: @escaping @Sendable () throws -> Data) throws -> Data {
         condition.lock()
         if !started {
@@ -28,7 +43,7 @@ private final class Transit: @unchecked Sendable {
                 var moves = 0
                 while let data = try? read() {
                     var at = Mono.ns + delay
-                    if slowACK?.snapshot == true, let h = try? Packet.parseHeader(data.prefix(Packet.header)), h.0 == .ack {
+                    if slowACK?.apply(to: data) == true {
                         // Delay application feedback only. Keep the actual
                         // QUIC path, video delivery and pointer lane unchanged.
                         at += 30_000_000
@@ -88,10 +103,10 @@ final class Cellular: DirectTransport, @unchecked Sendable {
     var peer: Fingerprint { channel.peer }
     private let lanes = (0..<5).map { _ in Transit() }
     private let hostOnly: Bool
-    private let slowACK: Locked<Bool>?
+    private let slowACK: ApplicationACKDelay?
     private var transitNS: UInt64 { hostOnly ? 50_000_000 : 25_000_000 }
     init(_ channel: any DirectTransport, datagrams: Bool, hostOnly: Bool = false,
-         route: TransportRoute = .direct, slowACK: Locked<Bool>? = nil) {
+         route: TransportRoute = .direct, slowACK: ApplicationACKDelay? = nil) {
         self.slowACK = slowACK
         self.route = route
         self.channel = channel
@@ -151,7 +166,7 @@ final class CellularListener: DirectListener {
     let route: TransportRoute
     let datagrams: Bool
     let hostOnly: Bool
-    let slowACK = Locked(false)
+    let slowACK = ApplicationACKDelay()
     // The native Rust viewer owns its transport, so inject that test’s
     // entire 50 ms round trip at the host's receive boundary.
     init(_ base: any DirectListener, datagrams: Bool, hostOnly: Bool = false, route: TransportRoute = .direct) {
