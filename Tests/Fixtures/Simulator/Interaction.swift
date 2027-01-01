@@ -93,7 +93,8 @@ private final class TouchSink: InputInjector {
     }
     func grant(_ model: PhoneModel) {
         sender.setGeometry(12)
-        try! sender.receive(Packet(.pipeline, session: 11, id: 1, body: trace.features.pipeline.local().wire))
+        try! sender.receive(Packet(.pipeline, session: 11, id: PipelineSample.middleButtonReply | 1,
+                                   body: trace.features.pipeline.local().wire))
         let grant = try! authority.enableLocally(now: time, permitted: true)
         try! sender.receive(grant)
         var token = Reader(grant.body)
@@ -112,6 +113,57 @@ private final class TouchSink: InputInjector {
             input.releaseLocal()
         }
     }
+    @Published var hardwareResult = ""
+    private var keyOffset = 0
+    func verifyPress() {
+        let sent = sink.received.dropFirst(keyOffset)
+        let shift = sent.contains(.key(225, true)) || sent.contains(.key(229, true))
+        hardwareResult = shift && sent.contains(.key(79, true)) && sent.contains(.key(79, false))
+            && authority.held == 0 ? "External key delivered" : "External key missing"
+    }
+    func exerciseHardware(_ model: PhoneModel) {
+        let input = model.input
+        guard let pad = input.pad, pad.isFirstResponder, !input.keyboardOpen,
+              pad.gestureRecognizers?.contains(where: { $0 is UIHoverGestureRecognizer }) == true,
+              pad.gestureRecognizers?.contains(where: { ($0 as? UIPanGestureRecognizer)?.allowedScrollTypesMask == .all }) == true
+        else { hardwareResult = "Missing hardware responder"; return }
+        let center = CGPoint(x: pad.bounds.midX, y: pad.bounds.midY)
+        let right = CGPoint(x: center.x + pad.viewport.frame.width * 0.25, y: center.y)
+        let origin = sink.received.count
+        pad.devicePointer(at: CGPoint(x: -12, y: -12), buttons: 1)
+        guard sink.received.count == origin else { hardwareResult = "Letterbox click"; return }
+        for _ in 0..<12 { pad.devicePointer(at: center) }
+        pad.devicePointer(at: right)
+        pad.flush()
+        guard sink.received.count == origin + 1, case .absolute(let target) = sink.received.last,
+              abs(target.x - 0.75) < 0.0001, abs(target.y - 0.5) < 0.0001 else {
+            hardwareResult = "Missed projected hover"; return
+        }
+        for mask in [1, 2, 4] {
+            pad.devicePointer(at: center, buttons: mask)
+            pad.devicePointer(at: right)
+            pad.devicePointer(at: CGPoint(x: -12, y: 0), buttons: 0)
+        }
+        pad.devicePointer(at: center, wheel: CGPoint(x: 2, y: -15))
+        for usage: UInt16 in [41, 43, 79, 80, 81, 82, 58, 69] {
+            input.handleKey(usage, flags: [], down: true)
+            input.handleKey(usage, flags: [], down: false)
+        }
+        input.handleKey(4, flags: [.command, .alternate, .control, .shift], down: true)
+        pad.devicePointer(at: center, buttons: 1)
+        guard authority.held == 6 else { hardwareResult = "Missing held chord"; return }
+        input.releaseLocal()
+        let buttons = sink.received.compactMap { event -> ButtonID? in
+            if case .button(let b, true) = event { return b }
+            return nil
+        }
+        guard authority.held == 0, buttons == [.primary, .secondary, .middle, .primary],
+              sink.received.contains(.scroll(2, -15)), sink.received.contains(.key(69, false)),
+              !input.keyboardOpen else { hardwareResult = "Hardware cleanup failed"; return }
+        keyOffset = sink.received.count
+        hardwareResult = "Hardware verified"
+    }
+
     func verify(_ model: PhoneModel) {
         if ProcessInfo.processInfo.arguments.contains("--dock") {
             // No remote clicks from either the chord, edge handle or any dock button.
@@ -294,6 +346,21 @@ private struct CursorFixture: View {
                         }
                     }
                     .overlay(alignment: .top) {
+                        if ProcessInfo.processInfo.arguments.contains("--tablet") && model.interactive {
+                            if session.hardwareResult.isEmpty {
+                                Button { session.exerciseHardware(model) } label: {
+                                    Text("Check hardware input").foregroundStyle(.white)
+                                        .frame(minHeight: 44).contentShape(Rectangle())
+                                }.buttonStyle(.plain)
+                            } else if session.hardwareResult == "Hardware verified" {
+                                Button { session.verifyPress() } label: {
+                                    Text(session.hardwareResult).foregroundStyle(.white)
+                                        .frame(minHeight: 44).contentShape(Rectangle())
+                                }.buttonStyle(.plain)
+                            } else {
+                                Text(session.hardwareResult).foregroundStyle(.white)
+                            }
+                        }
                         if ProcessInfo.processInfo.arguments.contains("--dock") && model.interactive {
                             CursorFixture(input: model.input, dock: model.input.dock)
                         }

@@ -1,6 +1,6 @@
 # Nearview
 
-**Nearview v0.4-dev** shares one Mac window or display at a time with one viewer. The latest private release remains v0.3.0. Connect an iPhone or the native [Android preview](Apps/AndroidViewer/README.md) over Wi-Fi or cellular with **Direct P2P (No VPN)**. The Apple Silicon Mac host uses the shared Rust [nearview-core](Core/nearview-core/README.md) and iroh 1.7.0 for authenticated QUIC. **Auto** tries a direct route and can use an end-to-end encrypted relay when networks block it.
+**Nearview v0.4-dev** shares one Mac window or display at a time with one viewer. The latest private release remains v0.3.0. Connect an iPhone, iPad or [Android phone or tablet](Apps/AndroidViewer/README.md) over Wi-Fi or cellular with **Direct P2P (No VPN)**. The Apple Silicon Mac host uses the shared Rust [nearview-core](Core/nearview-core/README.md) and iroh 1.7.0 for authenticated QUIC. **Auto** tries a direct route and can use an end-to-end encrypted relay when networks block it.
 
 Every share is attended. The host starts sharing, keeps a floating **Stop** button visible and decides locally whether to allow control. Every new share starts **View Only**.
 
@@ -26,13 +26,14 @@ ScreenCaptureKit captures the selected source. VideoToolbox encodes H.264 or HEV
 ## In v0.4-dev
 
 - **Get ready.** Once Screen Recording is granted, the host shows a thumbnail of the selected display or window. Refresh updates it. Choose a harmless source before you share. Report exports measurements and Settings contains permission and relay controls.
-- **Pair a device.** Choose **Pair Device** on the dashboard or menu bar, in Ready or Live. On your phone tap **Scan QR** and point at the code. You can also use **Copy Code** and **Paste Code**. Compare the host ID before requesting pairing, then verify the viewer ID and approve on the host. A code lasts two minutes and works once. The host keeps the other devices. Use **Verify ID** or **Remove** on the matching row.
+- **Pair a device.** Choose **Pair Device** on the dashboard or menu bar, in Ready or Live. On your phone or tablet tap **Scan QR** and point at the code. You can also use **Copy Code** and **Paste Code**. Compare the host ID before requesting pairing, then verify the viewer ID and approve on the host. A code lasts two minutes and works once. The host keeps the other devices. Use **Verify ID** or **Remove** on the matching row.
 - **Switch viewers.** Disconnect the current viewer before connecting the next. The next device starts in View Only. Removing the connected viewer stops the share. Removing an idle device keeps the other pairings.
 - **Share and stop.** Check the source, then choose Start Sharing. Use the red Stop button at any time. The menu bar also offers Open Host, View Only, Pair Device and Stop Sharing. When the Mac approves Control, a viewer can switch between Control and View until the Mac revokes it.
 - **Change displays.** Enable **Allow display switching** on a display share to let the viewer choose any of your screens, including ones attached later. Open Display on the Mac viewer or More → Display on the phone. A change resets zoom and releases held input. Window shares stay view-only.
 - **Connect again.** Select **Connect** under **Saved Computers**. The platform label identifies a Mac, Windows PC, Linux PC or generic computer. The route badge describes the last connection when available. **Nearby Computers** suggests addresses on request. **Pair Computer** and Settings are in the desktop titlebar. Only macOS hosting ships in this build.
-- **Choose a phone view.** Portrait opens in Readable, twice Fit. Landscape opens in Fit. Tap the view to cycle Readable → Fit → 1:1. Rotate requests the opposite orientation. Fold or reveal the controls with the handle or a two-finger double tap. Tap the live indicator for Stats.
+- **Choose a view.** A compact portrait phone opens in Readable at twice Fit. Tablets, landscape windows and wider layouts open in Fit. Tap the view to cycle Readable → Fit → 1:1. Rotate requests the opposite orientation. Fold or reveal the controls with the handle or a two-finger double tap. Tap the live indicator for Stats.
 - **Point and pan.** Touch maps a tap to the desktop. In Touch or View, double tap to zoom. Trackpad follows the cursor near an edge. Tap to click, tap with two fingers to right-click or double-tap and drag to hold. Two fingers pan when magnified and scroll in Trackpad at Fit. As the cursor moves behind the dock, the buttons dim and pass clicks through. Move away or tap the edge to restore them.
+- **Work on a tablet.** Open Saved Computers and Nearby Computers side by side. Narrow windows stack the cards. The session controls stay centered as the window changes size. With Control active, use a hardware keyboard, mouse or trackpad directly. A pen points at the desktop. System shortcuts stay local. See [tablet checks](HUMAN_CHECKPOINTS.md#tablets-and-foldables).
 - **Type on the phone.** After approval, tap Keyboard or tap the desktop with three fingers. Command and Control reveal shortcuts. Tap a modifier once for the next key, twice to lock, and again to release. Hold arrows, Tab, Esc or Del to repeat. Fn opens more keys. Type / Dictate keeps text local until Send. Swipe typing and dictation depend on the system keyboard. Embedded newlines and tabs press Return or Tab on the Mac. Review the draft before sending. Dismissal discards it and releases held keys.
 - **Use your relays.** Choose **Custom Relays**, enter one to eight trusted HTTPS origins and use **Test Relays**. A fresh code fills in the list for the mobile viewer to review before pairing. Use a single relay for v0.3 compatibility. See the [deployment kit](Deploy/iroh-relay/README.md) and [device checklist](HUMAN_CHECKPOINTS.md#v04-live-displays-relays-and-mobile-input).
 
@@ -114,24 +115,24 @@ open .build/apps/NearviewMac.app
 
 ### Physical iPhone setup
 
-1. Install the iOS platform in Xcode. Add your Apple account in Xcode Settings and pair an unlocked iPhone running iOS 17.4 or later with Developer Mode enabled.
+1. Install the iOS platform in Xcode. Add your Apple account in Xcode Settings and pair an unlocked iPhone or iPad running iOS or iPadOS 17.4 or later with Developer Mode enabled.
 2. Open the project in a local working copy. Select **NearviewPhone → Signing & Capabilities**. Use automatic signing, your team and a unique bundle identifier. The [shared defaults](Apps/PhoneViewer/Signing.xcconfig) deliberately leave the team blank. Keep personal changes out of commits. Command-line builds can supply a private configuration with `xcodebuild -xcconfig` or `XCODE_XCCONFIG_FILE`.
-3. Choose the **NearviewPhone** scheme and phone, then **Product → Run**. Confirm the signing identity and allow Local Network access when prompted.
+3. Choose the **NearviewPhone** scheme and the connected device, then **Product → Run**. Both device families use the same app identifier. Confirm the signing identity and allow Local Network access when prompted.
 
 ### Pair and share
 
 Use the [cellular instructions](#first-cellular-session) for the mobile v3 transport. For an older v0.1 or v0.2 peer or a separately configured private VPN, use LAN or overlay mode.
 
 1. Choose **Local Wi-Fi** and **Pair Device** on the host. It suggests an available private route. Check the address before proceeding. For a remote connection, keep both devices on the same trusted overlay and permit the selected peer to reach UDP 49514. No Bonjour setup is needed.
-2. On iPhone use **Scan QR**. On the desktop viewer use **Pair Computer** and open a local QR image. On either viewer you can paste the compact code and choose **Review**. Compare every group of the host fingerprint with the Mac. Choose **Request pairing**, compare the viewer fingerprint on the host and choose **Approve**. The code expires after two minutes.
-3. For an older viewer, use **Device Codes** on the idle host’s Local Wi-Fi pairing sheet. Use **Device Codes** in the desktop viewer or **Open my device code** on iPhone and compare both fingerprints in person. Switching to manual entry cancels the QR code. Enter the private host address when needed. The iPhone rejects loopback.
+2. On iPhone or iPad use **Scan QR**. On the desktop viewer use **Pair Computer** and open a local QR image. On either viewer you can paste the compact code and choose **Review**. Compare every group of the host fingerprint with the Mac. Choose **Request pairing**, compare the viewer fingerprint on the host and choose **Approve**. The code expires after two minutes.
+3. For an older viewer, use **Device Codes** on the idle host’s Local Wi-Fi pairing sheet. Use **Device Codes** in the desktop viewer or **Open my device code** on iPhone or iPad and compare both fingerprints in person. Switching to manual entry cancels the QR code. Enter the private host address when needed. The iPhone rejects loopback.
 4. On the host, load sources and select a harmless window. Grant Screen Recording and relaunch if asked. Check audio and quality, then choose **Start sharing**. Choose **Connect** under **Saved Computers**. Use **Stop** on the host to finish.
 5. To enable control, start a fresh **Display** share and follow the [attended control checks](HUMAN_CHECKPOINTS.md#interactive-safety). The phone supports trackpad, direct touch, keyboard and text input. The Mac viewer supports keyboard and trackpad control after viewer opt-in and host approval.
 6. Switching apps shields the phone screen and disconnects. The Mac keeps **Stop** visible and waits without capturing. Foregrounding or a brief transport failure can reconnect. **Disconnect** cancels automatic return. Manual reconnection can still recover Interactive while the Mac keeps that approval. Choose **View Only** on the Mac to revoke it or **Stop** to end the share. See [return and audio checks](HUMAN_CHECKPOINTS.md#return-and-audio-check).
 
 ### Native iPhone Simulator
 
-With the iOS Simulator SDK installed, `python3 -B Scripts/simulator.py --build-only` builds the Debug and Release viewers with local ad hoc Simulator signatures and a separate unsigned test fixture. No device profile is needed. See the [test guide](TESTING.md) for Simulator runs, hardware checks and local diagnostics.
+With the iOS Simulator SDK installed, `python3 -B Scripts/simulator.py --build-only` builds the Debug and Release viewers with local ad hoc Simulator signatures and a separate unsigned test fixture. No device profile is needed. The same universal app runs on iPad Simulator. See the [test guide](TESTING.md) for Simulator runs, hardware checks and local diagnostics.
 
 ## Verification
 

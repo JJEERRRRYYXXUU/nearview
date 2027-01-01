@@ -85,7 +85,13 @@ class SimulatorTests(TestCase):
         plist = {
             "CFBundleIdentifier": APP,
             "CFBundleSupportedPlatforms": ["iPhoneSimulator"],
-            "UIDeviceFamily": [1],
+            "UIDeviceFamily": [1, 2],
+            "UIRequiresFullScreen": False,
+            "UIApplicationSupportsIndirectInputEvents": True,
+            "UISupportedInterfaceOrientations~ipad": [
+                "UIInterfaceOrientation" + name
+                for name in ("Portrait", "PortraitUpsideDown", "LandscapeLeft", "LandscapeRight")
+            ],
             "MinimumOSVersion": "17.4",
             "NSBonjourServices": ["_nearview._udp"],
             "NSLocalNetworkUsageDescription": "Connect on Wi-Fi",
@@ -99,6 +105,10 @@ class SimulatorTests(TestCase):
         validate_bundle(plist, APP)
         for field, value in (
             ("CFBundleIdentifier", PROBE),
+            ("UIDeviceFamily", [1]),
+            ("UIRequiresFullScreen", True),
+            ("UIApplicationSupportsIndirectInputEvents", False),
+            ("UISupportedInterfaceOrientations~ipad", plist["UISupportedInterfaceOrientations"]),
             ("CFBundleSupportedPlatforms", ["iPhoneOS"]),
             ("NSBonjourServices", []),
             ("NSLocalNetworkUsageDescription", " "),

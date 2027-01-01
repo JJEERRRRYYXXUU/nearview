@@ -1,5 +1,6 @@
 package local.nearview.viewer
 
+import android.app.Activity
 import android.content.Context
 import android.content.res.ColorStateList
 import android.content.res.Configuration
@@ -29,6 +30,15 @@ import kotlin.math.roundToInt
 internal const val MATCH = ViewGroup.LayoutParams.MATCH_PARENT
 internal const val WRAP = ViewGroup.LayoutParams.WRAP_CONTENT
 internal fun Context.dp(d: Int) = (resources.displayMetrics.density * d).roundToInt()
+
+// The window width determines the grid. A tablet in a narrow split still
+// defaults to Fit and advertises its own form, never its display identity.
+internal fun Context.tabletDisplay(): Boolean {
+    if (resources.configuration.smallestScreenWidthDp >= 600) return true
+    if (this !is Activity || android.os.Build.VERSION.SDK_INT < 30) return false
+    val bounds = windowManager.maximumWindowMetrics.bounds
+    return minOf(bounds.width(), bounds.height()) >= dp(600)
+}
 
 internal class Palette(context: Context) {
     val dark = context.resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK == Configuration.UI_MODE_NIGHT_YES
@@ -158,11 +168,30 @@ internal class Ui(val context: Context) {
         setOnCheckedChangeListener { _, enabled -> changed(enabled) }
     }
 
+    fun scanner(content: View): View = object : FrameLayout(context) {
+        init {
+            addView(content, LayoutParams(MATCH, MATCH, Gravity.CENTER))
+            clipToOutline = true
+        }
+        override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
+            val width = MeasureSpec.getSize(widthMeasureSpec)
+            val height = MeasureSpec.getSize(heightMeasureSpec)
+            val expanded = width >= dp(600)
+            content.layoutParams.width = if (expanded) minOf(width - dp(40), dp(552)) else MATCH
+            content.layoutParams.height = if (expanded && height >= dp(420)) minOf(height - dp(40), dp(720)) else MATCH
+            super.onMeasure(widthMeasureSpec, heightMeasureSpec)
+        }
+    }
+
     fun page(content: LinearLayout): View {
         val center = object : FrameLayout(context) {
             override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
                 val available = MeasureSpec.getSize(widthMeasureSpec)
-                content.layoutParams.width = minOf(available, dp(568))
+                val wide = available >= dp(600)
+                (content.layoutParams as FrameLayout.LayoutParams).apply {
+                    width = minOf(available, dp(568))
+                    gravity = if (wide) Gravity.CENTER else Gravity.TOP or Gravity.CENTER_HORIZONTAL
+                }
                 super.onMeasure(widthMeasureSpec, heightMeasureSpec)
             }
         }.apply {

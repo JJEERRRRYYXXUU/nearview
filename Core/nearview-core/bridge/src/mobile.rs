@@ -132,6 +132,15 @@ pub enum ViewportMode {
     Actual,
 }
 #[uniffi::export]
+pub fn initial_viewport_mode(width: f64, height: f64, tablet: bool) -> ViewportMode {
+    match Mode::initial(Point::new(width, height), tablet) {
+        Mode::Fit => ViewportMode::Fit,
+        Mode::Readable => ViewportMode::Readable,
+        Mode::Actual => ViewportMode::Actual,
+    }
+}
+
+#[uniffi::export]
 pub fn frame_for_mode(
     view: MobileViewport,
     mode: ViewportMode,
@@ -241,7 +250,7 @@ impl MobileLedger {
     }
     pub fn transition(&self, code: i32, down: bool) -> bool {
         let control = match code {
-            -2..=-1 => Control::Button((-code) as u8),
+            -3..=-1 => Control::Button((-code) as u8),
             1..=231 => Control::Key(code as u16),
             _ => return false,
         };

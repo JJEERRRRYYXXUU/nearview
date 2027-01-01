@@ -70,7 +70,10 @@ public struct NearbyComputers: View {
     @ObservedObject private var search: ComputerSearch
     private let title: String
     private let select: (String) -> Void
-    public init(_ search: ComputerSearch, title: String = "Nearby Computers", select: @escaping (String) -> Void) {
+    private let wideAction: Bool
+    public init(_ search: ComputerSearch, title: String = "Nearby Computers", wideAction: Bool = false,
+                select: @escaping (String) -> Void) {
+        self.wideAction = wideAction
         self.search = search
         self.title = title
         self.select = select
@@ -87,8 +90,22 @@ public struct NearbyComputers: View {
                 }
             } else {
                 Button { search.findHosts() } label: {
-                    Label(title, systemImage: "wifi").frame(minHeight: 44)
+                    if wideAction {
+                        Label(title, systemImage: "magnifyingglass").font(.headline)
+                            .frame(maxWidth: .infinity, minHeight: 54)
+                            .background(Color.accentColor.opacity(0.1), in: RoundedRectangle(cornerRadius: 15))
+                            .contentShape(.rect)
+                    } else {
+                        Label(title, systemImage: "wifi")
+                            #if os(iOS)
+                            .dynamicTypeSize(...DynamicTypeSize.accessibility1)
+                            #endif
+                            .frame(minHeight: 44)
+                    }
                 }.accessibilityHint("Search the local network for eight seconds.")
+                #if os(iOS)
+                .accessibilityShowsLargeContentViewer()
+                #endif
             }
             ForEach(search.suggestions.keys.sorted(), id: \.self) { address in
                 let platform = search.suggestions[address] ?? .unknown
@@ -99,7 +116,7 @@ public struct NearbyComputers: View {
                     Label {
                         VStack(alignment: .leading) {
                             Text(platform.title)
-                            Text(address).font(.callout.monospaced())
+                            Text(address).font(.callout.monospaced()).fixedSize(horizontal: false, vertical: true)
                         }
                     } icon: { Image(systemName: platform.symbol) }
                     .frame(minHeight: 44)

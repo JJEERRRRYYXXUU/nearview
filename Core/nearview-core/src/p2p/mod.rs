@@ -1,7 +1,7 @@
 //! Nearview v3. Separate ALPNs prevent a pairing connection from ever
 //! becoming a desktop session. No transport endpoint is started at login.
 use crate::{
-    pairing::{unix_time, Pin},
+    pairing::{unix_time, Pin, ViewerKind},
     Error, Result,
 };
 use hmac::Mac;
@@ -438,7 +438,21 @@ impl Node {
                     reject(&c);
                     return Err(Error::Expired);
                 }
+                // This is the pairing connection only. The fixed proof and
+                // receipt stream remain byte-compatible with legacy viewers.
+                // Never wait on (or accept) a hint before the proof succeeds.
+                let kind = match timeout(Duration::from_millis(45), c.read_datagram()).await {
+                    Ok(Ok(data)) if data.len() == 3 && data[..2] == *b"NV" => {
+                        ViewerKind::from_tag(data[2])
+                    }
+                    _ => ViewerKind::from_tag(0),
+                };
+                if self.closing.load(SeqCst) {
+                    reject(&c);
+                    return Err(Error::Stopped);
+                }
                 return Ok(Request {
+                    kind,
                     peer: Destination::pin_only(remote),
                     expires: ticket.expires(),
                     c,
@@ -451,11 +465,25 @@ impl Node {
         .map_err(|_| Error::Expired)?
     }
     pub async fn enroll(&self, ticket: &Invite, confirmed: Pin) -> Result<Destination> {
+        self.enroll_device(ticket, confirmed, ViewerKind::from_tag(0))
+            .await
+    }
+    pub async fn enroll_device(
+        &self,
+        ticket: &Invite,
+        confirmed: Pin,
+        kind: ViewerKind,
+    ) -> Result<Destination> {
         if confirmed != ticket.target().fingerprint() {
             return Err(Error::Trust);
         }
         ticket.current()?;
         let c = self.outgoing(ticket.target(), PAIR_ALPN).await?;
+        // An optional, unreliable suggestion. Losing it simply leaves the
+        // owner’s device picker at its generic value. Never send a device name.
+        if kind.tag() != 0 {
+            let _ = c.send_datagram(vec![b'N', b'V', kind.tag()].into());
+        }
         let left = ticket.expires().saturating_sub(unix_time()?);
         timeout(Duration::from_secs(left), async {
             let (mut tx, mut rx) = c.open_bi().await.map_err(|_| Error::Transport)?;
@@ -520,6 +548,7 @@ fn reject(c: &Connection) {
 }
 
 pub struct Request {
+    kind: ViewerKind,
     peer: Destination,
     expires: u64,
     c: Connection,
@@ -527,6 +556,9 @@ pub struct Request {
     rx: RecvStream,
 }
 impl Request {
+    pub fn viewer_kind(&self) -> ViewerKind {
+        self.kind
+    }
     pub fn peer(&self) -> &Destination {
         &self.peer
     }

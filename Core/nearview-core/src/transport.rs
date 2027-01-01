@@ -3,7 +3,7 @@
 //! a self-signed P-256 certificate without a DNS subject alternative name.
 use crate::{
     network::Binding,
-    pairing::{canonical, overlay, unix_time, Invitation, Pin},
+    pairing::{canonical, overlay, unix_time, Invitation, Pin, ViewerKind},
     wire::{Channel, Header, Packet, Reader, Revision, Sender, HEADER, MAX_READ},
     Error, Result,
 };
@@ -34,6 +34,7 @@ use tokio::time::timeout;
 use zeroize::Zeroizing;
 
 const ENROLL: &[u8] = b"nearview/pair/1";
+const ENROLL_DEVICE: &[u8] = b"nearview/pair/1/device";
 
 // Quinn's rustls-ring feature and the P-256 identity issuer share this
 // provider. Keep the exception local and visible until the Android toolchain
@@ -202,7 +203,7 @@ fn configuration(
     let crypto = QuicClientConfig::try_from(tls).map_err(|_| Error::Trust)?;
     let mut config = ClientConfig::new(Arc::new(crypto));
     let mut transport = TransportConfig::default();
-    let seconds = if protocols == [ENROLL] { 120 } else { 6 };
+    let seconds = if protocols.contains(&ENROLL) { 120 } else { 6 };
     transport
         .max_concurrent_bidi_streams(VarInt::from_u32(0))
         .max_concurrent_uni_streams(VarInt::from_u32(0))
@@ -429,19 +430,39 @@ pub async fn enroll(id: &Identity, offer: &Invitation) -> Result<(String, Pin)> 
 }
 
 pub(crate) async fn enroll_route(id: &Identity, offer: &Invitation, route: Route) -> Result<()> {
+    enroll_device(id, offer, route, ViewerKind::from_tag(0)).await
+}
+async fn enroll_device(
+    id: &Identity,
+    offer: &Invitation,
+    route: Route,
+    kind: ViewerKind,
+) -> Result<()> {
     let now = unix_time()?;
     if !offer.valid_at(now) || id.pin() == offer.host() {
         return Err(Error::Expired);
     }
     let deadline = Duration::from_secs(offer.expires() - now);
     timeout(deadline, async {
-        let mut connection = Stream::open(route, id, offer.host(), &[ENROLL]).await?;
+        let protocols: &[&[u8]] = if kind.tag() == 0 {
+            &[ENROLL]
+        } else {
+            &[ENROLL_DEVICE, ENROLL]
+        };
+        let mut connection = Stream::open(route, id, offer.host(), protocols).await?;
         let proof = offer.proof(id.pin(), unix_time()?)?;
         connection
             .tx
             .write_all(&*proof)
             .await
             .map_err(|_| Error::Transport)?;
+        if connection.protocol == ENROLL_DEVICE {
+            connection
+                .tx
+                .write_all(&[kind.tag()])
+                .await
+                .map_err(|_| Error::Transport)?;
+        }
         let mut approval = [0];
         connection
             .rx
@@ -495,6 +516,15 @@ impl Review {
         self.cancel.send_replace(true);
     }
     pub fn approve(&self, id: &Identity, address: &str, confirmed: Pin) -> Result<Pin> {
+        self.approve_device(id, address, confirmed, ViewerKind::from_tag(0))
+    }
+    pub fn approve_device(
+        &self,
+        id: &Identity,
+        address: &str,
+        confirmed: Pin,
+        kind: ViewerKind,
+    ) -> Result<Pin> {
         if self.started.swap(true, std::sync::atomic::Ordering::SeqCst)
             || !self.offer.addresses().iter().any(|a| a == address)
             || confirmed != self.offer.host()
@@ -516,7 +546,7 @@ impl Review {
                 _=cancelled.changed()=>Err(Error::Stopped),
                 result=async{
                     let route=Route::resolve(address,self.offer.port()).await?;
-                    enroll_route(id,&self.offer,route).await
+                    enroll_device(id,&self.offer,route,kind).await
                 }=>result
             }
         });

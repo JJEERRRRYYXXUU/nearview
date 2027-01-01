@@ -5,13 +5,38 @@ import SharedProtocol
 public struct HostViewer: Identifiable, Equatable, Sendable {
     public enum Kind: String, CaseIterable, Codable, Sendable {
         case device = "Device", phone = "iPhone", android = "Android", tablet = "Tablet", computer = "Laptop"
+        case ipad = "iPad", androidTablet = "Android tablet", mac = "Mac"
+        case windows = "Windows PC", linux = "Linux PC"
+
+        /// The picker can correct a hint. Neither a platform nor a name
+        /// participates in the authenticated viewer ID.
+        private static let wire: [(kind: Kind, tag: String)] = [
+            (.device, "unknown"), (.phone, "iphone"), (.ipad, "ipad"),
+            (.android, "android_phone"), (.androidTablet, "android_tablet"),
+            (.mac, "mac"), (.windows, "windows"), (.linux, "linux")
+        ]
+        public var tag: String { Self.wire.first { $0.kind == self }?.tag ?? "unknown" }
+        public init(tag: String) { self = Self.wire.first { $0.tag == tag }?.kind ?? .device }
+        var wireValue: UInt8 { UInt8(Self.wire.firstIndex { $0.kind == self } ?? 0) }
+        init(wireValue: UInt8) {
+            self = Int(wireValue) < Self.wire.count ? Self.wire[Int(wireValue)].kind : .device
+        }
+        fileprivate var legacy: Self {
+            switch self {
+            case .ipad, .androidTablet: .tablet
+            case .mac, .windows, .linux: .computer
+            default: self
+            }
+        }
         public var symbol: String {
             switch self {
             case .device: return "display.2"
             case .phone: return "iphone"
             case .android: return "smartphone"
-            case .tablet: return "ipad"
-            case .computer: return "laptopcomputer"
+            case .tablet, .ipad: return "ipad"
+            case .androidTablet: return "ipad.landscape"
+            case .computer, .mac: return "laptopcomputer"
+            case .windows, .linux: return "desktopcomputer"
             }
         }
     }
@@ -48,6 +73,7 @@ private struct StoredViewer: Codable {
     let lastConnected: Date?
     let name: String
     let kind: HostViewer.Kind
+    let formFactor: String?
 
     init(_ viewer: HostViewer) {
         pin = viewer.pin.display
@@ -55,7 +81,9 @@ private struct StoredViewer: Codable {
         pairedAt = viewer.pairedAt
         lastConnected = viewer.lastConnected
         name = viewer.name
-        kind = viewer.kind
+        // Earlier roster readers can still display the broad icon.
+        kind = viewer.kind.legacy
+        formFactor = viewer.kind.tag
     }
 
     func viewer(using engine: (any PeerEngine)?) throws -> HostViewer {
@@ -68,7 +96,9 @@ private struct StoredViewer: Codable {
             guard record.pin == fingerprint, record.record == endpoint else { throw Fault.unauthorized }
             target = record
         }
-        return HostViewer(fingerprint, target: target, name: name, kind: kind, since: pairedAt, last: lastConnected)
+        let hint = HostViewer.Kind(tag: formFactor ?? "")
+        let restored = hint != .device && hint.legacy == kind ? hint : kind
+        return HostViewer(fingerprint, target: target, name: name, kind: restored, since: pairedAt, last: lastConnected)
     }
 }
 

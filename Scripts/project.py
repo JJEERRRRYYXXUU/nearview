@@ -163,7 +163,7 @@ for name, folder, bid in [
             SDKROOT="iphoneos",
             SUPPORTED_PLATFORMS="iphoneos iphonesimulator",
             IPHONEOS_DEPLOYMENT_TARGET="17.4",
-            TARGETED_DEVICE_FAMILY="1",
+            TARGETED_DEVICE_FAMILY="1,2",
             SUPPORTS_MACCATALYST="NO",
             SUPPORTS_MAC_DESIGNED_FOR_IPHONE_IPAD="NO",
         )

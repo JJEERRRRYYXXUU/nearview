@@ -13,6 +13,7 @@ import SharedProtocol
     private var timeout: Task<Void, Never>?
     private var finished = false
     private var candidate: Fingerprint?
+    public private(set) var viewerKind: HostViewer.Kind = .device
     public var onListening: ((UInt16) -> Void)?
     public var onCandidate: ((Fingerprint) -> Void)?
     public var onFinish: ((Result<Fingerprint, Fault>) -> Void)?
@@ -55,22 +56,25 @@ import SharedProtocol
         return result
     }
 
-    public static func join(_ offer: Invitation, identity: DeviceIdentity) async throws -> (InvitationExchange, String)
+    public static func join(_ offer: Invitation, identity: DeviceIdentity, kind: HostViewer.Kind = .device)
+        async throws -> (InvitationExchange, String)
     {
         let address = try await LAN.resolve(offer.addresses)
         try Task.checkCancellation()
         guard let route = LAN.route(to: address), !route.loopback else { throw Fault.bounds }
-        return try (connecting(offer, identity: identity, address: address, port: offer.port), address)
+        return try (connecting(offer, identity: identity, address: address, port: offer.port, kind: kind), address)
     }
 
-    static func connecting(_ offer: Invitation, identity: DeviceIdentity, address: String, port: UInt16) throws
-        -> InvitationExchange
+    static func connecting(_ offer: Invitation, identity: DeviceIdentity, address: String, port: UInt16,
+                           kind: HostViewer.Kind = .device) throws -> InvitationExchange
     {
         guard offer.valid, offer.host != identity.pin, let lan = LAN.route(to: address), port > 0,
             let remote = NWEndpoint.Port(rawValue: port)
         else { throw Fault.unauthorized }
         let result = InvitationExchange(offer, route: lan, identity: identity, server: false)
-        let params = try TLS.parameters(lan: lan, port: .any, identity: identity, policy: .joining(offer.host))
+        result.viewerKind = kind
+        let params = try TLS.parameters(lan: lan, port: .any, identity: identity,
+                                        policy: .joining(offer.host, deviceHint: kind.wireValue != 0))
         result.connection = NWConnection(host: NWEndpoint.Host(address), port: remote, using: params)
         return result
     }
@@ -123,7 +127,7 @@ import SharedProtocol
                 guard let self, let link, !finished else { return }
                 guard case .ready = status, let path = link.currentPath,
                       route.safe(path, peer: link.endpoint), invitation.valid,
-                      let peer = TLS.peer(of: link, protocols: [TLS.enrollmentALPN]) else {
+                      let peer = TLS.peer(of: link, protocols: TLS.enrollmentProtocols) else {
                     return finish(.failure(.unauthorized))
                 }
                 exchange(link, peer: peer)
@@ -165,7 +169,7 @@ import SharedProtocol
                 switch status {
                 case .ready:
                     guard let path = link.currentPath, route.safe(path, peer: link.endpoint), invitation.valid,
-                        let peer = TLS.peer(of: link, protocols: [TLS.enrollmentALPN])
+                        let peer = TLS.peer(of: link, protocols: TLS.enrollmentProtocols)
                     else {
                         finish(.failure(.unauthorized))
                         return
@@ -191,14 +195,21 @@ import SharedProtocol
     }
 
     private func exchange(_ link: NWConnection, peer: Fingerprint) {
+        guard let meta = link.metadata(definition: NWProtocolQUIC.definition) as? NWProtocolQUIC.Metadata,
+              let alpn = meta.negotiatedALPN, TLS.enrollmentProtocols.contains(alpn) else {
+            return finish(.failure(.unauthorized))
+        }
+        let tagged = alpn == TLS.deviceALPN
         if !server {
             guard peer == invitation.host else {
                 finish(.failure(.unauthorized))
                 return
             }
-            transmit(InvitationGate.proof(invitation, viewer: identity.pin))
+            var proof = InvitationGate.proof(invitation, viewer: identity.pin)
+            if tagged { proof.append(viewerKind.wireValue) }
+            transmit(proof)
         }
-        let length = server ? 32 : 1
+        let length = server ? (tagged ? 33 : 32) : 1
         link.receive(minimumIncompleteLength: length, maximumLength: length) { [weak self] data, _, end, error in
             DispatchQueue.main.async { [weak self] in
                 guard let self, !finished else { return }
@@ -207,11 +218,12 @@ import SharedProtocol
                     return
                 }
                 if server {
-                    guard gate.consume(data, viewer: peer) else {
+                    guard gate.consume(data.prefix(32), viewer: peer) else {
                         finish(.failure(.unauthorized))
                         return
                     }
                     candidate = peer
+                    if tagged, let tag = data.last { viewerKind = .init(wireValue: tag) }
                     onCandidate?(peer)
                     waitForReceipt()
                 } else if data == Data([1]) {

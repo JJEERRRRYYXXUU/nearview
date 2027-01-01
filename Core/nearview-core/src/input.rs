@@ -13,7 +13,7 @@ pub enum Control {
 
 impl Control {
     pub fn valid(self) -> bool {
-        matches!(self, Self::Key(4..=56|58..=69|73..=82|224..=231)|Self::Button(1|2))
+        matches!(self, Self::Key(4..=56|58..=69|73..=82|224..=231)|Self::Button(1..=3))
     }
     pub fn modifier(self) -> bool {
         matches!(self, Self::Key(224..=231))

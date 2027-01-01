@@ -124,7 +124,7 @@ internal class LiveInput(
                 if (!valid() || before !in 0..32 || after !in 0..32) return false
                 val local = editable?.toString().orEmpty()
                 if (local.isNotEmpty()) {
-                    // Do not backspace on the Mac for an uncommitted syllable.
+                    // Do not backspace on the host for an uncommitted syllable.
                     val end = if (points) local.offsetByCodePoints(0,
                         (local.codePointCount(0, local.length) - before).coerceAtLeast(0))
                     else (local.length - before).coerceAtLeast(0)

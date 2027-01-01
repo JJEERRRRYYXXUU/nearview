@@ -83,6 +83,48 @@ class OrientationTest {
             assertTrue(controls.interactive)
             assertEquals(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_NOTHING,
                 app.window.attributes.softInputMode and WindowManager.LayoutParams.SOFT_INPUT_MASK_ADJUST)
+            // A fold, smaller split and DeX-style display move can
+            // combine several config flags. None replaces the worker or
+            // changes grant identity. A key held during a focus change
+            // is released even though the visible decoder keeps running.
+            val frame = field("frame").get(app) as android.widget.FrameLayout
+            for ((w, h, dpi) in listOf(Triple(850, 940, 160), Triple(375, 780, 160), Triple(1024, 702, 240))) {
+                controller.configurationChange(Configuration(app.resources.configuration).apply {
+                    screenWidthDp = w
+                    screenHeightDp = h
+                    smallestScreenWidthDp = minOf(w, h)
+                    densityDpi = dpi
+                    orientation = if (w > h) Configuration.ORIENTATION_LANDSCAPE else Configuration.ORIENTATION_PORTRAIT
+                    screenLayout = (screenLayout and Configuration.SCREENLAYOUT_SIZE_MASK.inv()) or
+                        (if (w >= 600) Configuration.SCREENLAYOUT_SIZE_LARGE else Configuration.SCREENLAYOUT_SIZE_NORMAL)
+                    keyboard = if (w >= 600) Configuration.KEYBOARD_QWERTY else Configuration.KEYBOARD_NOKEYS
+                    keyboardHidden = if (w >= 600) Configuration.KEYBOARDHIDDEN_NO else Configuration.KEYBOARDHIDDEN_YES
+                    navigation = if (w >= 600) Configuration.NAVIGATION_TRACKBALL else Configuration.NAVIGATION_NONAV
+                })
+                assertSame(app, controller.get())
+                assertSame(page, field("stage").get(app))
+                assertSame(surface, page.screen.holder.surface)
+                assertSame(worker, field("worker").get(app))
+                assertEquals(creation, field("generation").getLong(app))
+                assertEquals(42uL, controls.grant)
+            }
+            assertTrue(controls.hardware(224, true) && controls.button(2, true))
+            app.onWindowFocusChanged(false)
+            assertEquals("releaseHeld", calls.last())
+            assertFalse(page.keyboardOpen)
+            assertTrue(controls.interactive)
+            app.onWindowFocusChanged(true)
+            shadowOf(app).setInMultiWindowMode(true)
+            controller.pause()
+            assertNotNull(frame.foreground)
+            assertTrue(worker.muted)
+            assertSame(worker, field("worker").get(app))
+            assertSame(surface, page.screen.holder.surface)
+            controller.resume()
+            assertNull(frame.foreground)
+            assertFalse(worker.muted)
+            assertEquals(42uL, controls.grant)
+            shadowOf(app).setInMultiWindowMode(false)
             page.openKeyboard()
             page.latch(227, 100)
             page.latch(227, 150)

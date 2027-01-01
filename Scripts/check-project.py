@@ -106,14 +106,20 @@ for tid in project["targets"]:
             )
             check(
                 set(s["SUPPORTED_PLATFORMS"].split()) == {"iphoneos", "iphonesimulator"}
-                and s["TARGETED_DEVICE_FAMILY"] == "1"
+                and s["TARGETED_DEVICE_FAMILY"] == "1,2"
                 and s["IPHONEOS_DEPLOYMENT_TARGET"] == "17.4"
                 and s["SUPPORTS_MACCATALYST"] == "NO"
                 and "EXCLUDED_ARCHS" not in s,
-                "Native iPhone platform",
+                "Universal iPhone and iPad platform",
             )
             check(
                 info["CADisableMinimumFrameDurationOnPhone"] is True
+                and info.get("UIRequiresFullScreen") is False
+                and info.get("UIApplicationSupportsIndirectInputEvents") is True
+                and set(info.get("UISupportedInterfaceOrientations~ipad", [])) == {
+                    "UIInterfaceOrientation" + side
+                    for side in ("Portrait", "PortraitUpsideDown", "LandscapeLeft", "LandscapeRight")
+                }
                 and info.get("NSCameraUsageDescription", "").strip()
                 and "NSMicrophoneUsageDescription" not in info
                 and info["UILaunchScreen"] == {}

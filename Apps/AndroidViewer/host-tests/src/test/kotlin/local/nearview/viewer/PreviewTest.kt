@@ -538,7 +538,7 @@ class PreviewTest {
         }
     }
 
-    @Config(shadows = [PlatformSurface::class])
+    @Config(shadows = [PlatformSurface::class], qualifiers = "sw390dp-w390dp-h844dp-mdpi")
     @Test fun proximityFadesOnlyTheDockRoutesTouchesThroughAndSupportsEdgeOverride() {
         withViewer { activity ->
             val calls = mutableListOf<String>()
@@ -712,6 +712,242 @@ class PreviewTest {
         }
     }
 
+    @Test
+    @Config(qualifiers = "sw800dp-w1200dp-h1100dp-mdpi")
+    fun tabletHomeReflowsAtSixHundredWithoutLosingTheSelectedComputer() {
+        withViewer { activity ->
+            val actions = mutableListOf<String>()
+            val view = home(Ui(activity), directMac) { actions += it }
+            fun wide(w: Int) {
+                capture(view, w, 800, "tablet-home-$w")
+                val saved = compose.onNodeWithText("Saved Computers").getUnclippedBoundsInRoot()
+                val nearby = compose.onNodeWithText("Nearby Computers").getUnclippedBoundsInRoot()
+                assertEquals(saved.top, nearby.top)
+                assertTrue(saved.right < nearby.left)
+                val search = view.button("Search Wi-Fi")
+                assertTrue(search.isShown)
+                assertTrue(search.performClick())
+                assertEquals("Cancel search", search.text.toString())
+                assertEquals(search.text.toString(), search.contentDescription.toString())
+                assertTrue(search.performClick())
+                assertEquals("Search Wi-Fi", search.text.toString())
+                assertEquals(search.text.toString(), search.contentDescription.toString())
+                compose.onNodeWithText("Connect").assertIsDisplayed().assertHasClickAction()
+                compose.onNodeWithText("Scan QR").assertIsDisplayed().assertHasClickAction()
+                compose.onNodeWithText("Paste Code").assertIsDisplayed().assertHasClickAction()
+            }
+            wide(1120)
+            control("Settings and relays").performClick()
+            compose.onNodeWithText("Name on this device").assertExists()
+            compose.onNodeWithText("Save").assertIsDisplayed().assertWidthIsAtLeast(48.dp)
+            control("Close settings").performClick()
+            wide(600)
+            capture(view, 599, 840, "tablet-narrow")
+            assertTrue(view.button("Nearby Computers").isShown)
+            compose.onNodeWithText("Search Wi-Fi").assertDoesNotExist()
+            compose.onNodeWithText("Saved Computers").assertIsDisplayed()
+            wide(768)
+            click("Verify ID")
+            click("Done")
+            click("Connect")
+            assertEquals(listOf("Connect"), actions)
+            capture(home(Ui(activity)), 1120, 800, "tablet-welcome")
+        }
+    }
+
+    @Test
+    @Config(qualifiers = "sw800dp-w1200dp-h1100dp-night-mdpi")
+    fun tabletDarkHomeAndBoundedCodeForm() {
+        withViewer { activity ->
+            val ui = Ui(activity)
+            val view = home(ui, directMac)
+            capture(view, 1120, 800, "tablet-home-night")
+            val form = PairPages(ui).entry(false, {}, code, "") { _, _, _ -> false }
+            capture(form, 1024, 748, "tablet-code-night")
+            val field = form.nodes().filterIsInstance<EditText>().single()
+            assertTrue(field.width in 400..568)
+            val scanner = ui.scanner(View(activity))
+            capture(scanner, 1024, 768, "tablet-scanner-bounds")
+            val bounds = (scanner as ViewGroup).getChildAt(0)
+            assertEquals(552, bounds.width)
+            assertEquals(720, bounds.height)
+            assertEquals(512, bounds.left + bounds.width / 2)
+        }
+    }
+
+    @Test
+    @Config(qualifiers = "sw800dp-w1200dp-h1100dp-mdpi", shadows = [PlatformSurface::class])
+    fun tabletWindowResizesPreserveSecureSurfaceGrantAndAspect() {
+        withViewer { activity ->
+            val session = Proxy.newProxyInstance(javaClass.classLoader, arrayOf(SessionInterface::class.java)) { _, _, _ ->
+                null
+            } as SessionInterface
+            val input = Controls(session)
+            val page = SessionScreen(Ui(activity), {}, {}, {}, { fail(it) })
+            page.attached(input, SessionEvent.Connected(2476u, 1600u, 1u, true, true))
+            page.reflect(SessionEvent.Access(7u, emptyList(), false, true))
+            val surface = page.screen.holder.surface
+            for ((width, height) in listOf(820 to 1080, 1120 to 760, 632 to 780, 385 to 804, 980 to 750)) {
+                capture(page.root, width, height, "tablet-fit-$width")
+                assertEquals("Fit", page.zoom)
+                assertSame(surface, page.screen.holder.surface)
+                assertEquals(7uL, input.grant)
+                assertEquals(width, page.screen.width)
+                assertEquals(height, page.screen.height)
+                val w = width * page.screen.scaleX
+                val h = height * page.screen.scaleY
+                assertEquals(2476f / 1600, w / h, 0.002f)
+                assertTrue(w <= width + 1 && h <= height + 1)
+                val dock = listOf("Control. Switch", "Trackpad. Switch", "Keyboard", "Zoom mode.", "Rotate to", "More controls")
+                    .map {
+                        control(it).assertIsDisplayed().assertHeightIsAtLeast(48.dp).assertWidthIsAtLeast(48.dp)
+                            .getUnclippedBoundsInRoot()
+                    }
+                val left = dock.minOf { it.left.value }
+                val right = dock.maxOf { it.right.value }
+                assertTrue(right - left <= 560)
+                assertEquals(width * 0.5f, (left + right) / 2, 1f)
+            }
+            click("Fit")
+            assertEquals("1:1", page.zoom)
+            attach(page.root, 600, 930)
+            assertEquals("1:1", page.zoom)
+            assertEquals(2476f, page.screen.width * page.screen.scaleX, 1f)
+            click("Keyboard")
+            attach(page.root, 900, 840)
+            page.keyboardInsets(page.keyboardToken, 290, 80)
+            assertTrue(page.keyboardOpen)
+            assertSame(surface, page.screen.holder.surface)
+            assertEquals(840, page.screen.height)
+            page.end()
+        }
+    }
+
+    @Test
+    @Config(qualifiers = "sw800dp-w1024dp-h900dp-mdpi", shadows = [PlatformSurface::class])
+    fun tabletMousePenAndPhysicalChordsUseTheCurrentLease() {
+        withViewer { activity ->
+            val calls = mutableListOf<Pair<String, List<Any?>>>()
+            val wire = Proxy.newProxyInstance(javaClass.classLoader, arrayOf(SessionInterface::class.java)) { _, method, args ->
+                calls += method.name.substringBefore('-') to args.orEmpty().toList()
+                null
+            } as SessionInterface
+            val page = SessionScreen(Ui(activity), {}, {}, {}, { fail(it) })
+            page.attached(Controls(wire), SessionEvent.Connected(2000u, 1000u, 1u, true, true))
+            attach(page.root, 1000, 800)
+            fun send(action: Int, mask: Int = 0, x: Float = 500f, y: Float = 400f,
+                     tool: Int = MotionEvent.TOOL_TYPE_MOUSE) {
+                val properties = MotionEvent.PointerProperties().apply { id = 0; toolType = tool }
+                val point = MotionEvent.PointerCoords().apply {
+                    this.x = x
+                    this.y = y
+                    if (action == MotionEvent.ACTION_SCROLL) {
+                        setAxisValue(MotionEvent.AXIS_VSCROLL, -1f)
+                        setAxisValue(MotionEvent.AXIS_HSCROLL, 0.5f)
+                    }
+                }
+                val kind = if (tool == MotionEvent.TOOL_TYPE_MOUSE) InputDevice.SOURCE_MOUSE else InputDevice.SOURCE_STYLUS
+                val e = MotionEvent.obtain(100, 104, action, 1, arrayOf(properties), arrayOf(point),
+                    0, mask, 1f, 1f, 6, 0, kind, 0)
+                try {
+                    when (action) {
+                        MotionEvent.ACTION_DOWN, MotionEvent.ACTION_MOVE, MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL ->
+                            page.root.dispatchTouchEvent(e)
+                        else -> page.root.dispatchGenericMotionEvent(e)
+                    }
+                } finally { e.recycle() }
+            }
+            fun buttons() = calls.filter { it.first == "hardwareButton" }.map {
+                (it.second[1] as Byte).toInt() to (it.second[2] as Boolean)
+            }
+            send(MotionEvent.ACTION_HOVER_MOVE)
+            send(MotionEvent.ACTION_BUTTON_PRESS, MotionEvent.BUTTON_SECONDARY)
+            assertTrue(calls.isEmpty())
+            page.reflect(SessionEvent.Access(44u, emptyList(), false, true))
+            send(MotionEvent.ACTION_DOWN, 1, y = 110f) // Above the 2:1 image.
+            send(MotionEvent.ACTION_UP, y = 110f)
+            assertTrue(calls.isEmpty())
+            repeat(15) { send(MotionEvent.ACTION_HOVER_MOVE, x = 90f + it) }
+            send(MotionEvent.ACTION_HOVER_MOVE, x = 750f)
+            assertTrue(calls.isEmpty())
+            compose.mainClock.advanceTimeBy(80)
+            org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper())
+                .idleFor(80, java.util.concurrent.TimeUnit.MILLISECONDS)
+            assertEquals(listOf("pointerPosition"), calls.map { it.first })
+            assertEquals(listOf<Any>(44L, 750000, 500000), calls.single().second)
+            for ((i, bit) in listOf(1, 2, 4).withIndex()) {
+                send(MotionEvent.ACTION_DOWN, bit)
+                send(MotionEvent.ACTION_BUTTON_PRESS, bit)
+                send(MotionEvent.ACTION_MOVE, bit, x = 640f)
+                send(MotionEvent.ACTION_BUTTON_RELEASE, y = 110f)
+                send(MotionEvent.ACTION_UP, y = 110f)
+                assertEquals(listOf(i + 1 to true, i + 1 to false), buttons().takeLast(2))
+            }
+            assertEquals(6, buttons().size)
+            send(MotionEvent.ACTION_SCROLL)
+            val delta = calls.last()
+            assertEquals("pointerDelta", delta.first)
+            assertTrue((delta.second[1] as Double) > 0 && (delta.second[2] as Double) < 0)
+            assertEquals(true, delta.second[3])
+            page.toggleMode()
+            send(MotionEvent.ACTION_DOWN, tool = MotionEvent.TOOL_TYPE_STYLUS)
+            send(MotionEvent.ACTION_MOVE, x = 630f, tool = MotionEvent.TOOL_TYPE_STYLUS)
+            send(MotionEvent.ACTION_UP, x = 650f, tool = MotionEvent.TOOL_TYPE_STYLUS)
+            assertEquals(listOf(1 to true, 1 to false), buttons().takeLast(2))
+            assertTrue(calls.any { it.first == "pointerPosition" && it.second[1] == 650000 })
+            send(MotionEvent.ACTION_DOWN, MotionEvent.BUTTON_STYLUS_PRIMARY, tool = MotionEvent.TOOL_TYPE_STYLUS)
+            send(MotionEvent.ACTION_CANCEL, tool = MotionEvent.TOOL_TYPE_STYLUS)
+            assertEquals(listOf(2 to true, 2 to false), buttons().takeLast(2))
+            val mods = KeyEvent.META_CTRL_ON or KeyEvent.META_SHIFT_ON or KeyEvent.META_ALT_ON or KeyEvent.META_META_ON
+            for (usage in listOf(KeyEvent.KEYCODE_TAB, KeyEvent.KEYCODE_ESCAPE, KeyEvent.KEYCODE_DPAD_RIGHT,
+                KeyEvent.KEYCODE_F12)) {
+                for (action in listOf(KeyEvent.ACTION_DOWN, KeyEvent.ACTION_UP)) {
+                    assertTrue(page.hardware(KeyEvent(10, 11, action, usage, 0, mods, 6, 0, 0, InputDevice.SOURCE_KEYBOARD)))
+                }
+            }
+            val keys = calls.filter { it.first == "hardwareKey" }.map { (it.second[1] as Short).toInt() }
+            assertEquals(listOf(43, 41, 79, 69).flatMap { listOf(224, 225, 226, 227, it, it, 227, 226, 225, 224) }, keys)
+            assertFalse(page.keyboardOpen)
+            send(MotionEvent.ACTION_DOWN, 1)
+            page.release()
+            assertEquals("releaseHeld", calls.last().first)
+            assertEquals(listOf(1 to true, 1 to false), buttons().takeLast(2))
+            assertTrue(calls.all { it.second.first() == 44L })
+            send(MotionEvent.ACTION_HOVER_MOVE)
+            page.reflect(SessionEvent.Access(0u, emptyList(), false, false))
+            val atRevoke = calls.size
+            page.reflect(SessionEvent.Access(47u, emptyList(), false, true))
+            compose.mainClock.advanceTimeBy(90)
+            assertEquals(atRevoke, calls.size)
+            page.end()
+        }
+    }
+
+    @Test fun sensorNativePreviewFillsTheWindowWithoutStretching() {
+        for (sensor in listOf(0, 90, 180, 270)) {
+            for (rotation in 0..3) {
+                for ((w, h) in listOf(1032f to 660f, 380f to 696f, 580f to 580f)) {
+                    val transform = cameraTransform(android.util.Size(1280, 720), sensor, rotation, w, h)
+                    val frame = android.graphics.RectF(0f, 0f, w, h)
+                    transform.mapRect(frame)
+                    val quarterTurn = (sensor / 90 + rotation) % 2 == 1
+                    assertEquals(if (quarterTurn) 720f / 1280 else 1280f / 720, frame.width() / frame.height(), 0.001f)
+                    assertEquals(w / 2f, frame.centerX(), 0.01f)
+                    assertEquals(h / 2f, frame.centerY(), 0.01f)
+                    assertTrue(frame.width() >= w - .01f && frame.height() >= h - .01f)
+                    val axis = floatArrayOf(1f, 0f)
+                    transform.mapVectors(axis)
+                    assertTrue(when (rotation) {
+                        0 -> axis[0] > 0
+                        1 -> axis[1] < 0
+                        2 -> axis[0] < 0
+                        else -> axis[1] > 0
+                    })
+                }
+            }
+        }
+    }
+
     @Test fun externalKeysStayInsideAnApprovedSession() {
         withViewer { activity ->
             val calls = mutableListOf<Pair<String, List<Any?>>>()
@@ -791,6 +1027,7 @@ class PreviewTest {
         }
     }
 
+    @Config(qualifiers = "sw390dp-w390dp-h844dp-mdpi")
     @Test fun nativeControlsKeepDisconnectAccessibleAndReleaseOnCollapse() {
         withViewer { activity ->
             val calls = mutableListOf<String>()

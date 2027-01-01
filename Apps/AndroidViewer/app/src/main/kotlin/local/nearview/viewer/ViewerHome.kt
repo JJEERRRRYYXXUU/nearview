@@ -26,6 +26,9 @@ import androidx.compose.ui.semantics.*
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
+import androidx.compose.ui.window.SecureFlagPolicy
 import local.nearview.core.Peer
 import local.nearview.core.PeerRoute
 
@@ -70,9 +73,12 @@ internal class ViewerHome(
     private fun Home() {
         var options by remember { mutableStateOf(false) }
         var verifying by remember { mutableStateOf(false) }
-        Box(Modifier.fillMaxSize().background(scheme.background), contentAlignment = Alignment.TopCenter) {
-            Column(Modifier.widthIn(max = 568.dp).fillMaxWidth().verticalScroll(rememberScrollState())
-                .padding(horizontal = 20.dp, vertical = 16.dp)) {
+        BoxWithConstraints(Modifier.fillMaxSize().background(scheme.background), contentAlignment = Alignment.TopCenter) {
+            val wide = maxWidth >= 600.dp
+            val columns = wide && (LocalDensity.current.fontScale <= 1.4f || maxWidth >= 900.dp)
+            val inset = if (columns && maxWidth >= 760.dp) 32.dp else 20.dp
+            Column(Modifier.widthIn(max = if (columns) 1064.dp else 568.dp).fillMaxWidth()
+                .verticalScroll(rememberScrollState()).padding(horizontal = inset, vertical = 16.dp)) {
                 BoxWithConstraints(Modifier.fillMaxWidth()) {
                     val large = LocalDensity.current.fontScale > 1.5f && maxWidth < 380.dp
                     Row(verticalAlignment = Alignment.CenterVertically) {
@@ -89,36 +95,96 @@ internal class ViewerHome(
                     }
                 }
                 Spacer(Modifier.height(28.dp))
-                Text(if (peer == null) "Pair Computer" else "Saved Computers", style = MaterialTheme.typography.headlineLarge,
-                    fontWeight = FontWeight.SemiBold, modifier = Modifier.semantics { heading() })
-                if (message != null) Text(message, color = scheme.error, modifier = Modifier.padding(top = 12.dp)
-                    .semantics { liveRegion = LiveRegionMode.Assertive })
-                if (cameraSettings != null) TextButton(cameraSettings) { Text("Open Settings") }
-                Spacer(Modifier.height(16.dp))
-                if (peer != null) {
-                    ComputerCard(peer) { verifying = true }
-                    Spacer(Modifier.height(28.dp))
-                    Text("Pair Computer", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold,
-                        modifier = Modifier.semantics { heading() })
-                    Spacer(Modifier.height(12.dp))
-                } else {
-                    Text("Open Nearview Host on your Mac or PC and choose Pair Device.", color = scheme.onSurfaceVariant)
-                    Spacer(Modifier.height(20.dp))
-                }
-                PairActions()
-                AndroidView(factory = { NearbyComputers(ui, manual).view },
-                    modifier = Modifier.fillMaxWidth().padding(top = 8.dp))
-                if (peer == null) {
-                    TextButton({ manual("") }, Modifier.padding(top = 8.dp).fillMaxWidth().heightIn(min = 48.dp)) {
-                        Icon(Icons.Default.Edit, null, Modifier.size(18.dp))
-                        Spacer(Modifier.width(8.dp))
-                        Text("Enter Manually")
+                if (columns) {
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(24.dp)) {
+                        Column(Modifier.weight(1f)) { Saved(true) { verifying = true } }
+                        Column(Modifier.weight(1f)) { Nearby(true) }
                     }
+                } else {
+                    Saved(false) { verifying = true }
+                    Nearby(false)
+                }
+            }
+            if (verifying && peer != null) Verify(peer, wide) { verifying = false }
+            if (options) Settings(wide) { options = false }
+        }
+    }
+
+    @Composable
+    private fun Title(title: String, wide: Boolean) {
+        Text(title, style = if (wide) MaterialTheme.typography.headlineSmall else MaterialTheme.typography.headlineLarge,
+            fontWeight = FontWeight.SemiBold, modifier = Modifier.semantics { heading() })
+        Spacer(Modifier.height(16.dp))
+    }
+
+    @Composable
+    private fun Saved(wide: Boolean, verify: () -> Unit) {
+        Title(if (peer == null) "Pair Computer" else "Saved Computers", wide)
+        if (message != null) {
+            Text(message, color = scheme.error, modifier = Modifier.padding(bottom = 12.dp)
+                .semantics { liveRegion = LiveRegionMode.Assertive })
+        }
+        if (cameraSettings != null) TextButton(cameraSettings) { Text("Open Settings") }
+        if (peer != null) {
+            ComputerCard(peer, verify)
+            Spacer(Modifier.height(28.dp))
+            Text("Pair Computer", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold,
+                modifier = Modifier.semantics { heading() })
+            Spacer(Modifier.height(12.dp))
+            PairActions()
+        } else {
+            Group(wide) {
+                Text("Open Nearview Host on your Mac or PC and choose Pair Device.", color = scheme.onSurfaceVariant)
+                Spacer(Modifier.height(20.dp))
+                PairActions()
+            }
+        }
+    }
+
+    @Composable
+    private fun Group(wide: Boolean, body: @Composable () -> Unit) {
+        if (!wide) return body()
+        Surface(Modifier.fillMaxWidth(), shape = RoundedCornerShape(24.dp), color = scheme.surface,
+            border = BorderStroke(Dp.Hairline, Color(palette.edge))) {
+            Column(Modifier.padding(20.dp)) { body() }
+        }
+    }
+
+    @Composable
+    private fun Nearby(wide: Boolean) {
+        if (wide) Title("Nearby Computers", true) else Spacer(Modifier.height(8.dp))
+        Group(wide) {
+            if (wide) {
+                Text("Find a computer sharing on this Wi-Fi network.", color = scheme.onSurfaceVariant)
+                Spacer(Modifier.height(20.dp))
+            }
+            key(wide) {
+                AndroidView(factory = { NearbyComputers(ui, wide, manual).view }, modifier = Modifier.fillMaxWidth())
+            }
+            if (peer == null || wide) {
+                TextButton({ manual("") }, Modifier.padding(top = 8.dp).fillMaxWidth().heightIn(min = 48.dp)) {
+                    Icon(Icons.Default.Edit, null, Modifier.size(18.dp))
+                    Spacer(Modifier.width(8.dp))
+                    Text("Enter Manually")
                 }
             }
         }
-        if (verifying && peer != null) Verify(peer) { verifying = false }
-        if (options) Settings { options = false }
+    }
+
+    @OptIn(ExperimentalMaterial3Api::class)
+    @Composable
+    private fun Form(wide: Boolean, dismiss: () -> Unit, content: @Composable () -> Unit) {
+        if (wide) {
+            Dialog(dismiss, DialogProperties(usePlatformDefaultWidth = false, securePolicy = SecureFlagPolicy.SecureOn)) {
+                Surface(Modifier.padding(24.dp).widthIn(max = 512.dp).heightIn(max = 720.dp),
+                    color = scheme.surface, shape = RoundedCornerShape(24.dp)) {
+                    Column(Modifier.padding(vertical = 14.dp)) { content() }
+                }
+            }
+        } else {
+            ModalBottomSheet(dismiss, sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
+                containerColor = scheme.surface) { content() }
+        }
     }
 
     @Composable
@@ -228,9 +294,8 @@ internal class ViewerHome(
 
     @OptIn(ExperimentalMaterial3Api::class)
     @Composable
-    private fun Verify(target: Peer, dismiss: () -> Unit) {
-        ModalBottomSheet(dismiss, sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
-            containerColor = scheme.surface) {
+    private fun Verify(target: Peer, wide: Boolean, dismiss: () -> Unit) {
+        Form(wide, dismiss) {
             Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(20.dp),
                 verticalArrangement = Arrangement.spacedBy(16.dp)) {
                 Text("Verify ID", style = MaterialTheme.typography.headlineSmall,
@@ -258,7 +323,7 @@ internal class ViewerHome(
 
     @OptIn(ExperimentalMaterial3Api::class)
     @Composable
-    private fun Settings(dismiss: () -> Unit) {
+    private fun Settings(wide: Boolean, dismiss: () -> Unit) {
         var name by remember { mutableStateOf(computer.label) }
         var audio by remember { mutableStateOf(sound) }
         var video by remember { mutableStateOf(hevc) }
@@ -269,8 +334,7 @@ internal class ViewerHome(
             "direct_only" -> "Direct only"
             else -> "Custom Relays"
         }
-        ModalBottomSheet(dismiss, sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
-            containerColor = scheme.surface) {
+        Form(wide, dismiss) {
             Column(Modifier.fillMaxWidth().imePadding().verticalScroll(rememberScrollState())
                 .padding(horizontal = 22.dp, vertical = 10.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
@@ -279,7 +343,7 @@ internal class ViewerHome(
                     IconButton(dismiss, Modifier.size(48.dp)) { Icon(Icons.Default.Close, "Close settings") }
                 }
                 if (peer != null) OutlinedTextField(value = name, onValueChange = { name = it },
-                    label = { Text("Name on this phone") }, singleLine = true,
+                    label = { Text("Name on this device") }, singleLine = true,
                     modifier = Modifier.fillMaxWidth(), isError = !valid)
                 if (!valid) Text("Use 1–42 characters.", color = scheme.error)
                 Preference("Play host audio", audio) { audio = it }

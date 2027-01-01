@@ -65,6 +65,8 @@ class MainActivity : ComponentActivity() {
     private var back: (() -> Unit)? = null
     private var resumed = false
     private var active = false
+    private var covered = false
+    private val viewerKind get() = if (tabletDisplay()) "android_tablet" else "android_phone"
     private var generation = 0L
     private var device: Device? = null
     private var paired: Peer? = null
@@ -97,7 +99,7 @@ class MainActivity : ComponentActivity() {
         override fun onReceive(context: Context, intent: Intent) {
             when (intent.action) {
                 Intent.ACTION_SCREEN_OFF -> suspendViewer(EndReason.SCREEN_LOCK)
-                Intent.ACTION_USER_PRESENT -> activate()
+                Intent.ACTION_SCREEN_ON, Intent.ACTION_USER_PRESENT -> wake()
             }
         }
     }
@@ -119,6 +121,14 @@ class MainActivity : ComponentActivity() {
         ui = Ui(this)
         pages = PairPages(ui)
         frame = object : FrameLayout(this) {
+            override fun dispatchTouchEvent(event: android.view.MotionEvent): Boolean {
+                if (covered) return true
+                return super.dispatchTouchEvent(event)
+            }
+            override fun dispatchGenericMotionEvent(event: android.view.MotionEvent): Boolean {
+                if (stage != null && (covered || !hasWindowFocus())) return false
+                return super.dispatchGenericMotionEvent(event)
+            }
             // Intercept physical keys at the viewer content boundary before
             // any local child can consume a supported remote shortcut.
             override fun dispatchKeyEvent(event: android.view.KeyEvent): Boolean {
@@ -154,7 +164,10 @@ class MainActivity : ComponentActivity() {
             }
         }
         frame.requestApplyInsets()
-        val filter = IntentFilter(Intent.ACTION_SCREEN_OFF).apply { addAction(Intent.ACTION_USER_PRESENT) }
+        val filter = IntentFilter(Intent.ACTION_SCREEN_OFF).apply {
+            addAction(Intent.ACTION_SCREEN_ON)
+            addAction(Intent.ACTION_USER_PRESENT)
+        }
         if (Build.VERSION.SDK_INT >= 33) registerReceiver(privacy, filter, RECEIVER_NOT_EXPORTED)
         else registerReceiver(privacy, filter)
     }
@@ -165,18 +178,44 @@ class MainActivity : ComponentActivity() {
     override fun onResume() {
         super.onResume()
         resumed = true
-        activate()
+        if (covered) {
+            if (!unlocked()) suspendViewer(EndReason.SCREEN_LOCK)
+            else {
+                covered = false
+                frame.foreground = null
+                worker?.muted = mute
+            }
+        }
+        wake()
     }
 
     override fun onPause() {
         resumed = false
-        suspendViewer(if (unlocked()) EndReason.BACKGROUND else EndReason.SCREEN_LOCK)
+        main.removeCallbacks(recheckUnlock)
+        // Older split-screen hosts pause a visible pane when focus moves.
+        // Keep its surface attached under an opaque cover. Never continue
+        // playback, typing or control in a hidden or locked Activity.
+        when {
+            !unlocked() -> suspendViewer(EndReason.SCREEN_LOCK)
+            isInMultiWindowMode && stage != null -> {
+                covered = true
+                frame.foreground = android.graphics.drawable.ColorDrawable(ui.colors.base)
+                stage?.release()
+                worker?.muted = true
+            }
+            else -> suspendViewer(EndReason.BACKGROUND)
+        }
         super.onPause()
+    }
+
+    override fun onStop() {
+        if (active) suspendViewer(if (unlocked()) EndReason.BACKGROUND else EndReason.SCREEN_LOCK)
+        super.onStop()
     }
 
     override fun onWindowFocusChanged(hasFocus: Boolean) {
         super.onWindowFocusChanged(hasFocus)
-        if (!hasFocus) stage?.release() else activate()
+        if (!hasFocus) stage?.release() else wake()
     }
 
     override fun onDestroy() {
@@ -190,6 +229,7 @@ class MainActivity : ComponentActivity() {
     private fun goBack() { back?.invoke() ?: finish() }
 
     private fun suspendViewer(reason: EndReason) {
+        main.removeCallbacks(recheckUnlock)
         if (reason == EndReason.BACKGROUND) {
             if (active) returning.pause()
         } else {
@@ -197,6 +237,8 @@ class MainActivity : ComponentActivity() {
             permission = null
         }
         active = false
+        covered = false
+        frame.foreground = null
         generation++
         closeReview()
         endMedia(reason)
@@ -216,6 +258,8 @@ class MainActivity : ComponentActivity() {
         super.onConfigurationChanged(newConfig)
         // Preserve the worker, direct endpoint, decoder target, draft and
         // current authentication epoch. The stage owns the new projection.
+        stage?.configurationChanged()
+        camera?.transform()
         frame.requestApplyInsets()
     }
 
@@ -251,8 +295,24 @@ class MainActivity : ComponentActivity() {
         frame.requestApplyInsets()
     }
 
+    // On a display handoff SCREEN_ON or focus may precede the interactive
+    // power and unlocked keyguard readings. A device without a PIN may
+    // never issue a later USER_PRESENT. Re-check briefly while resumed,
+    // without ever revealing content while locked or restoring a lock's
+    // cleared return intent.
+    private val recheckUnlock = Runnable { activate() }
+    private fun wake() {
+        main.removeCallbacks(recheckUnlock)
+        if (!resumed || active) return
+        activate()
+        if (!active) for (delay in listOf(160L, 480L, 1200L, 2600L)) {
+            main.postDelayed(recheckUnlock, delay)
+        }
+    }
+
     private fun activate() {
         if (!resumed || active || isFinishing || isDestroyed || !unlocked()) return
+        main.removeCallbacks(recheckUnlock)
         active = true
         openStorage()
     }
@@ -267,7 +327,13 @@ class MainActivity : ComponentActivity() {
             val result = runCatching(work)
             main.post {
                 if (active && token == generation && !isFinishing && unlocked()) complete(result)
-                else result.onSuccess(discard)
+                else {
+                    result.onSuccess(discard)
+                    if (active && token == generation && !isFinishing && !unlocked()) {
+                        suspendViewer(EndReason.SCREEN_LOCK)
+                        wake()
+                    }
+                }
             }
         }
     }
@@ -293,7 +359,7 @@ class MainActivity : ComponentActivity() {
                 if (error is LinkageError) {
                     returning.clear()
                     display(pages.message("Viewer unavailable",
-                        "Install a matching Nearview build for this phone. Your pairing is unchanged."))
+                        "Install a matching Nearview build for this device. Your pairing is unchanged."))
                 } else storageError()
                 return@background
             }
@@ -312,7 +378,7 @@ class MainActivity : ComponentActivity() {
         returning.clear()
         fun reset() {
             display(pages.confirm("Reset this viewer?",
-                "This permanently removes this viewer’s identity, computer pairing and saved macros. Pair both devices again.",
+                "This permanently removes this viewer’s identity, computer pairing and local macros. Pair both devices again.",
                 "Reset viewer", ::storageError) {
                 display(pages.message("Nearview", "Resetting local storage…"))
                 background({ vault.reset() }) { if (it.isSuccess) openStorage() else storageError() }
@@ -345,7 +411,12 @@ class MainActivity : ComponentActivity() {
             return
         }
         val note = if (request == false) "Camera access is off. Allow Camera in Settings or use Paste Code." else message
-        display(ViewerHome(ui, id.fingerprint(), target, savedComputer, policy, note, sound, hevc,
+        // Verify ID must use the same local identity as the reviewed connection.
+        // Manual setup always shows the LAN certificate, including when unpaired.
+        val viewer = if (target?.direct == true) {
+            key?.fingerprint() ?: return storageError()
+        } else id.fingerprint()
+        display(ViewerHome(ui, viewer, target, savedComputer, policy, note, sound, hevc,
             scan = ::offerScan, paste = { enter(false) }, manual = { enter(true, it) },
             connect = { target?.let { start(it, null) } }, forget = { forget() },
             relays = { target?.let { relayOptions(it) } }, save = ::saveSettings,
@@ -402,7 +473,7 @@ class MainActivity : ComponentActivity() {
             return
         }
         display(pages.confirm("Replace saved computer?",
-            "If pairing succeeds, this phone will replace the saved computer. Other viewers won’t change.",
+            "If pairing succeeds, this device will replace the saved computer. Other viewers won’t change.",
             "Replace and Pair", { home() }, action = begin)) { home() }
     }
 
@@ -453,7 +524,9 @@ class MainActivity : ComponentActivity() {
             return
         }
         val texture = TextureView(this)
-        display(ui.column().apply {
+        display(ui.scanner(ui.column().apply {
+            background = ui.shape(ui.colors.panel, 22)
+            clipToOutline = true
             add(ui.row().apply {
                 setPadding(ui.dp(12), ui.dp(6), ui.dp(8), ui.dp(6))
                 add(ui.label("Scan QR", 20, true), 0, WRAP, 1f)
@@ -461,7 +534,7 @@ class MainActivity : ComponentActivity() {
             })
             add(texture, MATCH, 0, 1f)
             add(ui.button("Paste Code", Style.PLAIN) { closeReview(); enter(false) })
-        }) { home() }
+        })) { home() }
         camera = PairCamera(texture) { code ->
             closeReview()
             if (code == null) home("Camera unavailable. Use Paste Code instead.")
@@ -500,7 +573,8 @@ class MainActivity : ComponentActivity() {
                 if (manual) savePeer(reviewedPeer(selected, preview.port, preview.fingerprint), platform)
                 else if (pending != null) {
                     display(pages.waitForApproval(id.fingerprint()) { home() }) { home() }
-                    background({ pending.enroll(id, selected, preview.fingerprint) }) { result ->
+                    val kind = viewerKind
+                    background({ pending.enrollDevice(id, selected, preview.fingerprint, kind) }) { result ->
                         result.fold({ savePeer(it, platform) }) {
                             home("Pairing didn’t finish. Check both devices and request a new code on the host.")
                         }
@@ -524,7 +598,8 @@ class MainActivity : ComponentActivity() {
                 val task = DirectJoin()
                 directJoin = task
                 display(pages.waitForApproval(pin) { home() }) { home() }
-                background({ task.join(identity, chosen, code, preview.fingerprint) }) { result ->
+                val kind = viewerKind
+                background({ task.join(identity, chosen, code, preview.fingerprint, kind) }) { result ->
                     result.fold({ savePeer(it, platform, chosen) }) {
                         home("Check Relay Settings and create a new code on your computer.")
                     }
@@ -581,7 +656,7 @@ class MainActivity : ComponentActivity() {
                         worker == null && holder.surface.isValid) {
                         val job = ViewerWorker(applicationContext, id, target, identity, policy,
                             holder.surface, share, hevc, sound, preferredQuality, ::event)
-                        job.muted = mute
+                        job.muted = covered || mute
                         job.volume = volume
                         worker = job
                         job.start()

@@ -274,7 +274,7 @@ extension VerificationTests {
         let server = try InvitationExchange.listening(offer, route: .loopbackOnly, identity: identity,
                                                        port: port, live: listener)
         let client = try InvitationExchange.connecting(offer, identity: android, address: LAN.loopbackOnly.address,
-                                                       port: port)
+                                                       port: port, kind: .androidTablet)
         defer { client.cancel(); server.cancel() }
         var pending: Fingerprint?, hostResult: Fingerprint?, clientResult: Fingerprint?
         server.onCandidate = { pending = $0 }
@@ -283,13 +283,14 @@ extension VerificationTests {
         server.start()
         client.start()
         try await until("distinct enrollment ALPN") { pending == android.pin }
+        #expect(server.viewerKind == .androidTablet)
         #expect(!listener.permits(android.pin) && host.peer == phone.pin)
         // A person comparing the two fingerprints can exceed the ordinary
         // media socket's six-second quiet period without exceeding the QR TTL.
         try await Task.sleep(for: .seconds(7))
         server.approve(android.pin)
         try await until("mutual confirmation") { hostResult == android.pin && clientResult == identity.pin }
-        _ = try store.addViewer(android.pin, target: nil, kind: .android, using: nil)
+        _ = try store.addViewer(android.pin, target: nil, kind: server.viewerKind, using: nil)
         _ = try store.addViewer(laptop.pin, target: nil, kind: .computer, using: nil)
         pairing.refreshViewers()
         try host.setViewers(pairing.confirmedViewers())
@@ -325,6 +326,8 @@ extension VerificationTests {
         let restored = Pairing(.host, vault: store)
         restored.load()
         #expect(restored.viewers.map(\.pin) == [android.pin, laptop.pin])
+        #expect(restored.viewers.first?.kind == .androidTablet)
+        #expect(restored.viewers.first?.kind.tag == "android_tablet")
         #expect(try store.savedPeer() == nil)
     }
 

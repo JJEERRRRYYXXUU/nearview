@@ -2,7 +2,7 @@
 //! need a hosted relay, or inject OS input.
 use nearview_core::{
     p2p::{Destination, Invite, Key, Lane, Node, PathKind, Policy, Role, PREFIX},
-    pairing::unix_time,
+    pairing::{unix_time, ViewerKind},
     wire::{Kind, Packet},
     Error,
 };
@@ -352,6 +352,7 @@ async fn live_pairing_preserves_first_session_removal_and_view_only_handoff() {
         let (first, enrolled) = tokio::join!(
             async {
                 let pending = initial.request().await.unwrap();
+                assert_eq!(pending.viewer_kind().name(), "unknown");
                 let saved = pending.peer().saved();
                 pending.approve().await.unwrap();
                 Destination::restore(&saved).unwrap()
@@ -371,7 +372,8 @@ async fn live_pairing_preserves_first_session_removal_and_view_only_handoff() {
         let mut approval = InteractiveLease::default();
         assert!(approval.remember(5, incoming.authenticated_peer().fingerprint()));
         let mut saved = vec![first];
-        for other in [&b, &c] {
+        for (other, name) in [(&b, "ipad"), (&c, "android_tablet")] {
+            let kind = ViewerKind::named(name);
             let invitation = host.live_enrollment().unwrap();
             assert!(host.live_enrollment().is_err());
             let ticket = Invite::parse(&invitation.issue().await.unwrap()).unwrap();
@@ -379,11 +381,12 @@ async fn live_pairing_preserves_first_session_removal_and_view_only_handoff() {
             let (next, paired) = tokio::join!(
                 async {
                     let request = invitation.request().await.unwrap();
+                    assert_eq!(request.viewer_kind().name(), name);
                     let dest = Destination::restore(&request.peer().saved()).unwrap();
                     request.approve().await.unwrap();
                     dest
                 },
-                viewer.enroll(&ticket, host_key.fingerprint())
+                viewer.enroll_device(&ticket, host_key.fingerprint(), kind)
             );
             assert_eq!(paired.unwrap().id(), host_key.id());
             assert_eq!(next.id(), other.id());
@@ -432,4 +435,26 @@ async fn live_pairing_preserves_first_session_removal_and_view_only_handoff() {
     })
     .await
     .unwrap();
+}
+
+#[test]
+fn viewer_hints_are_bounded_to_fixed_platforms() {
+    for (tag, name) in [
+        "unknown",
+        "iphone",
+        "ipad",
+        "android_phone",
+        "android_tablet",
+        "mac",
+        "windows",
+        "linux",
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        assert_eq!(ViewerKind::named(name).tag() as usize, tag);
+        assert_eq!(ViewerKind::from_tag(tag as u8).name(), name);
+    }
+    assert_eq!(ViewerKind::named("unrecognized").tag(), 0);
+    assert_eq!(ViewerKind::from_tag(255).name(), "unknown");
 }

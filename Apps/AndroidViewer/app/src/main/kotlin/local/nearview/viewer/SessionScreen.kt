@@ -68,10 +68,21 @@ internal class SessionScreen(
         private val secondary = Runnable {
             if (connected && !editing && isAttachedToWindow) pointer.longPress(input)
         }
+        override fun dispatchGenericMotionEvent(event: MotionEvent): Boolean {
+            if (!connected || editing || menu != null || !approved) return false
+            val step = ViewConfiguration.get(context).scaledVerticalScrollFactor / resources.displayMetrics.density
+            return try {
+                pointer.device(event, input, step.toDouble()) || super.dispatchGenericMotionEvent(event)
+            } catch (_: Exception) {
+                release()
+                true
+            }
+        }
         override fun dispatchTouchEvent(event: MotionEvent): Boolean {
             if (!connected || editing || menu != null) return false
             try {
                 if (event.actionMasked != MotionEvent.ACTION_MOVE) removeCallbacks(secondary)
+                if (pointer.device(event, input)) return true
                 pointer.event(event, input)
                 if (event.actionMasked == MotionEvent.ACTION_DOWN && pointer.mode == MobilePointer.Mode.TOUCH) {
                     postDelayed(secondary, ViewConfiguration.getLongPressTimeout().toLong())
@@ -82,8 +93,8 @@ internal class SessionScreen(
             return true
         }
     }.apply {
-        // This plane uses the Mac's absolute pixel coordinates in every
-        // locale. The separate Compose chrome inherits the phone direction.
+        // This plane uses the host's absolute pixel coordinates in every
+        // locale. The separate Compose chrome inherits the device layout direction.
         layoutDirection = View.LAYOUT_DIRECTION_LTR
         setBackgroundColor(colors.canvas)
     }
@@ -190,6 +201,26 @@ internal class SessionScreen(
 
     private val pointer = MobilePointer(context.resources.displayMetrics.density.toDouble(), ::drawFrame)
 
+    private var tablet = context.tabletDisplay()
+    private var diameter = ui.dp(16)
+    private var keyboardConfig = context.resources.configuration.keyboard
+
+    private fun project(reset: Boolean) {
+        pointer.layout(stage.width, stage.height, size, reset, input,
+            context.resources.displayMetrics.density.toDouble(), tablet)
+    }
+
+    fun configurationChanged() {
+        val next = context.resources.configuration.keyboard
+        if (keyboardConfig != next) release()
+        keyboardConfig = next
+        tablet = context.tabletDisplay()
+        diameter = ui.dp(16)
+        marker.layoutParams = marker.layoutParams.apply { width = diameter; height = diameter }
+        project(false)
+        stage.requestLayout()
+    }
+
     private fun drawFrame(scale: Double, x: Double, y: Double, width: Double, height: Double) {
         if (stage.width == 0 || stage.height == 0) return
         // MediaCodec fills the secure surface. The compositor maps its full
@@ -210,7 +241,6 @@ internal class SessionScreen(
         root.addView(content, FrameLayout.LayoutParams(MATCH, MATCH))
         content.addView(stage, FrameLayout.LayoutParams(MATCH, MATCH))
         stage.addView(screen, FrameLayout.LayoutParams(MATCH, MATCH))
-        val diameter = ui.dp(16)
         stage.addView(marker, FrameLayout.LayoutParams(diameter, diameter, Gravity.TOP or Gravity.START))
         pointer.paint = { point ->
             cursor = point
@@ -235,7 +265,7 @@ internal class SessionScreen(
             }
             if (landscape != (stage.width > stage.height)) openMenu(null)
             landscape = stage.width > stage.height
-            pointer.layout(stage.width, stage.height, size, false, input)
+            project(false)
         }
         content.addView(chrome, FrameLayout.LayoutParams(MATCH, MATCH))
         chrome.setContent { SessionChrome(this@SessionScreen) }
@@ -328,7 +358,9 @@ internal class SessionScreen(
         if (event.isCanceled) release()
         else if (event.repeatCount == 0 || event.action == KeyEvent.ACTION_UP) {
             pointer.flush(controller)
-            controller.hardware(key, event.action == KeyEvent.ACTION_DOWN)
+            val flags = (if (event.isCtrlPressed) 1 else 0) or (if (event.isShiftPressed) 2 else 0) or
+                (if (event.isAltPressed) 4 else 0) or (if (event.isMetaPressed) 8 else 0)
+            if (!controller.chordKey(key, event.action == KeyEvent.ACTION_DOWN, flags)) release()
         }
         return true
     }
@@ -379,7 +411,7 @@ internal class SessionScreen(
         if (inventory.any { it.displayId == target.displayId }) {
             displays(inventory.map { it.copy(isActive = it.displayId == target.displayId) })
         }
-        pointer.layout(stage.width, stage.height, size, true, input)
+        project(true)
         inventory.firstOrNull { it.isActive }?.let { screen.announceForAccessibility("Switched to " + it.label) }
     }
 
@@ -401,7 +433,7 @@ internal class SessionScreen(
         // Actual is one *coded* pixel per physical pixel, independent of
         // motion, the host's logical dimensions or the overlay layout.
         size = Dimensions(event.width.toInt(), event.height.toInt())
-        pointer.layout(stage.width, stage.height, size, false, input)
+        project(false)
         updateVideo()
     }
 
@@ -480,7 +512,7 @@ internal class SessionScreen(
     fun resize(width: UShort, height: UShort) {
         release()
         size = Dimensions(width.toInt(), height.toInt())
-        pointer.layout(stage.width, stage.height, size, true, input)
+        project(true)
     }
 
     fun pending(resuming: Boolean) {

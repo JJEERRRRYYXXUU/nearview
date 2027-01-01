@@ -341,3 +341,37 @@ impl Gate {
         Ok(())
     }
 }
+
+/// A coarse, optional display hint sent only during enrollment. Never use it
+/// for routing, trust, session admission or selection of a control lease.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct ViewerKind(u8);
+
+impl ViewerKind {
+    const NAMES: [&'static str; 8] = [
+        "unknown",
+        "iphone",
+        "ipad",
+        "android_phone",
+        "android_tablet",
+        "mac",
+        "windows",
+        "linux",
+    ];
+    pub fn named(name: &str) -> Self {
+        Self(Self::NAMES.iter().position(|s| *s == name).unwrap_or(0) as u8)
+    }
+    pub fn from_tag(tag: u8) -> Self {
+        Self(if (tag as usize) < Self::NAMES.len() {
+            tag
+        } else {
+            0
+        })
+    }
+    pub fn name(self) -> &'static str {
+        Self::NAMES[self.0 as usize]
+    }
+    pub fn tag(self) -> u8 {
+        self.0
+    }
+}

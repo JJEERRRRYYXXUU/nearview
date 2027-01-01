@@ -54,6 +54,28 @@ def verify_manifest(report, callback=False):
     return sorted(permissions)
 
 
+def verify_tablet_manifest(tree):
+    """Inspect aapt2's merged manifest so libraries cannot reinstate hardware requirements."""
+    features, activities = {}, []
+    for element in re.split(r"(?m)^\s*E: ", tree):
+        attributes = dict(re.findall(r'android:(\w+)\(0x[\da-fA-F]+\)=("[^"]+"|\S+)', element))
+        name = attributes.get("name", "").strip('"')
+        if element.startswith("uses-feature ") and name.startswith("android.hardware.camera"):
+            require(name not in features, "Duplicate camera requirement")
+            features[name] = attributes.get("required")
+        if element.startswith("activity ") and name == "local.nearview.viewer.MainActivity":
+            activities.append(attributes)
+    require(features == {"android.hardware.camera" + suffix: "false" for suffix in ("", ".any", ".autofocus")},
+            "Camera, any camera and autofocus must all be optional")
+    require(len(activities) == 1, "Missing or duplicate viewer activity")
+    viewer = activities[0]
+    require(viewer.get("resizeableActivity") == "true" and viewer.get("supportsPictureInPicture") == "false"
+            and "screenOrientation" not in viewer, "Viewer must be resizable without orientation or PiP overrides")
+    # ActivityInfo.CONFIG_{KEYBOARD,KEYBOARD_HIDDEN,NAVIGATION,ORIENTATION,SCREEN_LAYOUT,
+    # SCREEN_SIZE,SMALLEST_SCREEN_SIZE,DENSITY} in the packaged binary XML.
+    require(int(viewer.get("configChanges", "0"), 0) & 0x1DF0 == 0x1DF0, "Missing live configuration handlers")
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("apk", nargs="?", type=Path, default=APK)
@@ -64,6 +86,8 @@ def main():
     tools = sdk / "build-tools/35.0.0"
     readelf = tool_bin(choose(sdk, os.environ.get("ANDROID_NDK_HOME"))) / "llvm-readelf"
     permissions = verify_manifest(output(tools / "aapt2", "dump", "badging", apk), args.network_callback)
+    verify_tablet_manifest(output(tools / "aapt2", "dump", "xmltree", apk, "--file", "AndroidManifest.xml"))
+    print("Verified resizable tablet activity, live configuration flags and optional camera features")
     signer = output(tools / "apksigner", "verify", "--verbose", "--print-certs", apk)
     subjects = re.findall(r"^Signer #\d+ certificate DN: (.*)$", signer, re.MULTILINE)
     require(len(subjects) == 1 and set(subjects[0].split(", ")) == {"CN=Android Debug", "O=Android", "C=US"},

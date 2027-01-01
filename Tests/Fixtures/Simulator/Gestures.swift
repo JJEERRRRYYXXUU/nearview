@@ -2,6 +2,292 @@
 import XCTest
 
 final class CompanionControls: XCTestCase {
+    @MainActor private func launchTablet(_ options: String...) -> XCUIApplication {
+        continueAfterFailure = false
+        XCUIDevice.shared.orientation = .portrait
+        let app = XCUIApplication()
+        let request = ProcessInfo.processInfo.environment["NEARVIEW_REQUEST"] ?? "mock"
+        app.launchArguments = options + [request]
+        if request.hasSuffix("-reduce") {
+            print("Nearview motion check ready")
+            fflush(stdout)
+            RunLoop.current.run(until: Date(timeIntervalSinceNow: 3))
+        }
+        app.launch()
+        return app
+    }
+
+    @MainActor private func picture(_ name: String) {
+        let image = XCTAttachment(screenshot: XCUIScreen.main.screenshot())
+        image.name = name
+        image.lifetime = .keepAlways
+        add(image)
+    }
+
+    @MainActor private func tabletTap(_ label: String, in app: XCUIApplication) {
+        let button = app.buttons[label].firstMatch
+        XCTAssertTrue(button.wait(for: \.isHittable, toEqual: true, timeout: 7), label)
+        XCTAssertGreaterThanOrEqual(button.frame.height, 43.9, label)
+        button.tap()
+    }
+
+    // Use iPadOS windowing itself. AX reports buttons in screen space
+    // while the application's own frame is relative to the window origin.
+    @MainActor private func narrowWindow(_ app: XCUIApplication) {
+        let window = app.windows.firstMatch
+        let old = window.frame
+        let handle = window.coordinate(withNormalizedOffset: .init(dx: 1, dy: 1)).withOffset(.init(dx: -6, dy: -6))
+        let target = window.coordinate(withNormalizedOffset: .init(dx: 0.44, dy: 0.81))
+        handle.press(forDuration: 0.25, thenDragTo: target, withVelocity: .slow, thenHoldForDuration: 0.25)
+        RunLoop.current.run(until: Date(timeIntervalSinceNow: 1.25))
+        print("Tablet resize", old.size, window.frame.size)
+        XCTAssertLessThan(window.frame.width, 600)
+        XCTAssertLessThan(window.frame.width, old.width - 50)
+    }
+
+    @MainActor private func visiblePixels(_ element: XCUIElement) throws -> [UInt8] {
+        let image = try XCTUnwrap(element.screenshot().image.cgImage)
+        let width = image.width, height = image.height
+        let color = try XCTUnwrap(CGColorSpace(name: CGColorSpace.sRGB))
+        var pixels = [UInt8](repeating: 0, count: width * height * 4)
+        try pixels.withUnsafeMutableBytes { data in
+            let paint = try XCTUnwrap(CGContext(
+                data: data.baseAddress, width: width, height: height, bitsPerComponent: 8, bytesPerRow: width * 4,
+                space: color, bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue))
+            paint.draw(image, in: CGRect(x: 0, y: 0, width: width, height: height))
+        }
+        return pixels
+    }
+
+    /// Use actual foreground and background samples from these flat
+    /// fixture labels. Percentiles exclude single-pixel highlights.
+    @MainActor private func checkTextContrast(_ element: XCUIElement) throws {
+        XCTAssertTrue(element.isHittable)
+        let pixels = try visiblePixels(element)
+        let linear = (0...255).map { channel -> Double in
+            let v = Double(channel) / 255
+            return v <= 0.04045 ? v / 12.92 : pow((v + 0.055) / 1.055, 2.4)
+        }
+        let values = stride(from: 0, to: pixels.count, by: 4).map { i -> Double in
+            let red = linear[Int(pixels[i])], green = linear[Int(pixels[i + 1])], blue = linear[Int(pixels[i + 2])]
+            return 0.2126 * red + 0.7152 * green + 0.0722 * blue
+        }.sorted()
+        let ratio = (values[values.count * 99 / 100] + 0.05) / (values[values.count / 100] + 0.05)
+        print("Visible contrast", element.label, ratio)
+        XCTAssertGreaterThanOrEqual(ratio, 4.5, element.label)
+    }
+
+    /// The system can report an unobstructed button under a stale keyboard
+    /// inset. Check a crop of the displayed label in this synthetic form.
+    @MainActor private func checkRemoval(_ app: XCUIApplication) throws {
+        let button = app.buttons["Remove device"].firstMatch
+        XCTAssertTrue(button.wait(for: \.isHittable, toEqual: true, timeout: 4))
+        XCTAssertGreaterThanOrEqual(button.frame.height, 43.9)
+        XCTAssertFalse(app.keyboards.firstMatch.exists)
+        let pixels = try visiblePixels(button)
+        let ink = stride(from: 0, to: pixels.count, by: 4).filter { i in
+            Int(pixels[i]) - Int(max(pixels[i + 1], pixels[i + 2])) > 50
+        }
+        XCTAssertGreaterThan(ink.count, 40, "Remove must be visible after closing the software keyboard and rotating")
+    }
+
+    @MainActor func testTabletHome() throws {
+        let app = launchTablet("--computers")
+        defer { XCUIDevice.shared.orientation = .portrait }
+        let saved = app.staticTexts["Saved Computers"].firstMatch
+        let nearby = app.staticTexts["Nearby Computers"].firstMatch
+        let large = app.launchArguments.contains { $0.contains("ax5") }
+        func columns(_ label: String) {
+            XCTAssertTrue(saved.waitForExistence(timeout: 14))
+            XCTAssertTrue(app.staticTexts["Windows PC"].exists && app.staticTexts["Linux PC"].exists)
+            XCTAssertEqual(app.buttons.matching(identifier: "Connect").count, 2)
+            if !large {
+                XCTAssertTrue(nearby.waitForExistence(timeout: 5))
+                XCTAssertGreaterThan(nearby.frame.minX, saved.frame.maxX)
+                XCTAssertEqual(nearby.frame.minY, saved.frame.minY, accuracy: 1)
+                XCTAssertTrue(app.buttons["Search Wi-Fi"].isHittable)
+                XCTAssertGreaterThanOrEqual(app.frame.width, 600)
+                XCTAssertLessThanOrEqual(app.buttons["Connect"].firstMatch.frame.width, 530)
+            }
+            picture(label)
+            print("Tablet home", label, app.frame.size, "accessibility", large)
+        }
+        columns("Saved and nearby")
+        if large {
+            XCTAssertTrue(app.buttons["Settings"].isHittable)
+            tabletTap("Settings", in: app)
+            tabletTap("Close settings", in: app)
+            return
+        }
+        tabletTap("Scan QR", in: app)
+        XCTAssertTrue(app.staticTexts["Camera unavailable. Paste the code instead."].waitForExistence(timeout: 5))
+        let field = app.secureTextFields.firstMatch
+        XCTAssertTrue(field.isHittable)
+        picture("Camera fallback")
+        tabletTap("Close pairing", in: app)
+        tabletTap("Paste Code", in: app)
+        XCTAssertTrue(field.wait(for: \.isHittable, toEqual: true, timeout: 4))
+        field.tap()
+        field.typeText("nearview://pair/3/incomplete")
+        if app.buttons["Done"].firstMatch.isHittable { app.buttons["Done"].firstMatch.tap() }
+        tabletTap("Review", in: app)
+        XCTAssertTrue(app.staticTexts["Invalid or expired code. Try a new one."].waitForExistence(timeout: 4))
+        XCUIDevice.shared.orientation = .landscapeLeft
+        RunLoop.current.run(until: Date(timeIntervalSinceNow: 0.8))
+        XCTAssertTrue(field.exists)
+        XCTAssertLessThan(field.frame.width, app.frame.width * 0.80)
+        picture("Landscape form")
+        tabletTap("Close pairing", in: app)
+        columns("Landscape computers")
+        tabletTap("Settings", in: app)
+        XCTAssertTrue(app.buttons["Close settings"].wait(for: \.isHittable, toEqual: true, timeout: 4))
+        RunLoop.current.run(until: Date(timeIntervalSinceNow: 0.55))
+        picture("Tablet settings")
+        try checkRemoval(app)
+        tabletTap("Remove device", in: app)
+        let confirmation = app.alerts.firstMatch
+        XCTAssertTrue(confirmation.waitForExistence(timeout: 4))
+        confirmation.buttons["Cancel"].tap()
+        tabletTap("Close settings", in: app)
+        tabletTap("Verify ID", in: app)
+        XCTAssertTrue(app.buttons["Remove device"].waitForExistence(timeout: 4))
+        picture("Tablet verification")
+        try checkRemoval(app)
+        tabletTap("Close verification", in: app)
+        XCTAssertEqual(app.buttons.matching(identifier: "Connect").count, 2)
+        XCUIDevice.shared.orientation = .portrait
+        RunLoop.current.run(until: Date(timeIntervalSinceNow: 0.95))
+        tabletTap("Paste Code", in: app)
+        XCTAssertTrue(field.wait(for: \.isHittable, toEqual: true, timeout: 4))
+        field.tap()
+        field.typeText("nearview://pair/3/incomplete")
+        tabletTap("Done", in: app)
+        XCTAssertTrue(app.keyboards.firstMatch.waitForNonExistence(timeout: 4))
+        narrowWindow(app)
+        // The non-empty draft must survive switching from two columns to
+        // one. An empty draft would take a different local validation path.
+        XCTAssertTrue(field.wait(for: \.isHittable, toEqual: true, timeout: 4))
+        tabletTap("Review", in: app)
+        XCTAssertTrue(app.staticTexts["Invalid or expired code. Try a new one."].waitForExistence(timeout: 4))
+        picture("Narrow form")
+        tabletTap("Close pairing", in: app)
+        XCTAssertTrue(saved.waitForExistence(timeout: 4))
+        XCTAssertTrue(nearby.waitForExistence(timeout: 4))
+        XCTAssertGreaterThan(nearby.frame.minY, saved.frame.maxY)
+        XCTAssertEqual(nearby.frame.minX, saved.frame.minX, accuracy: 2)
+        XCTAssertEqual(app.buttons.matching(identifier: "Connect").count, 2)
+        let heading = app.staticTexts["Nearview"].firstMatch
+        XCTAssertTrue(heading.exists && app.buttons["Settings"].isHittable)
+        // Keep the 40 pt emblem and its 10 pt gap clear of the window buttons.
+        let leading = heading.frame.minX - app.windows.firstMatch.frame.minX - 50
+        print("Home mark leading inset", leading)
+        XCTAssertGreaterThanOrEqual(leading, 54)
+        XCTAssertLessThanOrEqual(heading.frame.maxX, app.buttons["Settings"].frame.minX)
+        picture("Narrow computers")
+    }
+
+    @MainActor func testTabletPeer() throws {
+        let app = launchTablet()
+        print("Tablet peer launched")
+        fflush(stdout)
+        func awaitStep(_ name: String) {
+            XCTAssertTrue(app.staticTexts[name].waitForExistence(timeout: 42), name)
+        }
+        for cycle in 0...5 {
+            if cycle == 0 || cycle == 5 {
+                awaitStep("landscape \(cycle)")
+                XCUIDevice.shared.orientation = .landscapeLeft
+                awaitStep("portrait \(cycle)")
+                XCUIDevice.shared.orientation = .portrait
+            }
+            if cycle == 5 {
+                awaitStep("resize 5")
+                narrowWindow(app)
+            } else {
+                awaitStep("background \(cycle)")
+                XCUIDevice.shared.press(.home)
+                XCTAssertTrue(app.wait(for: .runningBackground, timeout: 8)
+                    || app.state == .runningBackgroundSuspended)
+                app.activate()
+            }
+        }
+        awaitStep("stopped")
+    }
+
+    @MainActor func testTabletSession() throws {
+        let app = launchTablet("--tablet", "--retina")
+        defer { XCUIDevice.shared.orientation = .portrait }
+        let audit = app.staticTexts["Drawable audit"]
+        let viewport = app.buttons["Viewport mode"].firstMatch
+        func check(_ step: String, mode: String = "Fit") {
+            XCTAssertTrue(audit.waitForExistence(timeout: 12))
+            let reading = audit.value as? String ?? "missing"
+            print("Tablet drawable", step, app.frame.size, reading)
+            XCTAssertTrue(reading.hasPrefix("Retina "), reading)
+            XCTAssertEqual(viewport.value as? String, mode)
+            let names = ["Control", "Pointer mode", "Keyboard", "Viewport mode", "Rotate", "More controls"]
+            let dock = names.map { app.buttons[$0].firstMatch }
+            for button in dock {
+                XCTAssertTrue(button.isHittable, button.label)
+                XCTAssertGreaterThanOrEqual(button.frame.width, 43.9)
+                XCTAssertGreaterThanOrEqual(button.frame.height, 43.9)
+            }
+            let bounds = dock.dropFirst().reduce(dock[0].frame) { $0.union($1.frame) }
+            XCTAssertLessThanOrEqual(bounds.width, 561)
+            XCTAssertEqual(bounds.midX, app.windows.firstMatch.frame.midX, accuracy: 2)
+            picture(step)
+        }
+        XCTAssertTrue(app.buttons["Grant mock input"].waitForExistence(timeout: 12))
+        tabletTap("Grant mock input", in: app)
+        check("Tablet portrait")
+        tabletTap("Check hardware input", in: app)
+        XCTAssertTrue(app.buttons["Hardware verified"].waitForExistence(timeout: 5), app.debugDescription)
+        app.typeKey(.rightArrow, modifierFlags: .shift)
+        tabletTap("Hardware verified", in: app)
+        XCTAssertTrue(app.staticTexts["External key delivered"].waitForExistence(timeout: 4))
+        XCTAssertFalse(app.keyboards.firstMatch.exists)
+        tabletTap("Viewport mode", in: app)
+        XCTAssertEqual(viewport.value as? String, "Actual, one to one")
+        tabletTap("Viewport mode", in: app)
+        XCTAssertEqual(viewport.value as? String, "Readable")
+        tabletTap("Viewport mode", in: app)
+        for orientation: UIDeviceOrientation in [.landscapeLeft, .portraitUpsideDown, .landscapeRight, .portrait] {
+            XCUIDevice.shared.orientation = orientation
+            RunLoop.current.run(until: Date(timeIntervalSinceNow: 0.85))
+            XCTAssertEqual(app.frame.width > app.frame.height, orientation.isLandscape)
+            check("Orientation \(orientation.rawValue)")
+        }
+        tabletTap("Keyboard", in: app)
+        XCTAssertTrue(app.keyboards.firstMatch.waitForExistence(timeout: 6))
+        let tutorial = app.buttons["Continue"].firstMatch
+        if tutorial.wait(for: \.isHittable, toEqual: true, timeout: 3) { tutorial.tap() }
+        XCTAssertTrue((audit.value as? String ?? "").hasPrefix("Retina "))
+        picture("Tablet typing")
+        tabletTap("Dismiss keyboard", in: app)
+        XCTAssertTrue(app.keyboards.firstMatch.waitForNonExistence(timeout: 5))
+        check("After dismiss")
+        tabletTap("Control", in: app)
+        XCTAssertTrue(app.buttons["View Only"].waitForExistence(timeout: 4))
+        tabletTap("View Only", in: app)
+        check("After resume")
+        narrowWindow(app)
+        check("Resized")
+        let stats = app.buttons["Show Telemetry HUD"].firstMatch
+        XCTAssertTrue(stats.isHittable)
+        let leading = stats.frame.minX - app.windows.firstMatch.frame.minX
+        print("Status leading inset", leading)
+        XCTAssertGreaterThanOrEqual(leading, 54)
+        tabletTap("Show Telemetry HUD", in: app)
+        tabletTap("Hide Telemetry HUD", in: app)
+        tabletTap("Keyboard", in: app)
+        XCTAssertTrue(app.keyboards.firstMatch.waitForExistence(timeout: 6))
+        XCTAssertTrue((audit.value as? String ?? "").hasPrefix("Retina "))
+        picture("Resized typing")
+        tabletTap("Dismiss keyboard", in: app)
+        XCTAssertTrue(app.keyboards.firstMatch.waitForNonExistence(timeout: 5))
+        check("Resized after typing")
+    }
+
     @MainActor func testDirectSetup() throws {
         continueAfterFailure = false
         let app = XCUIApplication()
@@ -353,7 +639,29 @@ final class CompanionControls: XCTestCase {
         XCTAssertTrue(app.buttons["Nearby Computers"].exists)
         XCTAssertEqual(app.buttons.matching(identifier: "Connect").count, 2)
         XCTAssertEqual(app.buttons.matching(identifier: "Verify ID").count, 2)
+        if request.contains("ax5") {
+            for label in ["Linux PC", "Windows PC"] {
+                try checkTextContrast(app.staticTexts[label].firstMatch)
+            }
+        }
         try capture("saved-computers")
+        if request.contains("ax5") {
+            let action = app.buttons["Nearby Computers"].firstMatch
+            reveal(action)
+            if action.frame.maxY > app.frame.maxY - 8 { app.swipeUp(velocity: .slow) }
+            XCTAssertTrue(action.isHittable && app.frame.contains(action.frame))
+            XCTAssertGreaterThanOrEqual(action.frame.height, 43.9)
+            picture("search-action")
+            try checkTextContrast(action)
+            // The whole-page audit scrolls to the header while sampling
+            // offscreen labels. Measure the visible footer first, then
+            // return to a stable top position for a second full audit.
+            app.swipeDown(velocity: .slow)
+            try capture("saved-return") {
+                let title = app.staticTexts["Saved Computers"].firstMatch
+                XCTAssertTrue(title.isHittable && title.frame.minY >= settings.frame.maxY)
+            }
+        }
         reveal(settings)
         settings.tap()
         let nearby = app.staticTexts.matching(NSPredicate(format: "label ==[c] 'Nearby Computers'")).firstMatch

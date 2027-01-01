@@ -87,7 +87,7 @@ import TransportCore
         }.defaultSize(width: 806, height: 632)
             .commands {
                 CommandGroup(replacing: .newItem) {}
-                CommandMenu("Session") { ReportMenuItem(owner.reports) }
+                CommandMenu("Session") { HostSessionMenu(owner: owner, pairing: pairing) }
             }
     }
 }

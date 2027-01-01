@@ -11,7 +11,7 @@ struct HostCodeCard: View {
         VStack(spacing: 14) {
             DirectInvitationSymbol(code: code)
             VStack(alignment: .leading, spacing: 5) {
-                Text("1. Open Nearview on your device → Scan QR.")
+                Text("1. Open Nearview on your phone, tablet, or computer → Scan QR.")
                 Text("2. Point camera here.")
             }.font(.system(size: 14, weight: .medium))
         }
@@ -163,7 +163,7 @@ public struct HostInvitation: View {
                     .fixedSize(horizontal: false, vertical: true)
                 VerificationID(label: "This Mac", code: model.code)
                 VerificationID(label: "New viewer", code: pin.display)
-                Picker("Device name", selection: $model.viewerKind) {
+                Picker("Device type", selection: $model.viewerKind) {
                     ForEach(HostViewer.Kind.allCases, id: \.self) { kind in
                         Label(kind.rawValue, systemImage: kind.symbol).tag(kind)
                     }

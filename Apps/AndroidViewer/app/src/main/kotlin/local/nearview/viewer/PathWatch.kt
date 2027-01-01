@@ -25,13 +25,13 @@ internal val Peer.direct: Boolean
 internal class DirectJoin {
     private val pending = AtomicReference<PeerNode?>()
     private val cancelled = AtomicBoolean(false)
-    fun join(key: PeerKey, policy: String, code: String, pin: String): Peer {
+    fun join(key: PeerKey, policy: String, code: String, pin: String, kind: String): Peer {
         check(!cancelled.get())
         return key.viewer(policy).use { node ->
             pending.set(node)
             try {
                 check(!cancelled.get())
-                node.enroll(code, pin).also { check(!cancelled.get() && it.direct && it.fingerprint == pin) }
+                node.enrollDevice(code, pin, kind).also { check(!cancelled.get() && it.direct && it.fingerprint == pin) }
             } finally {
                 pending.set(null)
                 node.shutdown()

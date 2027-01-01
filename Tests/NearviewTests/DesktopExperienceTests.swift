@@ -382,15 +382,36 @@ extension VerificationTests {
         #expect(!MacKeyboard.isLocal(9, flags: [.command]))
     }
 
-    private func desktopChannel(_ injector: MockInputInjector) throws -> (RemoteController, InputAuthority) {
+    private func desktopChannel(_ injector: MockInputInjector, reply: UInt64 = 1) throws -> (RemoteController, InputAuthority) {
         let trace = try Trace()
         let host = try InputAuthority(session: 31, geometry: 12, injector: injector, trace: trace)
         let remote = RemoteController(session: 31, trace: trace) { host.receive($0, now: 2, permitted: true) }
         remote.setGeometry(12)
         let sample = PipelineSample(datagrams: true, queue: 0, codecUS: 5, stale: 0, fps: 60, kbps: 0, pointerHz: 0)
-        try remote.receive(Packet(.pipeline, session: 31, id: 1, body: sample.wire))
+        try remote.receive(Packet(.pipeline, session: 31, id: reply, body: sample.wire))
         try remote.receive(host.enableLocally(now: 1, permitted: true))
         return (remote, host)
+    }
+
+    @Test @MainActor func tabletButtonNegotiationAndFocusRelease() throws {
+        let ledger = MobileHeld()
+        for code: Int32 in [227, -1, -3, -2] { #expect(ledger.change(code, down: true)) }
+        #expect(!ledger.change(-4, down: true))
+        #expect(ledger.release() == [.button(.secondary, false), .button(.middle, false),
+                                     .button(.primary, false), .key(227, false)])
+        for id in [PipelineSample.offer, PipelineSample.offer | 1, PipelineSample.middleButtonReply,
+                   PipelineSample.middleButtonReply | 1] {
+            let sink = MockInputInjector()
+            let (remote, host) = try desktopChannel(sink, reply: id)
+            let supported = id & 2 != 0
+            #expect(remote.supportsMiddleButton == supported)
+            #expect(remote.sequence([.button(.middle, true)]) == supported)
+            #expect(host.held == (supported ? 1 : 0))
+            #expect(remote.interactive)
+            host.revoke(.local)
+            #expect(host.held == 0)
+            #expect(sink.events == (supported ? [.button(.middle, true), .button(.middle, false)] : []))
+        }
     }
 
     @Test @MainActor func desktopKeyboardTrackpadAndFocusRelease() throws {

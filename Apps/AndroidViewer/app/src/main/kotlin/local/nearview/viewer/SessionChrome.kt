@@ -190,7 +190,7 @@ private fun Toolbar(page: SessionScreen) {
         animateFloatAsState(target, tween(130, easing = FastOutSlowInEasing), label = "Cursor over dock")
     } else rememberUpdatedState(target)
     DisposableEffect(page) { onDispose { page.removeDock() } }
-    Column(Modifier.widthIn(max = 676.dp).padding(horizontal = 8.dp).padding(bottom = 8.dp),
+    Column(Modifier.widthIn(max = 576.dp).padding(horizontal = 8.dp).padding(bottom = 8.dp),
         horizontalAlignment = Alignment.CenterHorizontally) {
         Box(Modifier.size(84.dp, 48.dp).clip(CircleShape)
             .clickable(role = Role.Button, onClick = page::dockHandle)
@@ -377,7 +377,7 @@ private fun BoxScope.SessionMenuPanel(page: SessionScreen, menu: SessionMenu, tw
                         SessionMenu.QUALITY -> Quality(page)
                         SessionMenu.CLIPBOARD -> {
                             Text(if (page.approved) {
-                                "Touch and hold in the draft to paste text from this phone. Review it, then tap Send to type it on the host."
+                                "Touch and hold in the draft to paste text from this device. Review it, then tap Send to type it on the host."
                             } else "Ask the host owner to allow Control to type pasted text.",
                                 Modifier.padding(10.dp), color = SessionColors.secondary)
                             MenuAction("Type / Dictate", Glyph.KEYBOARD, enabled = page.approved, action = page::openDraft)

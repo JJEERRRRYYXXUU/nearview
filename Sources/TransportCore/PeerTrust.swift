@@ -32,21 +32,28 @@ public struct PeerOffer: Sendable {
 }
 
 public protocol PeerApproval: AnyObject, Sendable {
+    var viewerKind: HostViewer.Kind { get }
     var candidate: PeerTarget { get }
     var current: Bool { get }
     func approve() throws
     func deny()
 }
 
+public extension PeerApproval {
+    var viewerKind: HostViewer.Kind { .device }
+}
+
 public protocol PairingEndpoint: AnyObject, Sendable {
     func issue() throws -> PeerOffer
     func request() throws -> any PeerApproval
     func enroll(_ offer: PeerOffer) throws -> PeerTarget
+    func enroll(_ offer: PeerOffer, kind: HostViewer.Kind) throws -> PeerTarget
     func stopAccepting()
     func shutdown()
 }
 
 public extension PairingEndpoint {
+    func enroll(_ offer: PeerOffer, kind: HostViewer.Kind) throws -> PeerTarget { try enroll(offer) }
     func stopAccepting() {}
 }
 

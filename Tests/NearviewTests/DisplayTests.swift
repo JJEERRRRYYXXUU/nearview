@@ -109,7 +109,7 @@ extension VerificationTests {
         // No grant (including the retired geometry sent below) may reach this callback.
         let offers = Locked(0)
         viewer.onControl = { packet in
-            guard packet.kind == .pipeline, packet.id == PipelineSample.offer,
+            guard packet.kind == .pipeline, packet.id == PipelineSample.middleButtonReply,
                   try !PipelineSample(wire: packet.body).datagrams else { throw Fault.stale }
             offers.withLock { $0 += 1 }
         }

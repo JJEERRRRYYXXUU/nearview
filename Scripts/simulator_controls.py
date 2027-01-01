@@ -20,6 +20,8 @@ def main():
     parser.add_argument("--reduce-motion", action="store_true")
     parser.add_argument("--audit", action="store_true", help="Audit editor and controls, retain native captures")
     parser.add_argument("--p2p", action="store_true", help="Check the linked v3 pairing form")
+    parser.add_argument("--tablet-home", action="store_true", help="Verify adaptive pairing and discovery on iPad")
+    parser.add_argument("--tablet-session", action="store_true", help="Verify iPad Metal, hardware input and rotation")
     parser.add_argument("--precision", action="store_true", help="Exercise displays, pinch, tap and keyboard release")
     parser.add_argument("--metal-parity", action="store_true", help="Measure actual Retina drawables across control modes")
     parser.add_argument("--pan-probe", action="store_true", help="Check pan reversal and sample native display callbacks")
@@ -27,16 +29,20 @@ def main():
     parser.add_argument("--keyboard-cycles", action="store_true", help="Tap a system key and lock Command in each of ten presentations")
     parser.add_argument("--dock", action="store_true", help="Test real gesture, cursor pass-through and dock geometry")
     args = parser.parse_args()
-    if sum([args.precision, args.p2p, args.metal_parity, args.pan_probe, args.rapid, args.keyboard_cycles, args.dock]) > 1:
+    if sum([args.precision, args.p2p, args.metal_parity, args.pan_probe, args.rapid, args.keyboard_cycles,
+            args.dock, args.tablet_home, args.tablet_session]) > 1:
         parser.error("Choose one fixture at a time")
     OUT.mkdir(exist_ok=True, parents=True)
     model = "com.apple.CoreSimulator.SimDeviceType." + args.model.replace(" ", "-")
-    check(model.startswith("com.apple.CoreSimulator.SimDeviceType.iPhone-"), "Choose an iPhone")
+    check(model.rsplit(".", 1)[-1].startswith(("iPhone-", "iPad-")), "Choose an iPhone or iPad")
+    if (args.tablet_home or args.tablet_session) and not args.model.startswith("iPad"):
+        parser.error("Choose an iPad model for tablet checks")
+    direct = args.p2p or args.tablet_home
     runtime = "com.apple.CoreSimulator.SimRuntime.iOS-" + args.runtime.replace(".", "-")
     with tempfile.TemporaryDirectory(dir=OUT, prefix="ui-") as tree:
         project = Path(tree)
         expectations = "mock" + ("-ax5" if args.accessibility_type else "") + ("-reduce" if args.reduce_motion else "")
-        make_project(project, "", "local.nearview.touchchecks", expectations, simulator=True, direct=args.p2p)
+        make_project(project, "", "local.nearview.touchchecks", expectations, simulator=True, direct=direct)
         device = sim("create", "Nearview Controls", model, runtime)
         try:
             sim("boot", device)
@@ -51,7 +57,11 @@ def main():
             print("Control results", folder, flush=True)
             log = folder / "touch-tests.log"
             test = "testEditorAccessibility" if args.audit or args.accessibility_type or args.reduce_motion else "testDevBar"
-            if args.p2p:
+            if args.tablet_home:
+                test = "testTabletHome"
+            elif args.tablet_session:
+                test = "testTabletSession"
+            elif args.p2p:
                 test = "testDirectSetup"
             elif args.metal_parity:
                 test = "testMetalParity"
@@ -68,7 +78,7 @@ def main():
             command = [
                 "xcodebuild", "-project", "Nearview.xcodeproj", "-scheme", "NearviewPhone",
                 "-configuration", "Release", "-sdk", "iphonesimulator", "-destination",
-                "platform=iOS Simulator,id=" + device, "-derivedDataPath", str(OUT / ("touch-build-v3" if args.p2p else "touch-build")),
+                "platform=iOS Simulator,id=" + device, "-derivedDataPath", str(OUT / ("touch-build-v3" if direct else "touch-build")),
                 "-disableAutomaticPackageResolution", "-parallel-testing-enabled", "NO",
                 "-only-testing:NearviewGestures/CompanionControls/" + test,
                 "-resultBundlePath", str(folder / "controls.xcresult"),

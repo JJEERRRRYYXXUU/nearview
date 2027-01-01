@@ -203,13 +203,14 @@ public struct ThemePreview<Content: View>: View {
 
     /// Send only into this fixture's own AppKit menu. No system event posting.
     static func shortcut(_ key: String, in window: NSWindow) async {
-        let flags: NSEvent.ModifierFlags = key == "e" ? [.command, .shift] : [.command, .option]
-        let code: UInt16 = key == "v" ? 9 : key == "i" ? 34 : key == "t" ? 17 : 14
-        guard
+        let shifted = key == "e" || key == "n"
+        let flags: NSEvent.ModifierFlags = shifted ? [.command, .shift] : [.command, .option]
+        let codes: [String: UInt16] = ["v": 9, "i": 34, "t": 17, "n": 45, "e": 14]
+        guard let code = codes[key],
             let event = NSEvent.keyEvent(
                 with: .keyDown, location: .zero, modifierFlags: flags,
                 timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber,
-                context: nil, characters: key == "e" ? "E" : key, charactersIgnoringModifiers: key,
+                context: nil, characters: shifted ? key.uppercased() : key, charactersIgnoringModifiers: key,
                 isARepeat: false, keyCode: code),
             let menu = NSApp.mainMenu?.item(withTitle: "Session")?.submenu
         else { exit(10) }
@@ -328,6 +329,7 @@ private final class StudioSecret: PeerSecret {
 }
 
 private final class StudioApproval: PeerApproval {
+    let viewerKind: HostViewer.Kind = .androidTablet
     let candidate = try! StudioPeers().target("fixture-peer")
     let current = true
     func approve() throws { throw Fault.unsupported }

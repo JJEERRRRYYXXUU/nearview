@@ -119,9 +119,9 @@ def validate_bundle(info, bundle):
     check(
         info["CFBundleIdentifier"] == bundle
         and info["CFBundleSupportedPlatforms"] == ["iPhoneSimulator"]
-        and info["UIDeviceFamily"] == [1]
+        and info["UIDeviceFamily"] == [1, 2]
         and info["MinimumOSVersion"] == "17.4",
-        "Wrong iPhone Simulator build",
+        "Wrong universal Simulator build",
     )
     check(
         info["NSBonjourServices"] == ["_nearview._udp"]
@@ -130,7 +130,13 @@ def validate_bundle(info, bundle):
         and "NSMicrophoneUsageDescription" not in info
         and not info.get("UIBackgroundModes")
         and not info["UIApplicationSceneManifest"]["UIApplicationSupportsMultipleScenes"]
-        and info["CADisableMinimumFrameDurationOnPhone"] is True,
+        and info["CADisableMinimumFrameDurationOnPhone"] is True
+        and info.get("UIRequiresFullScreen") is False
+        and info.get("UIApplicationSupportsIndirectInputEvents") is True
+        and set(info.get("UISupportedInterfaceOrientations~ipad", [])) == {
+            "UIInterfaceOrientation" + side
+            for side in ("Portrait", "PortraitUpsideDown", "LandscapeLeft", "LandscapeRight")
+        },
         "Bad local network or lifecycle metadata",
     )
     check(

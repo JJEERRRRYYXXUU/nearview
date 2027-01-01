@@ -178,6 +178,7 @@ public struct RelayEditor: View {
         }
         .onChange(of: model.directOffer?.expires) { _, _ in dismiss() }
         #if os(iOS)
+        .pairingKeyboardInset(when: field != nil)
         .tint(Color.nearviewAction).buttonStyle(PairingActionStyle())
         #else
         .frame(width: 430, height: 388)

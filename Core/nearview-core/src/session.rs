@@ -382,6 +382,7 @@ struct Running {
     offered_quality: bool,
     offered_pipeline: bool,
     pipeline: bool,
+    middle_button: bool,
     datagrams: bool,
     delivery: PointerDelivery,
     decoding: Sample,
@@ -434,6 +435,7 @@ impl Driver {
             offered_pipeline: flags & (cap::SESSION | cap::REFINE | cap::FEEDBACK)
                 == (cap::SESSION | cap::REFINE | cap::FEEDBACK),
             pipeline: false,
+            middle_button: false,
             datagrams: links.pointer_supported(),
             delivery: PointerDelivery::default(),
             decoding: Sample::default(),
@@ -693,6 +695,12 @@ impl Running {
                 let Some(gesture) = task.take()? else {
                     return Ok(());
                 };
+                if !self.middle_button
+                    && matches!(&gesture, Gesture::Actions(a)
+                    if a.iter().any(|action| matches!(action, Action::Change(Control::Button(3), _))))
+                {
+                    return Ok(());
+                }
                 let moving = gesture.pointer();
                 let scrolling = matches!(gesture, Gesture::Delta(_, _, true));
                 let packets = match gesture {
@@ -793,6 +801,7 @@ impl Running {
                 self.datagrams &= sample.datagram;
                 if !self.pipeline {
                     self.pipeline = true;
+                    self.middle_button = crate::pipeline::supports_middle_button(p.id);
                     if self.input.authorized() {
                         self.access()?;
                     }

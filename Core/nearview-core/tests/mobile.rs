@@ -62,6 +62,19 @@ fn negotiated_display_vectors_validate_flags_selection_and_legacy_downgrade() {
 }
 
 #[test]
+fn shared_initial_mode_in_split_and_expanded_windows() {
+    use nearview_core::viewport::Mode;
+    for row in vectors()["initialViewport"].as_array().unwrap() {
+        let s = &row["screen"];
+        let screen = Point::new(s[0].as_f64().unwrap(), s[1].as_f64().unwrap());
+        let mode = Mode::initial(screen, row["tablet"].as_bool().unwrap());
+        assert_eq!(format!("{mode:?}"), row["mode"].as_str().unwrap());
+    }
+    assert_eq!(Mode::initial(Point::new(0., 100.), false), Mode::Fit);
+    assert_eq!(Mode::initial(Point::new(400., f64::NAN), false), Mode::Fit);
+}
+
+#[test]
 fn shared_viewport_pan_projection_and_speed() {
     for v in vectors()["viewport"].as_array().unwrap() {
         let pair = |key: &str| Point::new(v[key][0].as_f64().unwrap(), v[key][1].as_f64().unwrap());
@@ -272,4 +285,15 @@ fn sticky_key_edges_and_compose_obey_the_grant_and_cutoffs() {
         assert_eq!(s.cutoff(why), [cmd]);
         assert!(s.held().is_empty() && s.batch(&composed).is_err());
     }
+}
+
+#[test]
+fn only_new_host_pipeline_replies_advertise_middle_click() {
+    use nearview_core::pipeline::{supports_middle_button, MIDDLE_BUTTON_REPLY, OFFER};
+    for lane in 0..=1 {
+        assert!(!supports_middle_button(OFFER | lane));
+        assert!(supports_middle_button(MIDDLE_BUTTON_REPLY | lane));
+    }
+    assert!(!supports_middle_button(3));
+    assert!(!supports_middle_button(OFFER | 6));
 }

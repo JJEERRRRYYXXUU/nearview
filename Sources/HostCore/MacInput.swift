@@ -6,6 +6,22 @@ import Foundation
 import InputCore
 import SharedProtocol
 
+private extension ButtonID {
+    var mouseButton: CGMouseButton {
+        switch self { case .primary: .left; case .secondary: .right; case .middle: .center }
+    }
+    var dragEvent: CGEventType {
+        switch self { case .primary: .leftMouseDragged; case .secondary: .rightMouseDragged; case .middle: .otherMouseDragged }
+    }
+    func clickEvent(down: Bool) -> CGEventType {
+        switch self {
+        case .primary: down ? .leftMouseDown : .leftMouseUp
+        case .secondary: down ? .rightMouseDown : .rightMouseUp
+        case .middle: down ? .otherMouseDown : .otherMouseUp
+        }
+    }
+}
+
 /// Only constructed for an explicitly selected display. The authorized host uses public Accessibility APIs.
 final class MacInputInjector: InputInjector {
     private let display: CGDirectDisplayID, bounds: CGRect
@@ -57,13 +73,11 @@ final class MacInputInjector: InputInjector {
                                  width: Int(bounds.width), height: Int(bounds.height), through: through)
     }
     private func move(_ point: CGPoint) -> Bool {
-        let left = buttons.contains(.primary)
-        let right = buttons.contains(.secondary)
-        guard
-            let event = CGEvent(
-                mouseEventSource: source,
-                mouseType: left ? .leftMouseDragged : (right ? .rightMouseDragged : .mouseMoved),
-                mouseCursorPosition: pointer.confined(point), mouseButton: left || !right ? .left : .right)
+        let button: ButtonID? = buttons.contains(.primary) ? .primary : buttons.contains(.secondary) ? .secondary
+            : buttons.contains(.middle) ? .middle : nil
+        guard let event = CGEvent(
+            mouseEventSource: source, mouseType: button?.dragEvent ?? .mouseMoved,
+            mouseCursorPosition: pointer.confined(point), mouseButton: button?.mouseButton ?? .left)
         else { return false }
         guard post(event) else { return false }
         pointer.submitted(point, at: Mono.ns)
@@ -89,13 +103,11 @@ final class MacInputInjector: InputInjector {
             }
             return post(event)
         case .button(let button, let down):
-            let left = button == .primary
-            let type: CGEventType =
-                left ? (down ? .leftMouseDown : .leftMouseUp) : (down ? .rightMouseDown : .rightMouseUp)
+            let type = button.clickEvent(down: down)
             guard let location = cursor(releasing: !down),
                 let event = CGEvent(
                     mouseEventSource: source, mouseType: type,
-                    mouseCursorPosition: location, mouseButton: left ? .left : .right)
+                    mouseCursorPosition: location, mouseButton: button.mouseButton)
             else { return false }
             if down { buttons.insert(button) } else { buttons.remove(button) }
             event.setIntegerValueField(.mouseEventClickState, value: 1)

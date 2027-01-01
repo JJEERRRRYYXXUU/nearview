@@ -153,9 +153,23 @@ impl Enrollment {
         address: String,
         confirmed: String,
     ) -> Result<Peer, ViewerError> {
+        self.enroll_device(device, address, confirmed, String::new())
+    }
+    pub fn enroll_device(
+        &self,
+        device: Arc<Device>,
+        address: String,
+        confirmed: String,
+        kind: String,
+    ) -> Result<Peer, ViewerError> {
         let fingerprint = self
             .review
-            .approve(&device.inner, &address, confirmed.parse()?)?
+            .approve_device(
+                &device.inner,
+                &address,
+                confirmed.parse()?,
+                nearview_core::pairing::ViewerKind::named(&kind),
+            )?
             .display();
         reviewed_peer(address, self.review.offer().port(), fingerprint)
     }
@@ -418,7 +432,13 @@ impl Session {
         secondary: bool,
         down: bool,
     ) -> Result<(), ViewerError> {
-        let button = Control::Button(if secondary { 2 } else { 1 });
+        self.hardware_button(epoch, if secondary { 2 } else { 1 }, down)
+    }
+    pub fn hardware_button(&self, epoch: u64, number: u8, down: bool) -> Result<(), ViewerError> {
+        let button = Control::Button(number);
+        if !button.valid() {
+            return Err(ViewerError::Invalid);
+        }
         Ok(self
             .inner
             .input(epoch, Gesture::Actions(vec![Action::Change(button, down)]))?)

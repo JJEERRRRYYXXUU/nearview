@@ -136,7 +136,7 @@ struct PhoneScene: View {
         else { return }
         endSearch()
         guard pairing.direct || LAN.validCandidate(address) else {
-            message = "Enter a private IP or MagicDNS name. This phone cannot use loopback."
+            message = "Enter a private IP or MagicDNS name. This device cannot use loopback."
             return
         }
         returning.cancel()
@@ -532,6 +532,7 @@ struct ConnectPhone: View {
     @ScaledMetric(relativeTo: .body) private var addressSize: CGFloat = 17
     private var connecting: Bool { model.receiver != nil || model.resolving }
     private var firstRun: Bool { pairing.saved == nil && other == nil }
+    @Environment(\.horizontalSizeClass) private var horizontalSize
     @Environment(\.dynamicTypeSize) private var typeSize
     @Environment(\.verticalSizeClass) private var verticalSize
 
@@ -595,63 +596,82 @@ struct ConnectPhone: View {
             .accessibilityHidden(true)
     }
     private func savedComputer(_ pin: Fingerprint, _ name: String, _ route: TransportRoute?,
-                               platform: HostPlatform, direct: Bool) -> some View {
+                               platform: HostPlatform, direct: Bool, columnWidth: CGFloat) -> some View {
         let label = name.isEmpty ? platform.title : name
         let network = route ?? (direct ? .direct : .lan)
         let routeName = network == .lan ? "Wi-Fi" : network == .relay ? "Relay" : network.rawValue
         let color = network == .direct ? NearviewStyle.studioLive : NearviewStyle.studioDetail
-        let layout = typeSize.isAccessibilitySize ?
-            AnyLayout(VStackLayout(alignment: .leading, spacing: 12)) : AnyLayout(HStackLayout(spacing: 12))
-        return card {
-            layout {
-                HStack(spacing: 14) {
-                    if !typeSize.isAccessibilitySize { emblem(platform.symbol, size: 56) }
-                    VStack(alignment: .leading, spacing: 7) {
-                        Text(label).font(.title3.weight(.semibold))
-                            .fixedSize(horizontal: false, vertical: true).accessibilityAddTraits(.isHeader)
-                        Label(label == platform.title ? routeName : platform.title + " · " + routeName,
-                              systemImage: network == .lan ? "wifi" :
-                                network == .direct ? "point.3.connected.trianglepath.dotted" : "network")
-                            .font(.footnote.weight(.semibold)).foregroundStyle(color)
-                            .padding(.horizontal, 10).padding(.vertical, 5)
-                            .background(color.opacity(0.09), in: Capsule())
-                            .accessibilityHint(route == nil ? "Paired connection type" : "Last connection")
-                    }
-                }
-                .frame(maxWidth: .infinity, alignment: .leading)
-                Button {
-                    guard select(pin, direct: direct) else { return }
-                    verifying = true
-                } label: {
-                    HStack(spacing: 4) {
-                        Image(systemName: "checkmark.shield").accessibilityHidden(true)
-                        Text("Verify ID")
-                    }
-                    .fixedSize(horizontal: true, vertical: false)
-                    .font(.subheadline.weight(.semibold)).dynamicTypeSize(...DynamicTypeSize.accessibility1)
-                    .frame(minWidth: 44, minHeight: 44).contentShape(.rect)
-                }
-                .accessibilityHint("Compare codes, rename or remove " + label)
+        let compact = typeSize.isAccessibilitySize || columnWidth < 340 || (columnWidth < 400 && typeSize >= .xLarge)
+        let summary = HStack(spacing: 14) {
+            if !typeSize.isAccessibilitySize { emblem(platform.symbol, size: 56) }
+            VStack(alignment: .leading, spacing: 7) {
+                Text(label).font(.title3.weight(.semibold))
+                    .fixedSize(horizontal: false, vertical: true).accessibilityAddTraits(.isHeader)
+                Label(label == platform.title ? routeName : platform.title + " · " + routeName,
+                      systemImage: network == .lan ? "wifi" :
+                        network == .direct ? "point.3.connected.trianglepath.dotted" : "network")
+                    .font(.footnote.weight(.semibold)).foregroundStyle(color)
+                    .dynamicTypeSize(...DynamicTypeSize.accessibility2)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .padding(.horizontal, 10).padding(.vertical, 5)
+                    .background(color.opacity(0.09), in: Capsule())
+                    .accessibilityHint(route == nil ? "Paired connection type" : "Last connection")
             }
-            Button {
-                guard select(pin, direct: direct) else { return }
-                if (!direct && !LAN.validCandidate(model.address)) || !pairing.validPolicy {
-                    settings = true
-                } else {
-                    model.connect(pairing)
-                }
-            } label: {
-                Label(model.retry && pairing.saved == pin ? "Reconnect" : "Connect", systemImage: "arrow.right.circle")
-                    .font(.headline).dynamicTypeSize(...DynamicTypeSize.accessibility2)
-                    .lineLimit(1).minimumScaleFactor(0.8).padding(.vertical, 6)
-                    .frame(maxWidth: .infinity, minHeight: 52).foregroundStyle(.white)
-                    .background(NearviewStyle.accentFill, in: RoundedRectangle(cornerRadius: 15))
-                    .contentShape(.rect)
-            }
-            .buttonStyle(.plain)
-            .accessibilityHint("Connect to " + label)
-            .disabled(!model.rendererReady)
         }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        let verify = Button {
+            guard select(pin, direct: direct) else { return }
+            verifying = true
+        } label: {
+            HStack(spacing: 4) {
+                Image(systemName: "checkmark.shield").accessibilityHidden(true)
+                Text("Verify ID")
+            }
+            .fixedSize(horizontal: true, vertical: false)
+            .font(.subheadline.weight(.semibold)).dynamicTypeSize(...DynamicTypeSize.accessibility1)
+            .frame(minWidth: 44, minHeight: 44).contentShape(.rect)
+        }
+        .accessibilityHint("Compare codes, rename or remove " + label)
+        let row = compact && columnWidth >= (model.retry ? 400 : 340)
+        let connect = Button {
+            guard select(pin, direct: direct) else { return }
+            if (!direct && !LAN.validCandidate(model.address)) || !pairing.validPolicy {
+                settings = true
+            } else {
+                model.connect(pairing)
+            }
+        } label: {
+            let title = model.retry && pairing.saved == pin ? "Reconnect" : "Connect"
+            Group {
+                if row && typeSize.isAccessibilitySize { Text(title) }
+                else { Label(title, systemImage: "arrow.right.circle") }
+            }
+                .font(.headline).dynamicTypeSize(...DynamicTypeSize.accessibility2)
+                .padding(.horizontal, 8)
+                .lineLimit(1).minimumScaleFactor(0.8).padding(.vertical, 6)
+                .frame(maxWidth: .infinity, minHeight: 52).foregroundStyle(.white)
+                .background(NearviewStyle.accentFill, in: RoundedRectangle(cornerRadius: 15))
+                .contentShape(.rect)
+        }
+        .buttonStyle(.plain)
+        .accessibilityHint("Connect to " + label)
+        .disabled(!model.rendererReady)
+        return card {
+            if compact {
+                summary
+                // Give the name its own line and keep related actions together
+                // when both labels and their touch targets have room.
+                let actions = row ? AnyLayout(HStackLayout(spacing: 12))
+                    : AnyLayout(VStackLayout(alignment: .leading, spacing: 12))
+                actions { verify; connect }
+            } else {
+                HStack(spacing: 12) { summary; verify }
+                connect
+            }
+        }
+        // Keep VoiceOver navigation within this computer before moving
+        // to the next card with identically named actions.
+        .accessibilityElement(children: .contain)
         .disabled(connecting || pairing.busy || pairing.removalFailed)
     }
 
@@ -659,7 +679,7 @@ struct ConnectPhone: View {
         card {
             if firstRun {
                 if !typeSize.isAccessibilitySize && verticalSize != .compact {
-                    emblem("macbook.and.iphone", size: 76)
+                    emblem(UIDevice.current.userInterfaceIdiom == .pad ? "ipad.and.iphone" : "macbook.and.iphone", size: 76)
                 }
                 if verticalSize != .compact || !typeSize.isAccessibilitySize {
                     Text("Pair your computer").font(.title.bold()).accessibilityAddTraits(.isHeader)
@@ -668,7 +688,8 @@ struct ConnectPhone: View {
                     .font(.body).foregroundStyle(NearviewStyle.studioDetail)
                     .fixedSize(horizontal: false, vertical: true)
             } else {
-                Text("Pair Computer").font(.headline).accessibilityAddTraits(.isHeader)
+                Text("Pair Computer").font(.headline).dynamicTypeSize(...DynamicTypeSize.accessibility2)
+                    .accessibilityAddTraits(.isHeader)
             }
             PhoneInvitation(pairing, setEndpoint: model.setEndpoint)
         }
@@ -765,7 +786,7 @@ struct ConnectPhone: View {
                     Toggle(isOn: $model.record) {
                         Text("Save local trace").fixedSize(horizontal: false, vertical: true)
                     }
-                    .accessibilityHint("Saves timing measurements only on this iPhone")
+                    .accessibilityHint("Saves timing measurements only on this device")
                 }.disabled(connecting)
             }
             .pairingScrollEdges()
@@ -774,56 +795,99 @@ struct ConnectPhone: View {
             .alert("Remove this computer?", isPresented: $removing) {
                 Button("Cancel", role: .cancel) {}
                 Button("Remove device", role: .destructive, action: removeDevice)
-            } message: { Text("This clears the selected pairing on this iPhone. You can pair again with a new code.") }
+            } message: { Text("This clears the selected pairing on this device. You can pair again with a new code.") }
             .scrollDismissesKeyboard(.interactively)
         }
+        .pairingKeyboardInset(when: editing || manualFocus)
     }
     private func endEditing() {
         editing = false
         manualFocus = false
     }
-    var body: some View {
-        VStack(spacing: 0) {
-            heading.frame(maxWidth: 540)
-                .padding(.horizontal, 16).padding(.top, verticalSize == .compact ? 6 : 14)
-                .padding(.bottom, 6)
-            ScrollView {
-                VStack(alignment: .leading, spacing: 18) {
-                    feedback
-                    if !firstRun {
-                        Text("Saved Computers").font(.title2.bold()).accessibilityAddTraits(.isHeader)
-                        if let saved = pairing.saved {
-                            savedComputer(saved, pairing.savedName, pairing.lastRoute,
-                                          platform: pairing.savedPlatform, direct: pairing.direct)
-                        }
-                        if let other {
-                            savedComputer(other.pin, other.card.name, other.card.route,
-                                          platform: other.card.platform, direct: other.direct)
-                        }
-                    }
-                    if !connecting && !pairing.removalFailed {
-                        invitation
-                        if !firstRun && !settings && !verifying {
-                            NearbyComputers(model.nearby) { address in
-                                choose(false)
-                                model.setEndpoint(address, QUICLink.port)
-                                settings = true
-                            }
-                            .disabled(pairing.busy)
-                        }
-                    }
+    @ViewBuilder private func savedColumn(width: CGFloat) -> some View {
+        VStack(alignment: .leading, spacing: 18) {
+            if !firstRun {
+                Text("Saved Computers").font(.title2.bold()).accessibilityAddTraits(.isHeader)
+                if let saved = pairing.saved {
+                    savedComputer(saved, pairing.savedName, pairing.lastRoute, platform: pairing.savedPlatform,
+                                  direct: pairing.direct, columnWidth: width)
                 }
-                .frame(maxWidth: 540, alignment: .leading)
-                .padding(.horizontal, 16).padding(.top, 12).padding(.bottom, 18)
-                .frame(maxWidth: .infinity)
+                if let other {
+                    savedComputer(other.pin, other.card.name, other.card.route, platform: other.card.platform,
+                                  direct: other.direct, columnWidth: width)
+                }
             }
-            .pairingScrollEdges()
+            if !connecting && !pairing.removalFailed { invitation }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+    }
+
+    private func discovery(expanded: Bool) -> some View {
+        NearbyComputers(model.nearby, title: expanded ? "Search Wi-Fi" : "Nearby Computers", wideAction: expanded) { address in
+            choose(false)
+            model.setEndpoint(address, QUICLink.port)
+            settings = true
+        }
+        .disabled(pairing.busy)
+    }
+
+    var body: some View {
+        GeometryReader { bounds in
+            let expanded = horizontalSize == .regular && bounds.size.width >= 600 && !typeSize.isAccessibilitySize
+            let inset: CGFloat = expanded ? (bounds.size.width >= 760 ? 32 : 20) : 16
+            let contentWidth = min(expanded ? 1064 : 540, max(0, bounds.size.width - inset * 2))
+            let width = expanded ? (contentWidth - 24) / 2 : contentWidth
+            let columns = expanded ? AnyLayout(HStackLayout(alignment: .top, spacing: 24))
+                : AnyLayout(VStackLayout(alignment: .leading, spacing: 18))
+            VStack(spacing: 0) {
+                heading.avoidingWindowControls().frame(maxWidth: contentWidth)
+                    .padding(.top, expanded ? 24 : verticalSize == .compact ? 6 : 14)
+                    .padding(.bottom, expanded ? 16 : 6)
+                ScrollView {
+                    VStack(alignment: .leading, spacing: 18) {
+                        feedback
+                        // AnyLayout keeps the pairing sheet and its draft alive across a split.
+                        columns {
+                            savedColumn(width: width)
+                            if !connecting && !pairing.removalFailed && !settings && !verifying {
+                                if expanded {
+                                    VStack(alignment: .leading, spacing: 18) {
+                                        if !firstRun {
+                                            Text("Nearby Computers").font(.title2.bold()).accessibilityAddTraits(.isHeader)
+                                        }
+                                        card {
+                                            if firstRun {
+                                                emblem("wifi", size: 76)
+                                                Text("Nearby Computers").font(.title.bold()).accessibilityAddTraits(.isHeader)
+                                            }
+                                            Text("Find computers on this network.")
+                                                .foregroundStyle(NearviewStyle.studioDetail)
+                                                .fixedSize(horizontal: false, vertical: true)
+                                            discovery(expanded: true)
+                                        }
+                                    }
+                                    .frame(maxWidth: .infinity, alignment: .leading)
+                                } else if !firstRun {
+                                    discovery(expanded: false)
+                                }
+                            }
+                        }
+                    }
+                    .frame(maxWidth: contentWidth, alignment: .leading)
+                    .padding(.top, 12).padding(.bottom, 24)
+                    .frame(maxWidth: .infinity)
+                }
+                .pairingScrollEdges()
+            }
+            // The canvas can fill the device, but the setup controls must
+            // never scroll underneath the system home indicator.
+            .frame(maxWidth: .infinity)
         }
         .background(NearviewStyle.studioCanvas)
         .tint(NearviewStyle.studioAction)
-        .sheet(isPresented: $settings, onDismiss: { model.endSearch(); refreshCards() }) { relaySettings }
+        .sheet(isPresented: $settings, onDismiss: { model.endSearch(); refreshCards() }) { relaySettings.computerForm() }
         .sheet(isPresented: $verifying, onDismiss: refreshCards) {
-            PhoneIdentitySheet(pairing: pairing, removeDevice: removeDevice)
+            PhoneIdentitySheet(pairing: pairing, removeDevice: removeDevice).computerForm()
         }
         .task {
             await pairing.restoreIfPaired()
@@ -873,11 +937,11 @@ private struct PhoneIdentitySheet: View {
                                 // AX5 cards would leave a partial row under the fixed header.
                                 HStack(alignment: .top, spacing: 12) {
                                     identity(pairing.savedPlatform.title, saved.display, id: "mac", columns: 1)
-                                    identity("iPhone", pairing.code, id: "phone", columns: 1)
+                                    identity(UIDevice.current.userInterfaceIdiom == .pad ? "iPad" : "iPhone", pairing.code, id: "phone", columns: 1)
                                 }
                             } else {
                                 identity(computer, saved.display, id: "mac", columns: 4)
-                                identity("This iPhone", pairing.code, id: "phone", columns: 4)
+                                identity(UIDevice.current.userInterfaceIdiom == .pad ? "This iPad" : "This iPhone", pairing.code, id: "phone", columns: 4)
                             }
                         }
                         let target = pairing.savedName.isEmpty ? "your computer" : pairing.savedName
@@ -909,10 +973,11 @@ private struct PhoneIdentitySheet: View {
             }
         }
         .background(NearviewStyle.studioCanvas)
+        .pairingKeyboardInset(when: editing)
         .alert("Remove this computer?", isPresented: $removing) {
             Button("Cancel", role: .cancel) {}
             Button("Remove device", role: .destructive, action: removeDevice)
-        } message: { Text("This clears the pairing on this iPhone. You can pair again with a new code.") }
+        } message: { Text("This clears the pairing on this device. You can pair again with a new code.") }
     }
 
     @ViewBuilder private var renameEditor: some View {
@@ -998,20 +1063,25 @@ private struct DesktopVideo: View, Equatable {
 /// The mask is scoped to the foreground viewer. A failed scene request leaves
 /// auto-rotation enabled. Neither path rebuilds the receiver or transport.
 @MainActor final class PhoneOrientation: NSObject, UIApplicationDelegate {
-    static var mask = UIInterfaceOrientationMask.allButUpsideDown
+    static var automatic: UIInterfaceOrientationMask {
+        UIDevice.current.userInterfaceIdiom == .pad ? .all : .allButUpsideDown
+    }
+    static var mask = automatic
     func application(_ application: UIApplication, supportedInterfaceOrientationsFor window: UIWindow?)
         -> UIInterfaceOrientationMask { Self.mask }
 
     static func set(_ next: UIInterfaceOrientationMask, window: UIWindow?, failed: @escaping () -> Void = {}) {
         #if !targetEnvironment(macCatalyst)
-        mask = next
-        guard let scene = window?.windowScene else { mask = .allButUpsideDown; failed(); return }
+        // A multitasking iPad must keep every orientation enabled. Request a
+        // change from this scene only and let the window manager decide.
+        mask = automatic == .all ? .all : next
+        guard let scene = window?.windowScene else { mask = automatic; failed(); return }
         window?.rootViewController?.setNeedsUpdateOfSupportedInterfaceOrientations()
-        guard next != .allButUpsideDown else { return }
+        guard next != automatic else { return }
         scene.requestGeometryUpdate(.iOS(interfaceOrientations: next)) { [weak window] _ in
             DispatchQueue.main.async {
-                guard mask == next else { return }
-                mask = .allButUpsideDown
+                guard mask == next || mask == .all else { return }
+                mask = automatic
                 window?.rootViewController?.setNeedsUpdateOfSupportedInterfaceOrientations()
                 failed()
             }
@@ -1124,6 +1194,9 @@ struct RemoteScreen: View {
     @State private var showVideoHUD = false
     @State private var more = false
     private var collapsed: Bool { input.collapsed }
+    @Environment(\.horizontalSizeClass) private var horizontalSize
+    private var tablet: Bool { UIDevice.current.userInterfaceIdiom == .pad || horizontalSize == .regular }
+    @State private var manualViewport = false
     @State private var orientationError = false
     @Environment(\.displayScale) private var density
 
@@ -1216,6 +1289,7 @@ struct RemoteScreen: View {
         PhoneOrientation.set(wide ? .portrait : .landscapeRight, window: input.pad?.window) { orientationError = true }
     }
     private func cycle(_ viewport: Viewport) {
+        manualViewport = true
         input.pad?.resetTravel()
         model.viewport.select(model.viewport.mode?.next ?? .fit, in: viewport, density: density)
     }
@@ -1270,10 +1344,10 @@ struct RemoteScreen: View {
             Button { rotate(wide) } label: {
                 MobileToolLabel("Rotate", wide ? "rotate.left" : "rotate.right")
             }
-            .accessibilityHint(wide ? "Lock portrait" : "Lock landscape")
+            .accessibilityHint(wide ? "Request portrait" : "Request landscape")
             .contextMenu {
                 Button("Follow device orientation") {
-                    PhoneOrientation.set(.allButUpsideDown, window: input.pad?.window)
+                    PhoneOrientation.set(PhoneOrientation.automatic, window: input.pad?.window)
                 }
             }
             Button {
@@ -1305,7 +1379,7 @@ struct RemoteScreen: View {
                                     width >= 550 ? .xxxLarge : .xLarge))
             .accessibilityShowsLargeContentViewer()
         }
-        .frame(maxWidth: 610)
+        .frame(maxWidth: tablet ? 560 : 610)
     }
     private var imageSettings: some View {
         HStack(spacing: 2) {
@@ -1396,7 +1470,7 @@ struct RemoteScreen: View {
         let dockHeight = PhoneDockLayout(width: width - 16, large: typeSize >= .xxLarge).height
         return VStack(alignment: .leading, spacing: 4) {
             if !collapsed || input.keyboardOpen {
-                top
+                top.avoidingWindowControls()
                 if showVideoHUD { hud.frame(maxHeight: max(88, viewport.size.height * 0.42), alignment: .top) }
             }
             Spacer(minLength: 0)
@@ -1449,6 +1523,7 @@ struct RemoteScreen: View {
                     ControlPad(input: input, viewport: view, interactive: model.interactive,
                                logicalWidth: model.displays?.active.logicalWidth ?? geometry.width,
                                toggleChrome: fold) { next in
+                        if next.zoom != model.viewport.zoom { manualViewport = true }
                         model.viewport.commit(next)
                     }.id(geometry.generation)
                 }
@@ -1457,10 +1532,15 @@ struct RemoteScreen: View {
                 .offset(x: -insets.leading, y: -insets.top)
                 .onChange(of: size, initial: true) { _, new in
                     guard new.width > 1, new.height > 1 else { return }
-                    model.viewport.select(PhoneFit.initial(for: new), in: view, density: density)
+                    if !tablet { manualViewport = false }
+                    model.viewport.resize(in: view, density: density, tablet: tablet, manual: manualViewport)
+                }
+                .onChange(of: density) { _, scale in
+                    model.viewport.resize(in: view, density: scale, tablet: tablet, manual: manualViewport)
                 }
                 .onChange(of: geometry.generation) { _, _ in
-                    model.viewport.select(PhoneFit.initial(for: size), in: view, density: density)
+                    manualViewport = false
+                    model.viewport.resize(in: view, density: density, tablet: tablet, manual: false)
                 }
                 chrome(view, width: safe.size.width, safeBottom: insets.bottom)
                     .frame(width: safe.size.width, height: safe.size.height)
@@ -1477,7 +1557,7 @@ struct RemoteScreen: View {
         }
         .onDisappear {
             input.releaseLocal()
-            PhoneOrientation.set(.allButUpsideDown, window: input.pad?.window)
+            PhoneOrientation.set(PhoneOrientation.automatic, window: input.pad?.window)
         }
     }
 }

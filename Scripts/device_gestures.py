@@ -80,7 +80,7 @@ def make_project(folder, team, bundle, request, simulator=False, direct=False):
         DEVELOPMENT_TEAM=team,
         CODE_SIGN_STYLE="Automatic",
         IPHONEOS_DEPLOYMENT_TARGET="17.4",
-        TARGETED_DEVICE_FAMILY="1",
+        TARGETED_DEVICE_FAMILY="1,2",
         TEST_TARGET_NAME="NearviewPhone",
         SUPPORTED_PLATFORMS="iphonesimulator" if simulator else "iphoneos",
         LD_RUNPATH_SEARCH_PATHS=["$(inherited)", "@executable_path/Frameworks", "@loader_path/Frameworks"],

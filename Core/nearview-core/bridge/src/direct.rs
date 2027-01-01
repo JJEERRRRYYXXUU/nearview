@@ -4,6 +4,7 @@ use super::{Options, Peer, Session, Viewer, ViewerError};
 use nearview_core::p2p::{
     Destination, Invite, Key, Lane, Node, PathKind, PathSample, Pipes, Policy, Request, Role, PORT,
 };
+use nearview_core::pairing::ViewerKind;
 use std::sync::{Arc, Mutex, OnceLock};
 use tokio::runtime::{Builder, Runtime};
 
@@ -204,15 +205,26 @@ impl PeerNode {
         let pending = runtime()?.block_on(self.inner.request())?;
         let peer = pending.peer().clone();
         Ok(Arc::new(PeerRequest {
+            kind: pending.viewer_kind(),
             pending: Mutex::new(Some(pending)),
             peer,
         }))
     }
     pub fn enroll(&self, code: String, confirmed: String) -> Result<Peer, ViewerError> {
+        self.enroll_device(code, confirmed, String::new())
+    }
+    pub fn enroll_device(
+        &self,
+        code: String,
+        confirmed: String,
+        kind: String,
+    ) -> Result<Peer, ViewerError> {
         let ticket = Invite::parse(&code)?;
-        Ok(record(&runtime()?.block_on(
-            self.inner.enroll(&ticket, confirmed.parse()?),
-        )?))
+        Ok(record(&runtime()?.block_on(self.inner.enroll_device(
+            &ticket,
+            confirmed.parse()?,
+            ViewerKind::named(&kind),
+        ))?))
     }
     pub fn accept(&self) -> Result<Arc<PeerConnection>, ViewerError> {
         Ok(Arc::new(PeerConnection {
@@ -267,6 +279,7 @@ impl PeerNode {
 }
 #[derive(uniffi::Object)]
 pub struct PeerRequest {
+    kind: ViewerKind,
     pending: Mutex<Option<Request>>,
     peer: Destination,
 }
@@ -281,6 +294,9 @@ impl PeerRequest {
 }
 #[uniffi::export]
 impl PeerRequest {
+    pub fn viewer_kind(&self) -> String {
+        self.kind.name().to_owned()
+    }
     pub fn peer(&self) -> Peer {
         record(&self.peer)
     }

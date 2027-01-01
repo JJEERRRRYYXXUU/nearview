@@ -14,16 +14,21 @@ final class HostAccess: @unchecked Sendable {
 
 enum TLS {
     static let enrollmentALPN = "nearview/pair/1"
+    // Negotiate the optional one-byte form factor separately from every
+    // media ALPN. Old peers still exchange exactly the original 32 bytes.
+    static let deviceALPN = "nearview/pair/1/device"
+    static let enrollmentProtocols = [deviceALPN, enrollmentALPN]
     enum Policy {
         case session(Fingerprint, [WireRevision])
         case hosting(HostAccess, [WireRevision])
-        case joining(Fingerprint)
+        case joining(Fingerprint, deviceHint: Bool)
         case inviting
         var protocols: [String] {
             switch self {
             case .session(_, let revisions): return revisions.map(\.rawValue)
-            case .hosting(_, let revisions): return revisions.map(\.rawValue) + [TLS.enrollmentALPN]
-            case .joining, .inviting: return [TLS.enrollmentALPN]
+            case .hosting(_, let revisions): return revisions.map(\.rawValue) + TLS.enrollmentProtocols
+            case .joining(_, false): return [TLS.enrollmentALPN]
+            case .joining(_, true), .inviting: return TLS.enrollmentProtocols
             }
         }
     }
@@ -62,7 +67,7 @@ enum TLS {
                     return
                 }
                 switch policy {
-                case .session(let peer, _), .joining(let peer): finish(peer.matches(leaf))
+                case .session(let peer, _), .joining(let peer, _): finish(peer.matches(leaf))
                 case .hosting(let access, let revisions):
                     guard let negotiated = sec_protocol_metadata_get_negotiated_protocol(metadata) else {
                         finish(false)
@@ -70,7 +75,7 @@ enum TLS {
                     }
                     let name = String(cString: negotiated)
                     let pin = Fingerprint(certificate: leaf)
-                    if name == enrollmentALPN {
+                    if enrollmentProtocols.contains(name) {
                         finish(access.invitation.snapshot != nil && pin.matches(leaf))
                     } else {
                         finish(revisions.contains { $0.rawValue == name } && access.permits(pin) && pin.matches(leaf))
@@ -967,7 +972,7 @@ public final class QUICHost: @unchecked Sendable {
               let meta = connection.metadata(definition: NWProtocolQUIC.definition) as? NWProtocolQUIC.Metadata,
               meta.streamIdentifier == 0, let name = meta.negotiatedALPN,
               let pin = TLS.fingerprint(meta) else { return reject() }
-        if name == TLS.enrollmentALPN {
+        if TLS.enrollmentProtocols.contains(name) {
             guard let receiver = access.invitation.snapshot else { return reject() }
             DispatchQueue.main.async { [weak self, weak receiver] in
                 guard let self, let receiver, !self.stopped.snapshot, self.access.invitation.snapshot === receiver

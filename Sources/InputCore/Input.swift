@@ -4,6 +4,8 @@ import SharedProtocol
 public enum ButtonID: UInt8, Hashable {
     case primary = 1
     case secondary = 2
+    case middle = 3
+    public var ledgerCode: Int32 { -Int32(rawValue) }
 }
 public enum RemoteAction: Equatable {
     case key(UInt16, Bool)

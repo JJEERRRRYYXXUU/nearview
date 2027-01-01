@@ -93,9 +93,11 @@ extension VerificationTests {
         var codes = Set<String>()
         let board = NSPasteboard.withUniqueName()
         defer { board.releaseGlobally(); live?.stop(); host.cancelInvitation() }
-        for role: Enrollment.Role in [.phone, .mac, .phone] {
+        let kinds: [HostViewer.Kind] = [.phone, .mac, .ipad]
+        for kind in kinds {
+            let role: Enrollment.Role = kind == .mac ? .mac : .phone
             let store = Enrollment.inMemory()
-            let viewer = Pairing(role, vault: store, engine: engine)
+            let viewer = Pairing(role, vault: store, engine: engine, tablet: kind == .ipad)
             defer { viewer.cancelInvitation() }
             host.beginHostInvitation()
             host.createPairingCode(on: .loopbackOnly, live: live)
@@ -121,7 +123,7 @@ extension VerificationTests {
             viewer.joinDirect()
             try await waitForPairing("local review") { host.candidate != nil }
             #expect(host.candidate == viewer.localPin && host.viewers == prior)
-            host.viewerKind = role == .mac ? .computer : .phone
+            #expect(host.viewerKind == kind)
             host.approveCandidate()
             try await waitForPairing("approved") { !host.busy && !viewer.busy }
             #expect(viewer.saved == host.localPin && viewer.savedPlatform == .macos)
@@ -139,6 +141,8 @@ extension VerificationTests {
         let restored = Pairing(.host, vault: vault, engine: engine)
         restored.selectDirect(true)
         #expect(restored.viewers == host.viewers && restored.viewers.count == 3)
+        #expect(restored.viewers.map(\.kind) == kinds)
+        #expect(restored.viewers.map(\.name) == ["iPhone", "Mac", "iPad"])
         let first = restored.viewers[0]
         #expect(restored.removeViewer(first))
         try live?.setViewers(restored.viewers)

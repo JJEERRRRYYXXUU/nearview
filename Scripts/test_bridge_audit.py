@@ -39,6 +39,24 @@ launchable-activity: name='local.nearview.viewer.MainActivity'
             with self.assertRaises(ValueError):
                 verify(files | {extra})
 
+    def test_tablet_requirements_survive_manifest_merge(self):
+        verify = runpy.run_path(str(Path(__file__).with_name("check-android-apk.py")))["verify_tablet_manifest"]
+        manifest = "".join(f'E: uses-feature (line=1)\n A: android:name(0x1)="android.hardware.camera{suffix}"\n'
+                           ' A: android:required(0x2)=false\n' for suffix in ("", ".any", ".autofocus"))
+        manifest += """E: activity (line=3)
+ A: android:name(0x1)="local.nearview.viewer.MainActivity"
+ A: android:resizeableActivity(0x2)=true
+ A: android:supportsPictureInPicture(0x3)=false
+ A: android:configChanges(0x4)=0x00001df0
+"""
+        verify(manifest)
+        for malformed in [manifest.replace("=false", "=true", 1), manifest.replace(".any", ".extra"),
+                          manifest.replace("=true", "=false"), manifest.replace("1df0", "0df0"),
+                          manifest + " A: android:screenOrientation(0x7)=portrait\n",
+                          manifest.replace("Picture(0x3)=false", "Picture(0x3)=true")]:
+            with self.assertRaises(ValueError):
+                verify(malformed)
+
     def test_only_the_callback_variant_may_request_network_state(self):
         verify = runpy.run_path(str(Path(__file__).with_name("check-android-apk.py")))["verify_manifest"]
         callback = self.sample + "uses-permission: name='android.permission.ACCESS_NETWORK_STATE'\n"

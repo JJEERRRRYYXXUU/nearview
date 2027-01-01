@@ -79,7 +79,10 @@ private final class PairingNode: PairingEndpoint {
     func issue() throws -> PeerOffer { try Engine().preview(node.issue()) }
     func request() throws -> any PeerApproval { try Approval(node.request()) }
     func enroll(_ offer: PeerOffer) throws -> PeerTarget {
-        let peer = try node.enroll(code: offer.code, confirmed: offer.pin.display)
+        try enroll(offer, kind: .device)
+    }
+    func enroll(_ offer: PeerOffer, kind: HostViewer.Kind) throws -> PeerTarget {
+        let peer = try node.enrollDevice(code: offer.code, confirmed: offer.pin.display, kind: kind.tag)
         let target = try Engine().target(peer.address)
         guard target.pin == offer.pin else { throw Fault.unauthorized }
         return target
@@ -90,6 +93,7 @@ private final class PairingNode: PairingEndpoint {
 
 private final class Approval: PeerApproval {
     let pending: PeerRequest
+    var viewerKind: HostViewer.Kind { .init(tag: pending.viewerKind()) }
     let candidate: PeerTarget
     init(_ pending: PeerRequest) throws {
         self.pending = pending

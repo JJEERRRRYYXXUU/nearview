@@ -32,6 +32,7 @@ public final class RemoteController: @unchecked Sendable {
         var generation: UInt64 = 0, token: UInt64 = 0, event: UInt64 = 0
         var motion = MotionTotal(), wheel = MotionTotal()
         var available = true, paused = false, supportsPause = false
+        var supportsMiddle = false
         var cursor: CursorSample?
     }
     private let state = Locked(State())
@@ -51,6 +52,7 @@ public final class RemoteController: @unchecked Sendable {
     public var hostInteractiveAuthorized: Bool { state.withLock { $0.available && $0.token != 0 } }
     public var viewerInputEnabled: Bool { state.withLock { $0.available && $0.token != 0 && !$0.paused } }
     public var interactive: Bool { viewerInputEnabled }
+    public var supportsMiddleButton: Bool { state.snapshot.supportsMiddle }
     public var canToggle: Bool { state.withLock { $0.available && $0.token != 0 && $0.supportsPause } }
     public var cursor: CursorSample? { state.snapshot.cursor }
     public var lastEvent: UInt64 { state.snapshot.event }
@@ -86,6 +88,7 @@ public final class RemoteController: @unchecked Sendable {
             switch p.kind {
             case .pipeline:
                 _ = try PipelineSample(wire: p.body)
+                if !s.supportsPause { s.supportsMiddle = PipelineSample.supportsMiddleButton(reply: p.id) }
                 s.supportsPause = true
             case .cursor:
                 guard s.supportsPause, s.token == p.id, !s.paused else { return nil }
@@ -113,7 +116,8 @@ public final class RemoteController: @unchecked Sendable {
         if let reply, !transmit(reply) { throw Fault.closed }
     }
     @discardableResult public func submit(_ action: RemoteAction) -> Bool {
-        transmitAction { _ in action }
+        if case .button(.middle, _) = action, !supportsMiddleButton { return false }
+        return transmitAction { _ in action }
     }
     /// A desktop click is bound to one grant and geometry, even if a revoke
     /// and re-grant arrive between the move and button transitions. A partial
@@ -136,6 +140,9 @@ public final class RemoteController: @unchecked Sendable {
     /// with a release so a successful down never depends on a later tap.
     @discardableResult public func sequence(_ actions: [RemoteAction], expected: Lease? = nil) -> Bool {
         guard (1...10).contains(actions.count), let live = lease, expected == nil || expected == live else { return false }
+        if !supportsMiddleButton && actions.contains(where: { if case .button(.middle, _) = $0 { true } else { false } }) {
+            return false
+        }
         return deliver(actions, under: live)
     }
 

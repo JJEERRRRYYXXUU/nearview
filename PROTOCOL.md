@@ -28,10 +28,17 @@ The QR payload and the compact string are identical. Use ASCII `nearview://pair/
 
 Reject duplicates after numeric normalization or DNS case folding, invalid candidates, trailing bytes, malformed encoding and expired offers. The current host issues one address per selected listener. No application-wide URL handler is required. A code is a temporary secret and must never appear in diagnostics.
 
-1. An idle host opens a temporary listener with ALPN `nearview/pair/1`. An armed host can enable that enrollment protocol on its existing listener until the invitation ends. It routes the ready stream by negotiated ALPN and authenticated leaf. Only enrollment bytes are valid on this connection. The viewer verifies the displayed host fingerprint and pins the host leaf before sending a proof. The host requires a valid TLS client certificate and initially treats that leaf as an untrusted candidate.
-2. On the viewer-initiated reliable stream, the viewer sends exactly 32 bytes of HMAC-SHA-256 with the invitation token as key. The message is the 16-byte host pin, 16-byte **actual viewer leaf pin** and u64 expiry concatenated in that order. The host compares the proof, rejects its own pin and consumes the offer once before presenting the candidate for local comparison.
+1. An idle host opens a temporary listener with ALPN `nearview/pair/1` and the optional [viewer kind](#viewer-kind) variant. An armed host can enable that enrollment protocol on its existing listener until the invitation ends. It routes the ready stream by negotiated ALPN and authenticated leaf. Only enrollment bytes are valid on this connection. The viewer verifies the displayed host fingerprint and pins the host leaf before sending a proof. The host requires a valid TLS client certificate and initially treats that leaf as an untrusted candidate.
+2. On the viewer-initiated reliable stream, the viewer sends a 32-byte proof of HMAC-SHA-256 with the invitation token as key. The message is the 16-byte host pin, 16-byte **actual viewer leaf pin** and u64 expiry concatenated in that order. The host compares the proof, rejects its own pin and consumes the offer once before presenting the candidate for local comparison.
 3. Local approval after comparing the viewer fingerprint stages one candidate in memory. The host sends byte `01`. The viewer replies `02` and waits for closure. The host records trust only after the receipt. Denial, expiry, cancellation or a bad proof closes enrollment. If interrupted after approval, check both saved pins and re-pair if necessary.
 4. A new, separate attended session still requires Start Sharing and Connect. A failed session pin never triggers enrollment. Manual comparison and entry of both fingerprints remain available.
+
+### Viewer kind
+
+An optional display hint on the pairing connection identifies a category. Values 0–7 mean `unknown`, `iphone`, `ipad`, `android_phone`, `android_tablet`, `mac`, `windows` and `linux` in that order. Treat missing and unrecognized tags as unknown. The owner may revise this label at approval. Never use a hint for route selection, trust, device matching or control.
+
+- With LAN ALPN `nearview/pair/1/device`, append one tag byte after the 32-byte proof. The original ALPN remains available and takes exactly 32 bytes. Check the proof before using the tag.
+- On `nearview/pair/3` a viewer may send one encrypted QUIC datagram consisting of ASCII `NV` and one tag byte. The host waits up to 45 ms for this hint only after validating the proof. Loss leaves a generic device. The proof, reliable stream, approval receipts and QR bytes are unchanged.
 
 ## Optional address discovery
 
@@ -189,6 +196,8 @@ After the join, put probes, echoes, grants, challenges, heartbeats, input, motio
 
 With session state and static refinement selected, a viewer may send a separate valid kind 24 feature report with ID `0x4e56504950450100` plus bit zero for datagram support. Earlier implementations consume the normal counters and ignore this opaque ID. A matching host replies with kind 39, confirming the extension and the intersection of both datagram capabilities. Without confirmation use the previous grant and reliable motion behavior. The quality offer remains independent. Never infer authorization from statistics.
 
+A host supporting the middle button sets bit one in the opaque ID of its first kind 39 response, preserving bit zero of the offer. The new response ID is `0x4e56504950450102` or `0x4e56504950450103`. The viewer still sends the original offer. Only the initial response can enable button 3. Older replies leave it disabled. This uses no extra payload bytes and does not alter pointer sequencing.
+
 The [Swift](Sources/SharedProtocol/Pipeline.swift) and [Rust](Core/nearview-core/src/pipeline.rs) kind 39 sample is version 1 u8, datagrams bool, local send depth u8 (0–2), local codec µs u32 (0–5,000,000), stale frames u32, fps u16 (0–240), video kb/s u32 (0–1,000,000) and pointer Hz u16 (0–1,000). The host sends a sample alongside probe responses and the viewer returns its own counters. When a LAN viewer omits the independent feedback stream, these reports use the primary reliable stream. Codec times are local intervals. Send depth measures the current write separately from completed writes awaiting acknowledgment. Cursor and input contents never enter the report.
 
 The v3 viewer may use one 25-byte QUIC DATAGRAM per display tick with pending pointer travel. Idle ticks and local cursor corrections emit none. The authenticated connection supplies session identity. Use network byte order and no NVW1 header.
@@ -299,7 +308,7 @@ Every input or motion body starts with grantToken u64, geometryGeneration u64 an
 | Action | Kind | Fields | Meaning |
 |---:|---|---|---|
 | 1 | input | usage u16, down bool | USB keyboard page usage, including modifiers |
-| 2 | input | button u8, down bool | 1 primary, 2 secondary |
+| 2 | input | button u8, down bool | 1 primary, 2 secondary, 3 middle when negotiated |
 | 3 | input | length u16, UTF-8 bytes | One explicit client-text commit |
 | 4 | motion | x u32, y u32 | Absolute millionths of width and height, both 0–1,000,000 inclusive |
 | 5 | motion | x i64, y i64 | Cumulative relative pointer motion in 1/64 point units |

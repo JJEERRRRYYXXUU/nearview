@@ -44,7 +44,7 @@ public final class MobileHeld {
         #if NEARVIEW_NATIVE_PEER
         return native.transition(code: code, down: down)
         #else
-        guard code == -1 || code == -2 || UInt16(exactly: code).map(RemoteAction.validUSB) == true,
+        guard (-3 ... -1).contains(code) || UInt16(exactly: code).map(RemoteAction.validUSB) == true,
               held.contains(code) != down, !down || held.count < 32 else { return false }
         if down { held.append(code) } else { held.removeAll { $0 == code } }
         return true
@@ -58,7 +58,8 @@ public final class MobileHeld {
         held.removeAll()
         #endif
         return codes.map { code in
-            code < 0 ? .button(code == -1 ? .primary : .secondary, false) : .key(UInt16(code), false)
+            if code < 0, let button = ButtonID(rawValue: UInt8(-code)) { return .button(button, false) }
+            return .key(UInt16(code), false)
         }
     }
 }

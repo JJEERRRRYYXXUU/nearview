@@ -4,6 +4,9 @@ import Foundation
 /// process the ordinary report and never see an unfamiliar message kind.
 public struct PipelineSample: Equatable, Sendable {
     public static let offer: UInt64 = 0x4e56_5049_5045_0100
+    /// Reply-only bit in the opaque ID. The viewer offer and sample stay unchanged.
+    public static let middleButtonReply: UInt64 = offer | 2
+    public static func supportsMiddleButton(reply: UInt64) -> Bool { reply & ~UInt64(1) == middleButtonReply }
     public let datagrams: Bool
     public let queue: Int, codecUS: Int, stale: Int, fps: Int, kbps: Int, pointerHz: Int
     public init(datagrams: Bool, queue: Int, codecUS: Int, stale: Int, fps: Int, kbps: Int, pointerHz: Int) {

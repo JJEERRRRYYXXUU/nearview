@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
-"""Run an isolated iPhone Simulator against an attended synthetic v3 host."""
+"""Run an isolated iPhone or iPad Simulator against an attended synthetic v3 host."""
 
+from contextlib import contextmanager
 import argparse
 import os
 from pathlib import Path
@@ -14,37 +15,43 @@ import tempfile
 import time
 
 from device import stage
+from device_gestures import make_project
 from simulator import OUT, ROOT, check, launch, sim
 
 BUNDLE = "local.nearview.iosdirect"
 
 
-def build(work, root=ROOT, *, view_only=False):
+def build(work, root=ROOT, *, view_only=False, tablet=False):
     apple = root / ".build/apple"
     native = apple / "NearviewCoreFFI.xcframework/macos-arm64"
     check((native / "libNearviewCoreFFI.a").is_file(), "Run bash Scripts/build-apple-core.sh first")
     source = work / "source"
     source.mkdir()
-    stage(source, generate=False, root=root)
-    shutil.copytree(apple, source / ".build/apple")
     fixture = root / "Tests/Fixtures/PeerSession"
-    shutil.copyfile(fixture / "Phone.swift", source / "Apps/PhoneViewer/Application.swift")
-    subprocess.run([sys.executable, "-B", "Scripts/project.py"], cwd=source, check=True)
-    log = OUT / "peer-build.log"
-    with log.open("w") as output:
-        result = subprocess.run([
-            "xcodebuild", "-project", "Nearview.xcodeproj", "-scheme", "NearviewPhone",
-            "-sdk", "iphonesimulator", "-configuration", "Release", "-destination",
-            "generic/platform=iOS Simulator", "-derivedDataPath", str(work / "derived"),
-            "-disableAutomaticPackageResolution", "ARCHS=arm64", "ONLY_ACTIVE_ARCH=YES",
-            *(["SWIFT_ACTIVE_COMPILATION_CONDITIONS=$(inherited) NEARVIEW_VIEW_ONLY_TEST"] if view_only else []),
-            "ENABLE_TESTABILITY=YES", "CODE_SIGNING_ALLOWED=NO", "PRODUCT_BUNDLE_IDENTIFIER=" + BUNDLE,
-            "INFOPLIST_KEY_CFBundleDisplayName=Nearview Checks", "build",
-        ], cwd=source, stdout=output, stderr=subprocess.STDOUT, timeout=420)
-    check(result.returncode == 0, "See .build/ios-pass/peer-build.log")
-    app = work / "derived/Build/Products/Release-iphonesimulator/NearviewPhone.app"
-    check(plistlib.loads((app / "Info.plist").read_bytes())["CFBundleIdentifier"] == BUNDLE,
-          "Expected an isolated simulator fixture")
+    if tablet:
+        make_project(source, "", BUNDLE, "peer-tablet", simulator=True, direct=True)
+        shutil.copyfile(fixture / "Phone.swift", source / "Apps/PhoneViewer/Application.swift")
+        app = source
+    else:
+        stage(source, generate=False, root=root)
+        shutil.copytree(apple, source / ".build/apple")
+        shutil.copyfile(fixture / "Phone.swift", source / "Apps/PhoneViewer/Application.swift")
+        subprocess.run([sys.executable, "-B", "Scripts/project.py"], cwd=source, check=True)
+        log = OUT / "peer-build.log"
+        with log.open("w") as output:
+            result = subprocess.run([
+                "xcodebuild", "-project", "Nearview.xcodeproj", "-scheme", "NearviewPhone",
+                "-sdk", "iphonesimulator", "-configuration", "Release", "-destination",
+                "generic/platform=iOS Simulator", "-derivedDataPath", str(work / "derived"),
+                "-disableAutomaticPackageResolution", "ARCHS=arm64", "ONLY_ACTIVE_ARCH=YES",
+                *(["SWIFT_ACTIVE_COMPILATION_CONDITIONS=$(inherited) NEARVIEW_VIEW_ONLY_TEST"] if view_only else []),
+                "ENABLE_TESTABILITY=YES", "CODE_SIGNING_ALLOWED=NO", "PRODUCT_BUNDLE_IDENTIFIER=" + BUNDLE,
+                "INFOPLIST_KEY_CFBundleDisplayName=Nearview Checks", "build",
+            ], cwd=source, stdout=output, stderr=subprocess.STDOUT, timeout=420)
+        check(result.returncode == 0, "See .build/ios-pass/peer-build.log")
+        app = work / "derived/Build/Products/Release-iphonesimulator/NearviewPhone.app"
+        check(plistlib.loads((app / "Info.plist").read_bytes())["CFBundleIdentifier"] == BUNDLE,
+              "Expected an isolated simulator fixture")
     subprocess.run([sys.executable, "-B", "Scripts/build-local.py", "NearviewHost", "--fixtures"],
                    cwd=root, check=True, timeout=300)
     host = work / "host"
@@ -69,8 +76,40 @@ def fingerprint(value):
     return normalized
 
 
-def exercise(device, app, binary, *, switches=True):
-    sim("install", device, app)
+@contextmanager
+def tablet_driver(device, project, enabled):
+    """A windowed iPad follows device rotation. Drive it from XCTest, with
+    the real viewer, transport and decoder running throughout the resize."""
+    if not enabled:
+        yield
+        return
+    log = OUT / "peer-tablet.log"
+    command = [
+        "xcodebuild", "-project", "Nearview.xcodeproj", "-scheme", "NearviewPhone",
+        "-configuration", "Release", "-sdk", "iphonesimulator", "-destination",
+        "platform=iOS Simulator,id=" + device, "-derivedDataPath", str(project.parent / "ui"),
+        "-disableAutomaticPackageResolution", "-parallel-testing-enabled", "NO",
+        "-only-testing:NearviewGestures/CompanionControls/testTabletPeer",
+        "ONLY_ACTIVE_ARCH=YES", "ARCHS=arm64", "ENABLE_TESTABILITY=YES", "test",
+    ]
+    with log.open("w") as output, subprocess.Popen(
+        command, cwd=project, stdout=output, stderr=subprocess.STDOUT
+    ) as runner:
+        try:
+            deadline = time.monotonic() + 420
+            while "Tablet peer launched" not in log.read_text():
+                check(runner.poll() is None and time.monotonic() < deadline, "See peer-tablet.log")
+                time.sleep(0.25)
+            yield
+            check(runner.wait(timeout=90) == 0 and "Executed 1 test" in log.read_text(), "See peer-tablet.log")
+        finally:
+            if runner.poll() is None:
+                runner.terminate()
+
+
+def exercise(device, app, binary, *, switches=True, tablet=False):
+    if not tablet:
+        sim("install", device, app)
     folder = Path(sim("get_app_container", device, BUNDLE, "data")) / "tmp"
 
     def check_stage():
@@ -81,9 +120,9 @@ def exercise(device, app, binary, *, switches=True):
         # Report only known fixture phases. Never echo arbitrary file contents.
         stage = error.read_text()[:64].split("-", 1)[0]
         allowed = {"start", "renderer", "code", "review", "pair", "armed", "connect", "media", "grant",
-                   "portrait", "landscape", "post", "displays", "display", "picture", "quality", "native",
+                   "portrait", "landscape", "resize", "post", "displays", "display", "picture", "quality", "native",
                    "background", "final"}
-        raise RuntimeError("iPhone check failed at " + (stage if stage in allowed else "unknown stage"))
+        raise RuntimeError("Viewer check failed at " + (stage if stage in allowed else "unknown stage"))
 
     def read(name):
         deadline = time.monotonic() + 42
@@ -93,21 +132,21 @@ def exercise(device, app, binary, *, switches=True):
             if path.exists():
                 return path.read_text()
             time.sleep(0.075)
-        raise RuntimeError("Timeout waiting for iPhone " + name)
+        raise RuntimeError("Timeout waiting for viewer " + name)
 
     def write(name, value):
         temp = folder / "nvcheck-input"
         temp.write_text(value)
         temp.replace(folder / ("nvcheck-" + name))
 
-    pid = launch(device, BUNDLE)
+    pid = None if tablet else launch(device, BUNDLE)
     check(read("ready") == "ok", "Renderer not ready")
     # Keep one-time codes and ephemeral public keys in private pipes and
     # the disposable app container. Never print raw records on failure.
     with subprocess.Popen([binary] + (["--test-grant"] if switches else []), stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                           stderr=subprocess.DEVNULL, bufsize=0) as host:
         def receive(label):
-            deadline = time.monotonic() + 42
+            deadline = time.monotonic() + (58 if tablet else 42)
             while not select.select([host.stdout], [], [], 0.2)[0]:
                 check_stage()
                 check(time.monotonic() < deadline, "Timeout waiting for host " + label)
@@ -138,17 +177,22 @@ def exercise(device, app, binary, *, switches=True):
                 print(f"{role} {index + 1} · {route} · {int(video)} Metal completions · {int(audio)} Opus blocks",
                       flush=True)
                 if index < 5:
-                    launch(device, "com.apple.Preferences")
+                    if not tablet:
+                        launch(device, "com.apple.Preferences")
                     check(read("covered-" + str(index + 1)) == "ok", "Privacy shield or disconnect failed")
                     receive("END")
                     receive("WAIT")
-                    check(launch(device, BUNDLE) == pid, "Phone process restarted")
+                    if not tablet:
+                        check(launch(device, BUNDLE) == pid, "Phone process restarted")
             host.stdin.write(b"STOP\n")
             receive("END")
             receive("OFF")
             check(read("stopped") == "ok", "Stop was not terminal")
             host.stdin.close()
-            check(host.wait(timeout=8) == 0 and launch(device, BUNDLE) == pid, "Unclean shutdown")
+            check(host.wait(timeout=8) == 0 and (tablet or launch(device, BUNDLE) == pid), "Unclean shutdown")
+            if tablet:
+                check(read("resized") == "ok", "Window resize interrupted the active session")
+                print("iPad window resize retained receiver, Metal, audio and input grant")
             actions = "four live rotations, four display switches, six quality changes, one approval and six clean keyboard and pointer ledgers" if switches else "single-source compatibility"
             print(f"Authenticated peer session, {actions}, five foreground returns and Stop passed")
         finally:
@@ -189,7 +233,9 @@ def main():
     parser.add_argument("--v03", action="store_true",
                         help="Cross-test the pinned v0.3.0 release and working tree in both directions")
     args = parser.parse_args()
-    check(args.model.startswith("iPhone "), "Choose an iPhone")
+    check(args.model.startswith(("iPhone ", "iPhone-", "iPad ", "iPad-")), "Choose an iPhone or iPad")
+    check(not args.v03 or args.model.startswith("iPhone"), "Use an iPhone for the historical viewer")
+    tablet = args.model.startswith("iPad")
     model = "com.apple.CoreSimulator.SimDeviceType." + args.model.replace(" ", "-")
     runtime = "com.apple.CoreSimulator.SimRuntime.iOS-" + args.runtime.replace(".", "-")
     os.umask(0o077)
@@ -204,7 +250,7 @@ def main():
             app, host = build(work, view_only=True)
             runs = [("v0.3.0 host to current viewer", app, old_host), ("Current host to v0.3.0 viewer", old_app, host)]
         else:
-            app, host = build(work)
+            app, host = build(work, tablet=tablet)
             runs = [("Current host and viewer", app, host)]
         for label, viewer, server in runs:
             print(label, flush=True)
@@ -212,7 +258,8 @@ def main():
             try:
                 sim("boot", device)
                 sim("bootstatus", device, timeout=260)
-                exercise(device, viewer, server, switches=not args.v03)
+                with tablet_driver(device, viewer, tablet):
+                    exercise(device, viewer, server, switches=not args.v03, tablet=tablet)
             finally:
                 subprocess.run(["xcrun", "simctl", "shutdown", device], capture_output=True, timeout=90)
                 sim("delete", device, timeout=90)

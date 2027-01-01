@@ -244,6 +244,7 @@ class PolicyTest {
         override fun decoding(us: UInt, stale: UInt, fps: UShort) = Unit
         override fun setInputEnabled(epoch: ULong, enabled: Boolean) = put(epoch, "mode $enabled")
         override fun hardwareKey(epoch: ULong, usage: UShort, down: Boolean) = put(epoch, "key $usage $down")
+        override fun hardwareButton(epoch: ULong, number: UByte, down: Boolean) = put(epoch, "button $number $down")
         override fun pointerButton(epoch: ULong, secondary: Boolean, down: Boolean) = put(epoch, "button $down")
         override fun pointerDelta(epoch: ULong, dx: Double, dy: Double, scroll: Boolean) {
             if (!scroll) travel += dx

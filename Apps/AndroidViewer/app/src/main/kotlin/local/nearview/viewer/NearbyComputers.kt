@@ -28,14 +28,15 @@ internal data class NearbyComputer(val address: String, val platform: HostPlatfo
 /** Start only after an explicit search tap. Serialize resolution for older
  * Android releases. Stop after eight seconds, a choice, or leaving the form. */
 @Suppress("DEPRECATION")
-internal class NearbyComputers(private val ui: Ui, private val choose: (String) -> Unit) {
+internal class NearbyComputers(private val ui: Ui, wide: Boolean = false, private val choose: (String) -> Unit) {
     private val main = Handler(Looper.getMainLooper())
     private val manager = ui.context.getSystemService(NsdManager::class.java)
     private val hints = sortedMapOf<String, HostPlatform>()
     private var active: Search? = null
     private val status = ui.label("", 15, color = ui.colors.quiet)
     private val results = ui.column()
-    private val action = ui.button("Nearby Computers", Style.PLAIN) {
+    private val title = if (wide) "Search Wi-Fi" else "Nearby Computers"
+    private val action = ui.button(title, if (wide) Style.SECONDARY else Style.PLAIN) {
         if (active == null) start() else stop()
     }
     val view = ui.column().apply {
@@ -53,10 +54,7 @@ internal class NearbyComputers(private val ui: Ui, private val choose: (String) 
         hints.clear()
         val search = Search()
         active = search
-        action.text = "Cancel search"
-        action.contentDescription = action.text
-        status.text = "Looking for nearby computers…"
-        status.visibility = View.VISIBLE
+        showStatus("Cancel search", "Looking for nearby computers…")
         try {
             checkNotNull(manager).discoverServices("_nearview._udp.", NsdManager.PROTOCOL_DNS_SD, search)
             main.postDelayed(search.timeout, 8000)
@@ -68,8 +66,12 @@ internal class NearbyComputers(private val ui: Ui, private val choose: (String) 
         active = null
         main.removeCallbacks(search.timeout)
         runCatching { manager?.stopServiceDiscovery(search) }
-        action.text = "Nearby Computers"
-        action.contentDescription = action.text
+        showStatus(title, note)
+    }
+
+    private fun showStatus(label: String, note: String) {
+        action.text = label
+        action.contentDescription = label
         status.text = note
         status.visibility = if (note.isEmpty()) View.GONE else View.VISIBLE
     }

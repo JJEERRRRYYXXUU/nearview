@@ -144,7 +144,14 @@ public struct Viewport {
 
 public enum PhoneFit: String, CaseIterable, Sendable {
     case fit = "Fit", readable = "Readable", actual = "1×"
-    public static func initial(for size: CGSize) -> Self { size.width < size.height ? .readable : .fit }
+    public static func initial(for size: CGSize, tablet: Bool = false) -> Self {
+        #if NEARVIEW_NATIVE_PEER
+        return initialViewportMode(width: size.width, height: size.height, tablet: tablet) == .readable ? .readable : .fit
+        #else
+        return !tablet && (1..<600).contains(size.width) && size.height.isFinite && size.height > size.width
+            ? .readable : .fit
+        #endif
+    }
     public var label: String { self == .actual ? "1:1" : rawValue }
     public var next: Self {
         switch self { case .readable: .fit; case .fit: .actual; case .actual: .readable }
@@ -245,6 +252,17 @@ public struct ViewportState: Equatable {
         guard let next = try? view.selecting(preset, density: density) else { return }
         commit(next)
         mode = preset
+    }
+    /// Keep a chosen tablet mode during live resize. Recompute 1:1 at the
+    /// new display density, and clamp a manual pan to the new projection.
+    public mutating func resize(in view: Viewport, density: CGFloat, tablet: Bool, manual: Bool) {
+        if !manual {
+            select(.initial(for: view.size, tablet: tablet), in: view, density: density)
+        } else if let mode {
+            select(mode, in: view, density: density)
+        } else if let clamped = try? view.adjusted(factor: 1, focus: .zero, translation: .zero) {
+            commit(clamped)
+        }
     }
     public mutating func commit(_ next: Viewport) {
         if zoom != next.zoom { mode = next.zoom == 1 ? .fit : nil }

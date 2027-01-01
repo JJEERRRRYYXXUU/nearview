@@ -139,6 +139,7 @@ internal class Controls(private val session: SessionInterface) {
         else -> emptyList()
     }
     private val physical = mutableSetOf<Int>()
+    private val inferred = mutableSetOf<Int>()
     private val borrowed = mutableSetOf<Int>()
     var held: Set<Int> = emptySet()
         private set
@@ -153,6 +154,7 @@ internal class Controls(private val session: SessionInterface) {
         lastTap = null
         latches.clear()
         physical.clear()
+        inferred.clear()
         borrowed.clear()
     }
 
@@ -261,6 +263,35 @@ internal class Controls(private val session: SessionInterface) {
         session.click(epoch, point.first, point.second, secondary)
     }
 
+    // Some keyboards send a shortcut only as a key with meta flags.
+    // Temporarily own just the missing modifiers for this chord. Real
+    // left/right modifier edges and latched soft modifiers take priority.
+    fun chordKey(usage: Int, down: Boolean, flags: Int): Boolean {
+        if (!interactive) return false
+        if (usage in 224..231) {
+            inferred.remove(usage)
+            return hardware(usage, down)
+        }
+        if (down) {
+            for (offset in 0..3) {
+                val mod = 224 + offset
+                if (flags and (1 shl offset) != 0 && mod !in physical && mod + 4 !in physical &&
+                    mod !in held && mod + 4 !in held && mod !in latches) {
+                    if (!hardware(mod, true)) return false
+                    inferred += mod
+                }
+            }
+        }
+        if (!hardware(usage, down)) return false
+        if (!down && physical.none { it < 224 }) {
+            for (mod in inferred.toList().asReversed()) {
+                if (!hardware(mod, false)) return false
+                inferred.remove(mod)
+            }
+        }
+        return true
+    }
+
     // An already-sticky modifier remains down after a physical tap.
     fun hardware(usage: Int, down: Boolean) = perform {
         if (down && physical.add(usage)) {
@@ -273,6 +304,10 @@ internal class Controls(private val session: SessionInterface) {
     }
 
     fun relativeClick(secondary: Boolean) = perform { session.pointerClick(epoch, secondary) }
+    fun button(number: Int, down: Boolean) = perform {
+        require(number in 1..3)
+        session.hardwareButton(epoch, number.toUByte(), down)
+    }
     fun drag(down: Boolean) = perform { session.pointerButton(epoch, false, down) }
     fun move(dx: Double, dy: Double, scroll: Boolean) = perform { session.pointerDelta(epoch, dx, dy, scroll) }
     fun position(point: Pair<UInt, UInt>) = perform { session.pointerPosition(epoch, point.first, point.second) }

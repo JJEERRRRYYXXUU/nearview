@@ -105,13 +105,30 @@ class ActivityTest {
         }
     }
 
-    private fun Activity.text(): List<TextView> {
+    private fun Activity.text(root: View = findViewById(android.R.id.content)): List<TextView> {
         fun visit(view: View): List<TextView> = when (view) {
             is TextView -> listOf(view)
             is ViewGroup -> (0 until view.childCount).flatMap { visit(view.getChildAt(it)) }
             else -> emptyList()
         }
-        return visit(checkNotNull(findViewById<View>(android.R.id.content)))
+        return visit(root)
+    }
+
+    private fun Activity.verifyIds(host: String, viewer: String) {
+        tap("Verify ID")
+        compose.onNodeWithText("Done").assertExists()
+        compose.waitForIdle()
+        val dialog = checkNotNull(org.robolectric.shadows.ShadowDialog.getLatestDialog())
+        val labels = text(checkNotNull(dialog.window).decorView)
+        fun shown(role: String) = labels.single { it.contentDescription?.startsWith("$role,") == true }
+            .text.toString().replace('\n', ' ')
+        try {
+            assertTrue("Wrong computer identity", shown("Windows PC") == host)
+            assertTrue("Wrong viewer identity", shown("This viewer") == viewer.replace('\n', ' '))
+        } finally {
+            tap("Done")
+            compose.waitForIdle()
+        }
     }
 
     private fun Activity.awaitPage(label: String) {
@@ -124,6 +141,34 @@ class ActivityTest {
             Thread.sleep(10)
         }
         fail("No $label page")
+    }
+
+    @Test fun lateKeyguardAndFoldDisplayWakeKeepTheCoverUntilUnlocked() = TestKeyStore.duringTest {
+        Robolectric.buildActivity(MainActivity::class.java).setup().use { controller ->
+            val app = controller.get()
+            val keyguard = shadowOf(app.getSystemService(android.app.KeyguardManager::class.java)!!)
+            val loop = shadowOf(Looper.getMainLooper())
+            app.awaitPage("Pair Computer")
+            keyguard.setKeyguardLocked(true)
+            try {
+                app.sendBroadcast(Intent(Intent.ACTION_SCREEN_OFF))
+                loop.idle()
+                app.sendBroadcast(Intent(Intent.ACTION_SCREEN_ON))
+                loop.idleFor(390, java.util.concurrent.TimeUnit.MILLISECONDS)
+                assertTrue(app.text().isEmpty())
+                compose.onAllNodesWithText("Pair Computer").assertCountEquals(0)
+            } finally {
+                keyguard.setKeyguardLocked(false)
+            }
+            // No USER_PRESENT broadcast, no Activity restart.
+            loop.idleFor(960, java.util.concurrent.TimeUnit.MILLISECONDS)
+            app.awaitPage("Pair Computer")
+            assertSame(app, controller.get())
+            controller.pause()
+            app.sendBroadcast(Intent(Intent.ACTION_SCREEN_ON))
+            loop.idleFor(3000, java.util.concurrent.TimeUnit.MILLISECONDS)
+            assertTrue(app.text().isEmpty())
+        }
     }
 
     @Test fun missingKeystoreNeverFallsBackToUnprotectedStorageOrAutoConnect() {
@@ -249,6 +294,7 @@ class ActivityTest {
             compose.onNodeWithText("Studio").assertExists()
             compose.onNodeWithText("Windows PC").assertExists()
             compose.onNodeWithContentDescription("Last connection, Wi-Fi").assertExists()
+            app.verifyIds(checkNotNull(Vault(app).peer()).fingerprint, viewer)
             settings()
             app.tap("Forget Computer")
             app.tap("Cancel")
@@ -287,7 +333,15 @@ class ActivityTest {
         awaitPage("Approve on Host")
     }
 
-    @Test fun nativeEnrollmentRequiresApprovalAndRestoresOnlyTheSealedDestination() = TestKeyStore.duringTest {
+    @Test fun nativeEnrollmentRequiresApprovalAndRestoresOnlyTheSealedDestination() =
+        exerciseEnrollment("android_phone")
+
+    @Test
+    @Config(qualifiers = "sw800dp-w1280dp-h800dp-mdpi")
+    fun tabletEnrollmentPresentsADeviceHintOverTheSameAuthenticatedChannel() =
+        exerciseEnrollment("android_tablet")
+
+    private fun exerciseEnrollment(kind: String) = TestKeyStore.duringTest {
         val host = local.nearview.core.PeerKey.generate()
         host.use {
             Robolectric.buildActivity(MainActivity::class.java).setup().use { controller ->
@@ -311,6 +365,7 @@ class ActivityTest {
                             request.get(8, java.util.concurrent.TimeUnit.SECONDS).use { pending ->
                                 assertTrue(pending.current())
                                 assertTrue(viewer == pending.peer().fingerprint)
+                                assertEquals(kind, pending.viewerKind())
                                 assertFalse(peerFile.exists())
                                 if (attempt == 0) {
                                     app.tap("Cancel")
@@ -325,6 +380,7 @@ class ActivityTest {
                                     compose.onNodeWithText("Connect").assertExists()
                                     val peer = checkNotNull(vault.peer())
                                     assertTrue(peer.direct && peer.fingerprint == host.fingerprint())
+                                    app.verifyIds(host.fingerprint(), viewer)
                                     val raw = peerFile.readBytes().decodeToString()
                                     assertFalse(raw.contains(peer.address) || raw.contains(peer.fingerprint))
                                     assertFalse(raw.contains(code) || raw.contains("direct_only"))
@@ -349,6 +405,7 @@ class ActivityTest {
                 assertEquals("https://relay.invalid", vault.policy())
                 controller.pause().stop().restart().start().resume().visible()
                 app.awaitPage("Saved Computers")
+                app.verifyIds(host.fingerprint(), viewer)
                 settings()
                 compose.onNodeWithText("Relay Settings · Custom Relays").assertExists()
                 assertTrue(viewer == vault.endpointKey().use { key -> key.fingerprint() })

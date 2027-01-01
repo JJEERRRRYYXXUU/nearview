@@ -222,7 +222,7 @@ extension FeatureStatistics {
     public func setEnabled(_ enabled: Bool) {
         guard let channel, !enabled || foreground else { return }
         if enabled && !localApproval() {
-            textStatus = "Enable clipboard sharing locally on this Mac."
+            textStatus = "Enable clipboard sharing on this device."
             return
         }
         channel.setEnabled(enabled)
@@ -370,6 +370,61 @@ public struct ClipboardOptions: View {
 }
 
 #if os(iOS)
+/// Custom top rows share the iPad window with system window controls.
+/// Measure only the row. Insetting the root would change the drawable and
+/// the coordinate system used for pointer input.
+@available(iOS 26, *)
+private struct WindowCorner: UIViewRepresentable {
+    @Binding var inset: CGFloat
+
+    final class Probe: UIView {
+        private lazy var guide = layoutGuide(for: .safeArea(cornerAdaptation: .horizontal))
+        var update: ((CGFloat) -> Void)?
+        private var last: CGFloat?
+
+        override func didMoveToWindow() {
+            super.didMoveToWindow()
+            _ = guide
+            setNeedsLayout()
+        }
+        override func layoutSubviews() {
+            super.layoutSubviews()
+            guard window != nil, guide.layoutFrame.width > 0 else { return }
+            let gap = guide.layoutFrame.minX - bounds.minX
+            let next = gap > 0 ? ceil(gap) + 6 : 0
+            guard last != next else { return }
+            last = next
+            DispatchQueue.main.async { [weak self] in
+                guard let self, self.window != nil, self.last == next else { return }
+                self.update?(next)
+            }
+        }
+    }
+    func makeUIView(context: Context) -> Probe {
+        let probe = Probe()
+        probe.isUserInteractionEnabled = false
+        return probe
+    }
+    func updateUIView(_ view: Probe, context: Context) {
+        view.update = { inset = $0 }
+    }
+}
+
+private struct WindowHeader: ViewModifier {
+    @Environment(\.layoutDirection) private var direction
+    @State private var inset: CGFloat = 0
+    func body(content: Content) -> some View {
+        if #available(iOS 26, *), UIDevice.current.userInterfaceIdiom == .pad {
+            content.padding(direction == .leftToRight ? .leading : .trailing, inset)
+                .background { WindowCorner(inset: $inset) }
+        } else { content }
+    }
+}
+
+extension View {
+    public func avoidingWindowControls() -> some View { modifier(WindowHeader()) }
+}
+
 /// A material navigation bar can reduce buttons to 36 points and borrow
 /// changing colors from the screen below it. Reserve a solid, fixed action row.
 public struct SessionSheetHeader<Leading: View, Trailing: View>: View {
@@ -395,6 +450,7 @@ public struct SessionSheetHeader<Leading: View, Trailing: View>: View {
         .font(.body.weight(.medium))
         .dynamicTypeSize(...DynamicTypeSize.xLarge)
         .buttonStyle(.plain)
+        .avoidingWindowControls()
         .padding(.horizontal, 16).padding(.vertical, 4)
         .background(Color(uiColor: .systemBackground))
         .overlay(alignment: .bottom) { Divider() }
@@ -517,7 +573,7 @@ public struct SessionOptions: View {
                             if pane == .session { Text("Audio").foregroundStyle(NearviewStyle.studioDetail) }
                         } footer: {
                             if pane == .audio, tools.hasAudio {
-                                Text("Volume changes apply only to Nearview on this iPhone.")
+                                Text("Volume changes apply only to Nearview on this device.")
                                     .foregroundStyle(NearviewStyle.studioDetail)
                                     .fixedSize(horizontal: false, vertical: true)
                             }

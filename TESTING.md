@@ -45,6 +45,23 @@ Build the [native Apple library](Scripts/build-apple-core.sh) with `bash Scripts
 - `irohArmedViewerCycles` runs the [armed-host suite](Tests/NearviewTests/ReturnTests.swift) over v3. The [native viewer test](Tests/NearviewTests/NativeViewerTests.swift) exercises the Android-facing bridge from Swift on macOS. Both use synthetic media and an input recorder. A green run leaves real OS input, carrier routing and physical sound open for the [device checks](HUMAN_CHECKPOINTS.md#v03-cellular-with-vpn-off).
 - Use `python3 -B Scripts/simulator_controls.py --p2p` for the pairing form. Repeat with `--dark --accessibility-type --reduce-motion` for AX5. These runs use a disposable in-memory identity and never enroll a phone.
 
+## Tablet windows and input
+
+Use installed Simulator device type suffixes for `--model`. Run each job separately. The [control runner](Scripts/simulator_controls.py) creates and deletes a disposable device. Its Release fixtures use generated identities, a test screen and a recording input handler. For compact windows, use a runtime that provides a draggable window corner.
+
+    python3 -B Scripts/simulator_controls.py --tablet-home --model iPad-mini-A17-Pro
+    python3 -B Scripts/simulator_controls.py --tablet-home --model iPad-Air-11-inch-M4 --dark --accessibility-type --reduce-motion
+    python3 -B Scripts/simulator_controls.py --tablet-session --model iPad-Pro-13-inch-M5-12GB
+    python3 -B Scripts/simulator_controls.py --rapid --model iPad-Air-11-inch-M4 --dark --reduce-motion
+    python3 -B Scripts/simulator_controls.py --keyboard-cycles --model iPad-Air-11-inch-M4
+    python3 -B Scripts/simulator_peer.py --model iPad-Air-11-inch-M4
+
+The Home case covers saved and nearby cards, scanning without a camera, invalid paste recovery, ID review and Settings. After closing the keyboard and rotating, check the visible destructive label in both forms. A button can still appear hittable to XCTest while its pixels are covered. Cancel the confirmation and verify that both computers remain. Shrink the window with an unfinished code. Review should report a malformed code. An empty field means the draft was lost.
+
+The session case checks Metal, input projection, hardware key events, the software keyboard and all four rotations. The narrow-window checks measure the Home emblem and session status beside the system window controls. Tap the status to open and close Stats after resizing. The [live peer fixture](Tests/Fixtures/PeerSession/Phone.swift) also resizes an actual streaming iPad window, checks receiver continuity and exercises foreground returns. Reserve the host port for that test.
+
+On Android, run `bash Scripts/check-shared.sh --apk`. The [activity tests](Apps/AndroidViewer/host-tests/src/test/kotlin/local/nearview/viewer/ActivityTest.kt) include enrollment and wake recovery. The [configuration test](Apps/AndroidViewer/app/src/uiTest/kotlin/local/nearview/viewer/OrientationTest.kt) checks the same Activity, worker and surface through window changes. [Compose and input checks](Apps/AndroidViewer/host-tests/src/test/kotlin/local/nearview/viewer/PreviewTest.kt) exercise widths around 600 dp and motion events. The [APK audit](Scripts/check-android-apk.py) checks the packaged manifest, permissions, ABIs and native libraries. Finish with the [hardware checklist](HUMAN_CHECKPOINTS.md#tablets-and-foldables).
+
 ## Multi-device pairing and computer discovery
 
 The [host regressions](Tests/NearviewTests/DesktopExperienceTests.swift) check empty, migrated, connected and removed records, one sheet coordinator, platform copy and initial preview selection. The [live tests](Tests/NearviewTests/ReturnTests.swift) exercise a second enrollment during playback, a seven-second human approval delay, a blocked concurrent session, a View Only handoff and held-input release. [Peer pairing](Tests/NearviewTests/PeerPairingTests.swift) renders the real dark-mode host card at 1× and 2×, compares Core Image output with a private test pasteboard and enrolls three viewers through the production phone and desktop model.
@@ -55,13 +72,16 @@ A local ARM64 AOSP 35 run used the assembled dual-ABI APK. An image-backed camer
 
 A separate Release XCUITest ran the shipping iPhone entry point in a disposable Simulator. After checking the camera-unavailable message, it entered the decoded dark-mode QR text in **Paste Code**. Both displayed IDs matched before a direct-only test host approved the request. The sheet closed and **Connect** appeared. The saved card and both IDs survived relaunch. Removing the test host left the list empty after a second relaunch.
 
-Build the native fixtures and run them one at a time on a logged-in Mac. Each uses generated content and disposable pairing records. The host fixture clicks the dashboard controls and checks cancellation, removal and reload. The menu opens the pairing sheet in Ready and Live. The desktop viewer checks the two saved computers and keyboard dismissal.
+Build the native fixtures and run them one at a time on a logged-in Mac. Each uses generated content and disposable pairing records. The host fixture clicks the dashboard controls and checks cancellation, removal and reload. The status item and **Session** menu open the same pairing sheet in Ready and Live. Check ⇧⌘N, View Only and Stop from the fixture’s own menus. The desktop viewer checks two saved computers and verifies that Escape restores the selected route even with only one saved computer.
 
     python3 -B Scripts/build-local.py --fixtures NearviewHost NearviewMac
     .build/fixtures/NearviewHost --fixture --studio --ready --verify-layout --device-actions --pair
     .build/fixtures/NearviewHost --fixture --studio --session --viewing --multi --verify-layout --pair
+    .build/fixtures/NearviewHost --fixture --studio --session --viewing --multi --verify-layout --pair --session-menu --menu-stop
+    .build/fixtures/NearviewHost --fixture --studio --session --multi --verify-layout --session-menu --menu-stop
     .build/fixtures/NearviewHost --fixture --studio --ready --multi --large --pair --approval
     .build/fixtures/NearviewMac --fixture --studio --ready --verify-layout --sheets
+    .build/fixtures/NearviewMac --fixture --studio --ready --single --verify-layout --sheets
 
 ## v0.2 companion checks
 

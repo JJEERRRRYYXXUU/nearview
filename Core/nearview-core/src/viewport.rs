@@ -24,6 +24,22 @@ pub enum Mode {
     Actual,
 }
 
+impl Mode {
+    /// Logical points/dp, before keyboard insets. A compact split of a
+    /// tablet is still a tablet. Folded phones follow their window width.
+    pub fn initial(screen: Point, tablet: bool) -> Self {
+        if !tablet
+            && (1.0..600.0).contains(&screen.x)
+            && screen.y.is_finite()
+            && screen.y > screen.x
+        {
+            Self::Readable
+        } else {
+            Self::Fit
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Viewport {
     screen: Point,

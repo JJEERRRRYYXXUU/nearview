@@ -96,7 +96,8 @@ def read_ipa(ipa, tag):
         unsigned_executable(binary)
         require(info["CFBundleIdentifier"] == BUNDLE and info["CFBundleExecutable"] == "NearviewPhone"
                 and info["CFBundlePackageType"] == "APPL" and info["CFBundleSupportedPlatforms"] == ["iPhoneOS"]
-                and info["UIDeviceFamily"] == [1] and info["MinimumOSVersion"] == "17.4"
+                and info["UIDeviceFamily"] == ([1] if tag in ("v0.1.0", "v0.2.0", "v0.3.0") else [1, 2])
+                and info["MinimumOSVersion"] == "17.4"
                 and info["CFBundleShortVersionString"] == tag[1:]
                 and re.fullmatch(r"[1-9]\d*(?:\.\d+){0,2}", info["CFBundleVersion"])
                 and not info.get("UIBackgroundModes") and not info.get("DTTeamIdentifier"),

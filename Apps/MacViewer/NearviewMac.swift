@@ -387,6 +387,7 @@ struct MacViewer: View {
     @ObservedObject var model: MacModel
     @ObservedObject var pairing: Pairing
     @State private var sheet: ViewerSheet?
+    @State private var pairingOrigin: (direct: Bool, enrollments: Int)?
     @State private var other: Pairing.SavedMac?
     @State private var settingsSection = 0
     @State private var pendingControl = false
@@ -437,7 +438,12 @@ struct MacViewer: View {
                     if sheet == .pair { sheet = nil }
                 }
                 .onChange(of: sheet) { previous, current in
-                    if previous == .pair && current != .pair { pairing.cancelInvitation() }
+                    guard previous == .pair, current != .pair else { return }
+                    pairing.cancelInvitation()
+                    if let origin = pairingOrigin, pairing.enrollments == origin.enrollments {
+                        chooseRoute(origin.direct)
+                    }
+                    pairingOrigin = nil
                 }
                 .sheet(item: $sheet, onDismiss: { other = pairing.otherMac() }) { destination in
                     sheetContents(destination)
@@ -524,7 +530,12 @@ struct MacViewer: View {
     }
     private func openPairing() {
         guard !busy else { return }
-        if pairing.saved != nil, other == nil, pairing.supportsDirect { chooseRoute(!pairing.direct) }
+        // Suggest the empty transport without losing the active saved card
+        // if the user closes the sheet before enrollment completes.
+        if pairing.saved != nil {
+            pairingOrigin = (pairing.direct, pairing.enrollments)
+            if other == nil, pairing.supportsDirect { chooseRoute(!pairing.direct) }
+        }
         sheet = .pair
     }
     private func chooseRoute(_ direct: Bool) {

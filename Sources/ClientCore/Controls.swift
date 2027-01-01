@@ -5,6 +5,7 @@ import TransportCore
 
 @MainActor public final class Pairing: ObservableObject {
     public let role: Enrollment.Role
+    private let localKind: HostViewer.Kind
     private let vault: Enrollment
     @Published public private(set) var loadFailed = false
     @Published public private(set) var removalFailed = false
@@ -351,6 +352,7 @@ import TransportCore
                     throw Fault.unauthorized
                 }
                 self.approval = request
+                self.viewerKind = request.viewerKind
                 self.candidate = request.candidate.pin
             } catch {
                 guard let self, !Task.isCancelled else { return }
@@ -412,7 +414,8 @@ import TransportCore
                     return
                 }
                 self.service = node
-                let peer = try await peerWork { try node.enroll(offer) }
+                let kind = self.localKind
+                let peer = try await peerWork { try node.enroll(offer, kind: kind) }
                 guard !Task.isCancelled, offer.valid, self.saved == nil || self.saved == offer.pin,
                       peer.pin == offer.pin, try self.vault.savedTarget(using: engine) == self.target else {
                     throw Fault.unauthorized
@@ -448,8 +451,9 @@ import TransportCore
     }
     public init(
         _ role: Enrollment.Role, vault: Enrollment? = nil, engine: (any PeerEngine)? = nil,
-        preferences: UserDefaults? = nil
+        preferences: UserDefaults? = nil, tablet: Bool = false
     ) {
+        localKind = role == .phone ? (tablet ? .ipad : .phone) : role == .mac ? .mac : .device
         self.preferences = preferences
         self.engine = engine
         self.role = role
@@ -596,6 +600,7 @@ import TransportCore
             }
             channel.onCandidate = { [weak self, weak channel] pin in
                 guard let self, let channel, self.exchange === channel else { return }
+                self.viewerKind = channel.viewerKind
                 self.candidate = pin
             }
             channel.onFinish = { [weak self, weak channel] result in
@@ -692,7 +697,8 @@ import TransportCore
         waiting = true
         resolution = Task { [weak self] in
             do {
-                let (channel, address) = try await InvitationExchange.join(offer, identity: identity)
+                guard let kind = self?.localKind else { return }
+                let (channel, address) = try await InvitationExchange.join(offer, identity: identity, kind: kind)
                 guard let self, !Task.isCancelled, self.invite == offer else { return }
                 self.exchange = channel
                 channel.onFinish = { [weak self, weak channel] result in
@@ -880,11 +886,16 @@ public struct DevicePairing: View {
     }
     @ViewBuilder private var removeButton: some View {
         if model.saved != nil {
-            Button("Remove device", role: .destructive, action: revoke)
-                #if os(iOS)
-                .frame(minHeight: 44).tint(.nearviewDisconnect).buttonStyle(.borderless)
-                #endif
-                .accessibilityHint("Ends the session and removes this pairing")
+            Button(role: .destructive, action: revoke) {
+                Text("Remove device")
+                    #if os(iOS)
+                    .frame(minHeight: 44).contentShape(.rect)
+                    #endif
+            }
+            #if os(iOS)
+            .tint(.nearviewDisconnect).buttonStyle(.borderless)
+            #endif
+            .accessibilityHint("Ends the session and removes this pairing")
         }
     }
     private struct CodeLine: View {

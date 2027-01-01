@@ -537,7 +537,7 @@ public final class Publisher: @unchecked Sendable {
                 let enabled = p.id & 1 == 1 && link.supportsPointer && onPointer != nil
                 trace.features.pipeline.lane(enabled)
                 if enabled { link.readPointers { [weak self] move in self?.onPointer?(move) } }
-                try sendPipeline(id: p.id)
+                try sendPipeline(id: PipelineSample.middleButtonReply | (p.id & 1))
                 state.withLock { $0.pipeline = true }
             }
             if negotiated.allowsQualityOffer, let offer = ViewingQuality(offer: p.id),

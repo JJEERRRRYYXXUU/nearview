@@ -2,6 +2,7 @@ import AppKit
 import ClientCore
 import Combine
 import HostCore
+import SwiftUI
 
 /// The menu is a second path to the live host, never a second owner of a
 /// session. Only revocation is possible here. Approval stays in the window.
@@ -77,4 +78,28 @@ import HostCore
         owner.openPairing(pairing)
     }
     @objc private func stop() { owner?.stop() }
+}
+
+/// Keep the same attended controls in the keyboard-accessible app menu
+/// when the status item is hidden or there is no room for it.
+struct HostSessionMenu: View {
+    @Environment(\.openWindow) private var openWindow
+    @ObservedObject var owner: HostModel
+    @ObservedObject var pairing: Pairing
+
+    var body: some View {
+        let state = owner.dashboard(pairing)
+        Button("Open Host") { openWindow(id: "host") }
+        Button("Pair Device") {
+            openWindow(id: "host")
+            owner.openPairing(pairing)
+        }
+        .keyboardShortcut("n", modifiers: [.command, .shift])
+        .disabled(!state.canPair)
+        Divider()
+        Button("View Only") { owner.viewOnly() }.disabled(!state.canRevoke)
+        Button("Stop Sharing") { owner.stop() }.disabled(!state.canStop)
+        Divider()
+        ReportMenuItem(owner.reports)
+    }
 }

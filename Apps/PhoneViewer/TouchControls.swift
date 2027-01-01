@@ -90,6 +90,8 @@ struct PhoneDockLayout {
     let library = MacroLibrary()
     private let held = MobileHeld()
     private var physical = Set<UInt16>()
+    private var pointerButtons = [ButtonID]()
+    private var pointerLease: RemoteController.Lease?
     private var inferred = Set<UInt16>()
     private weak var remote: RemoteController?
     weak var pad: ControlPad.PadView?
@@ -130,6 +132,8 @@ struct PhoneDockLayout {
         pad?.cancelTap()
         pad?.flush()
         for action in held.release() { remote?.submit(action) }
+        pointerButtons.removeAll()
+        pointerLease = nil
         physical.removeAll()
         if !sticky.isEmpty { keys.clear() }
         if !hint.isEmpty { hint = "" }
@@ -156,12 +160,12 @@ struct PhoneDockLayout {
     }
     func tapKey(_ key: UInt16) {
         pad?.flush()
-        guard !editingLocally, !dragging, showDev else { return }
+        guard !editingLocally, !dragging, !deviceDragging, showDev else { return }
         hint = keys.tap(key, physical: physical, remote: remote) ? "" : "Release held keys first."
     }
     func run(_ macro: DevMacro) {
         pad?.flush()
-        guard macro.valid, !editingLocally, !dragging, showDev else { return }
+        guard macro.valid, !editingLocally, !dragging, !deviceDragging, showDev else { return }
         hint = keys.perform(macro.action, physical: physical, remote: remote) ? "" : "Release held keys first."
     }
     func interrupt() {
@@ -212,15 +216,43 @@ struct PhoneDockLayout {
         }
         if down { physical.insert(usb) } else { physical.remove(usb) }
     }
+    /// Native mouse and Pencil are absolute, regardless of the finger
+    /// gesture mode. Never let a held button end under a replacement lease.
+    func deviceButtons(mask: Int, at target: ContentPoint?, expected: RemoteController.Lease) {
+        guard !editingLocally, !keyboardOpen, let remote, remote.lease == expected else { return }
+        if let owner = pointerLease, owner != expected { return }
+        var actions = [RemoteAction]()
+        for button in pointerButtons.reversed() where mask & (1 << (button.rawValue - 1)) == 0 {
+            if held.change(button.ledgerCode, down: false) { actions.append(.button(button, false)) }
+            pointerButtons.removeAll { $0 == button }
+        }
+        if let target {
+            actions.insert(.absolute(target), at: 0)
+            for button: ButtonID in [.primary, .secondary, .middle] {
+                guard mask & (1 << (button.rawValue - 1)) != 0,
+                      button != .middle || remote.supportsMiddleButton,
+                      held.change(button.ledgerCode, down: true) else { continue }
+                pointerButtons.append(button)
+                actions.append(.button(button, true))
+            }
+        }
+        pointerLease = pointerButtons.isEmpty ? nil : expected
+        if !actions.isEmpty && !remote.sequence(actions, expected: expected) { releaseLocal() }
+    }
+    func releaseDeviceButtons() {
+        guard let owner = pointerLease else { return }
+        deviceButtons(mask: 0, at: nil, expected: owner)
+    }
+    var deviceDragging: Bool { !pointerButtons.isEmpty }
     func toggleDrag() {
         pad?.flush()
-        guard !editingLocally, !keyboardOpen, let remote, remote.interactive, held.change(-1, down: !dragging) else { return }
+        guard !editingLocally, !keyboardOpen, !deviceDragging, let remote, remote.interactive, held.change(-1, down: !dragging) else { return }
         guard remote.submit(.button(.primary, !dragging)) else { releaseLocal(); return }
         dragging.toggle()
     }
     func click(secondary: Bool) {
         pad?.flush()
-        guard !editingLocally else { return }
+        guard !editingLocally, !deviceDragging else { return }
         guard !dragging else {
             toggleDrag()
             return
@@ -413,7 +445,7 @@ struct ControlPad: UIViewRepresentable {
             unobscured = nil
         }
         private var focus: ContentPoint? {
-            if mode == .trackpad, let point = cursor.point { return point }
+            if !nativePointerVisible, mode == .trackpad, let point = cursor.point { return point }
             if let focusPoint { return focusPoint }
             if let sample = input.currentCursor {
                 return try? ContentPoint(x: sample.x, y: sample.y, generation: viewport.geometry.generation)
@@ -456,6 +488,9 @@ struct ControlPad: UIViewRepresentable {
             }
             setViewport(next)
         }
+        private weak var pointingTouch: UITouch?
+        private var nativePointerVisible = false
+        private var deviceScroll = false
         private var contacts = Set<UITouch>()
         private var lifted = [CGPoint]()
         private var gesture = MobileGesture()
@@ -519,6 +554,7 @@ struct ControlPad: UIViewRepresentable {
         func clearPointer() {
             frames = PointerFrames()
             cursor = TrackpadCursor(generation: viewport.geometry.generation)
+            nativePointerVisible = false
             lastMove = 0
             following = false
             focusPoint = nil
@@ -528,7 +564,7 @@ struct ControlPad: UIViewRepresentable {
         func paint() {
             CATransaction.begin()
             CATransaction.setDisableActions(true)
-            if mode == .trackpad, let p = cursor.marker(in: viewport, radius: 9, following: following) {
+            if !nativePointerVisible, mode == .trackpad, let p = cursor.marker(in: viewport, radius: 9, following: following) {
                 marker.position = p
                 marker.isHidden = false
                 input.dock.track(convert(p, to: window))
@@ -567,6 +603,17 @@ struct ControlPad: UIViewRepresentable {
             layer.addSublayer(marker)
             NotificationCenter.default.addObserver(self, selector: #selector(keyboardDidHide),
                                                    name: UIResponder.keyboardDidHideNotification, object: nil)
+            let hover = UIHoverGestureRecognizer(target: self, action: #selector(hovered(_:)))
+            addGestureRecognizer(hover)
+            let scroll = UIPanGestureRecognizer(target: self, action: #selector(scrolled(_:)))
+            // No finger pans or button drags. UIKit supplies indirect wheels
+            // and trackpad scroll gestures without any direct touches.
+            scroll.allowedTouchTypes = []
+            scroll.allowedScrollTypesMask = .all
+            scroll.cancelsTouchesInView = false
+            addGestureRecognizer(scroll)
+            NotificationCenter.default.addObserver(self, selector: #selector(lostKeyWindow(_:)),
+                                                   name: UIWindow.didResignKeyNotification, object: nil)
             isMultipleTouchEnabled = true
             isAccessibilityElement = true
             accessibilityLabel = "Remote pointer"
@@ -607,6 +654,61 @@ struct ControlPad: UIViewRepresentable {
             guard window != nil, !input.editingLocally, !input.dragging else { return false }
             input.click(secondary: true)
             return true
+        }
+        @objc private func lostKeyWindow(_ notification: Notification) {
+            guard let lost = notification.object as? UIWindow, lost === window else { return }
+            cancel()
+            if keyboard == nil { input.releaseLocal() }
+        }
+        @objc private func hovered(_ gesture: UIHoverGestureRecognizer) {
+            switch gesture.state {
+            case .began, .changed:
+                if pointingTouch == nil { devicePointer(at: gesture.location(in: self)) }
+            default:
+                if !input.deviceDragging { nativePointerVisible = false; paint() }
+            }
+        }
+        @objc private func scrolled(_ pan: UIPanGestureRecognizer) {
+            let p = pan.location(in: self)
+            let delta = pan.translation(in: self)
+            pan.setTranslation(.zero, in: self)
+            if pan.state == .began {
+                deviceScroll = (try? viewport.content(at: p)) != nil
+            }
+            if deviceScroll, pan.state == .began || pan.state == .changed || pan.state == .ended {
+                devicePointer(at: p, wheel: delta)
+            }
+            if pan.state != .began && pan.state != .changed { deviceScroll = false }
+        }
+        /// The same presentation transform that Metal paints is used for
+        /// hover, wheel, contacts and button fences, even in a split window.
+        func devicePointer(at point: CGPoint, buttons: Int? = nil, wheel: CGPoint = .zero) {
+            guard mode != .inspect, window?.isKeyWindow == true, contacts.isEmpty,
+                  !input.editingLocally, !input.keyboardOpen, let lease = input.lease else {
+                if buttons == 0 { input.releaseDeviceButtons() }
+                return
+            }
+            let target = try? viewport.content(at: point)
+            if !nativePointerVisible {
+                cancelTap()
+                flush()
+                following = false
+                targetPan = nil
+                nativePointerVisible = true
+                paint()
+            }
+            if let target { focusPoint = target }
+            if let buttons {
+                flush()
+                input.deviceButtons(mask: buttons, at: target, expected: lease)
+            } else if let target {
+                frames.position(target)
+                if wheel == .zero { wake() }
+                else {
+                    flush()
+                    input.move(wheel, scroll: true)
+                }
+            }
         }
         private func apply(_ actions: [MobileGesture.Action]) {
             for action in actions {
@@ -716,22 +818,46 @@ struct ControlPad: UIViewRepresentable {
         func cancel() {
             cancelTap()
             flush()
+            deviceScroll = false
+            pointingTouch = nil
+            input.releaseDeviceButtons()
             contacts.removeAll()
             lifted.removeAll()
             apply(gesture.cancel())
         }
         override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent?) {
+            if let touch = touches.first(where: { $0.type == .indirectPointer || $0.type == .pencil }) {
+                guard pointingTouch == nil, contacts.isEmpty else { return }
+                pointingTouch = touch
+                let mask = touch.type == .pencil ? 1 : Int(event?.buttonMask.rawValue ?? 0)
+                devicePointer(at: touch.location(in: self), buttons: mask == 0 ? 1 : mask)
+                return
+            }
+            guard pointingTouch == nil else { return }
+            if nativePointerVisible { flush(); nativePointerVisible = false; paint() }
             contacts.formUnion(touches)
             guard lifted.isEmpty else { cancelTap(); apply(gesture.cancel()); return }
             if contacts.count >= 3 { cancelTap() }
             apply(gesture.begin(points, time: event?.timestamp ?? ProcessInfo.processInfo.systemUptime, mode: mode, zoomed: viewport.zoom > 1))
         }
         override func touchesMoved(_ touches: Set<UITouch>, with event: UIEvent?) {
+            if let touch = pointingTouch, touches.contains(touch) {
+                // The last coalesced sample replaces earlier motion this frame.
+                let latest = event?.coalescedTouches(for: touch)?.last ?? touch
+                devicePointer(at: latest.location(in: self))
+                return
+            }
+            guard !touches.isDisjoint(with: contacts) else { return }
             let actions = gesture.move(points, time: event?.timestamp ?? ProcessInfo.processInfo.systemUptime)
             if !actions.isEmpty { cancelTap() }
             apply(actions)
         }
         override func touchesEnded(_ touches: Set<UITouch>, with event: UIEvent?) {
+            if let touch = pointingTouch, touches.contains(touch) {
+                devicePointer(at: touch.location(in: self), buttons: 0)
+                pointingTouch = nil
+                return
+            }
             guard !touches.isDisjoint(with: contacts) else { return }
             flush()
             let time = event?.timestamp ?? ProcessInfo.processInfo.systemUptime

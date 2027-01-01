@@ -111,8 +111,9 @@ public enum MacKeyboard {
     }
     @discardableResult public func button(_ button: ButtonID, down: Bool, at target: ContentPoint?) -> Bool {
         guard active else { return false }
+        if button == .middle && !remote.supportsMiddleButton { return true }
         if down && target == nil { return true }
-        guard held.change(button == .primary ? -1 : -2, down: down) else { return true }
+        guard held.change(button.ledgerCode, down: down) else { return true }
         var actions = [RemoteAction]()
         if let target { actions.append(.absolute(target)) }
         actions.append(.button(button, down))

@@ -79,6 +79,7 @@ import TransportCore
                 guard Preview.studio, !Preview.session, CommandLine.arguments.contains("--sheets"),
                       let window = NSApp.windows.first(where: { $0.level == .normal && $0.isVisible }) else { return }
                 let original = pairing.saved
+                let originalRoute = pairing.direct
                 for (label, file) in [("Settings", "settings"), ("Pair Computer", "pair-computer")] {
                     await Preview.pressToolbar(label, in: window)
                     try? await Task.sleep(for: .milliseconds(320))
@@ -92,7 +93,8 @@ import TransportCore
                         charactersIgnoringModifiers: "\u{1B}", isARepeat: false, keyCode: 53) else { exit(67) }
                     _ = panel.performKeyEquivalent(with: escape)
                     try? await Task.sleep(for: .milliseconds(460))
-                    guard !panel.isVisible, !pairing.busy, !model.busy, original == pairing.saved else { exit(68) }
+                    guard !panel.isVisible, !pairing.busy, !model.busy,
+                          original == pairing.saved, pairing.direct == originalRoute else { exit(68) }
                 }
                 print("Mac Settings and Pair toolbars opened and cancelled with Escape")
             },

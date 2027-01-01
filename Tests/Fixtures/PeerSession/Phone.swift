@@ -18,6 +18,11 @@ import UIKit
     var body: some Scene {
         WindowGroup {
             PhoneScene(model: test.phone, pairing: test.pairing)
+                .overlay(alignment: .top) {
+                    if !test.command.isEmpty {
+                        Text(test.command).foregroundStyle(.white).allowsHitTesting(false)
+                    }
+                }
                 .task { await test.run() }
                 .onReceive(NotificationCenter.default.publisher(for: UIApplication.didEnterBackgroundNotification)) {
                     _ in
@@ -29,8 +34,11 @@ import UIKit
 
 @MainActor final class DirectCheck: ObservableObject {
     let phone = PhoneModel()
-    let pairing = Pairing(.phone, vault: .inMemory(), engine: NativePeers.engine)
+    let pairing = Pairing(.phone, vault: .inMemory(), engine: NativePeers.engine,
+                          tablet: UIDevice.current.userInterfaceIdiom == .pad)
     private var once = false
+    @Published var command = ""
+    private let tablet = UIDevice.current.userInterfaceIdiom == .pad
     var pauses = 0
     var stage = "start"
     func url(_ name: String) -> URL { FileManager.default.temporaryDirectory.appendingPathComponent("nvcheck-" + name) }
@@ -61,7 +69,7 @@ import UIKit
             (phone.veiled && phone.receiver == nil && phone.geometry == nil && !phone.interactive
                 && phone.input.sticky.isEmpty && !phone.input.dragging) ? "ok" : "failed")
     }
-    func rotate(_ rx: Receiver) async throws {
+    func rotate(_ rx: Receiver, cycle: Int) async throws {
         guard let pad = phone.input.pad, let window = pad.window, let lease = phone.input.lease,
               let source = phone.geometry, let screen = window.windowScene?.screen else { throw Fault.state }
         func layer(in node: UIView) -> CAMetalLayer? {
@@ -74,14 +82,21 @@ import UIKit
             return nil
         }
         guard let original = layer(in: window) else { throw Fault.missing }
-        defer { PhoneOrientation.set(.allButUpsideDown, window: window) }
-        for wide in [true, false] {
-            let mask: UIInterfaceOrientationMask = wide ? .landscapeRight : .portrait
-            PhoneOrientation.set(mask, window: window)
-            try await wait(wide ? "landscape" : "portrait") {
+        defer {
+            command = ""
+            if !tablet { PhoneOrientation.set(PhoneOrientation.automatic, window: window) }
+        }
+        var steps = ["landscape", "portrait"]
+        if tablet && cycle == 5 { steps.append("resize") }
+        for step in steps {
+            let wide = step == "landscape"
+            if tablet { command = "\(step) \(cycle)" }
+            else { PhoneOrientation.set(wide ? .landscapeRight : .portrait, window: window) }
+            try await wait(step) {
                 let frame = window.bounds
                 return (frame.width > frame.height) == wide && frame.size == pad.bounds.size
-                    && self.phone.viewport.mode == (wide ? .fit : .readable)
+                    && (step != "resize" || frame.width < 600)
+                    && self.phone.viewport.mode == (wide || self.tablet ? .fit : .readable)
                     && original.drawableSize == CGSize(width: frame.width * screen.scale, height: frame.height * screen.scale)
             }
             let rendered = rx.trace.total(.gpuDone), audio = rx.trace.total(.audioDecode)
@@ -92,6 +107,7 @@ import UIKit
                   phone.input.lease == lease, phone.input.pad === pad, layer(in: window) === original,
                   rx.videoSpec?.width == source.width, rx.videoSpec?.height == source.height
             else { throw Fault.validation }
+            if step == "resize" { send("resized") }
         }
     }
     func typeIntoRecorder() throws {
@@ -164,7 +180,7 @@ import UIKit
                 }
                 guard phone.input.mode == .direct && phone.input.showDev else { throw Fault.validation }
                 if cycle == 0 || cycle == 5 {
-                    try await rotate(rx)
+                    try await rotate(rx, cycle: cycle)
                     try await wait("displays-\(cycle)") { self.phone.displays?.displays.count == 2 }
                     for (id, width) in [(UInt32(2), 1024), (UInt32(1), 960)] {
                         let prior = phone.geometry?.generation
@@ -174,7 +190,8 @@ import UIKit
                         try await wait("display-\(cycle)-\(id)") {
                             self.phone.displays?.active.id == id && self.phone.geometry?.generation != prior
                                 && self.phone.geometry?.width == width && rx.videoSpec?.width == width
-                                && self.phone.viewport.mode == .readable && self.phone.viewport.zoom == 2
+                                && self.phone.viewport.mode == (self.tablet ? .fit : .readable)
+                                && self.phone.viewport.zoom == (self.tablet ? 1 : 2)
                         }
                         let rendered = rx.trace.total(.gpuDone)
                         try await wait("picture-\(cycle)-\(id)") {
@@ -207,13 +224,18 @@ import UIKit
                     "view-\(cycle)",
                     "\(rx.trace.total(.gpuDone)) \(rx.trace.total(.audioDecode)) \(phone.info.contains("LAN") ? "LAN":"direct")"
                 )
-                if cycle < 5 { try await wait("background-\(cycle)") { self.pauses > cycle } }
+                if cycle < 5 {
+                    if tablet { command = "background \(cycle)" }
+                    try await wait("background-\(cycle)") { self.pauses > cycle }
+                    command = ""
+                }
             }
             try await wait("final-stop") {
                 phone.receiver == nil && !phone.reconnecting && !phone.interactive && phone.geometry == nil
                     && phone.message == "Sharing ended on the host."
             }
             send("stopped")
+            if tablet { command = "stopped" }
         } catch { send("error", stage) }
     }
 }

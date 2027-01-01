@@ -5,6 +5,12 @@ use crate::{
 };
 
 pub const OFFER: u64 = 0x4e56_5049_5045_0100;
+/// Only the first host pipeline reply can advertise additional buttons.
+/// Keep the viewer offer unchanged for hosts predating this extension.
+pub const MIDDLE_BUTTON_REPLY: u64 = OFFER | 2;
+pub fn supports_middle_button(id: u64) -> bool {
+    id & !1 == MIDDLE_BUTTON_REPLY
+}
 pub const MOVE_BYTES: usize = 25;
 
 /// Some paths accept a local send but deliver almost no datagrams. Compare

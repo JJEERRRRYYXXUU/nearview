@@ -54,6 +54,12 @@ struct CoreVectors: Decodable {
         let screen, video, focus, size, follow, keyboard: [Double]
         let density, scale, inset: Double
     }
+    struct Window: Decodable {
+        let screen: [Double]
+        let tablet: Bool
+        let mode: String
+    }
+    let initialViewport: [Window]
     let phoneViewport: [PhoneView]
     struct Pair: Decodable {
         let now: UInt64, expires: UInt64
@@ -174,6 +180,15 @@ extension VerificationTests {
             .key(226, false), .key(225, false), .key(224, false), .key(227, false),
         ])
         #expect(held.release().isEmpty)
+    }
+
+    @Test func sharedInitialModeInSplitAndExpandedWindows() throws {
+        let windows = try CoreVectors.read().initialViewport
+        #expect(windows.count >= 10)
+        for row in windows {
+            let size = CGSize(width: row.screen[0], height: row.screen[1])
+            #expect(PhoneFit.initial(for: size, tablet: row.tablet).label == row.mode)
+        }
     }
 
     @Test func sharedPhoneFitCursorKeyboardAndDrawable() throws {

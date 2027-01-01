@@ -27,7 +27,13 @@ def product(name, platform, *, mac_dir=Path('.build/apps'), native=False):
         binary = app / name
         info = plistlib.loads((app / "Info.plist").read_bytes())
         check(
-            info["CFBundleSupportedPlatforms"] == ["iPhoneOS"] and info["UIDeviceFamily"] == [1]
+            info["CFBundleSupportedPlatforms"] == ["iPhoneOS"] and info["UIDeviceFamily"] == [1, 2]
+            and info.get("UIRequiresFullScreen") is False
+            and info.get("UIApplicationSupportsIndirectInputEvents") is True
+            and set(info.get("UISupportedInterfaceOrientations~ipad", [])) == {
+                "UIInterfaceOrientation" + side
+                for side in ("Portrait", "PortraitUpsideDown", "LandscapeLeft", "LandscapeRight")
+            }
             and info["MinimumOSVersion"] == "17.4" and info["CFBundleShortVersionString"] == "0.4.0"
             and info["NSLocalNetworkUsageDescription"].strip() and info["NSCameraUsageDescription"].strip()
             and info["NSBonjourServices"] == ["_nearview._udp"]

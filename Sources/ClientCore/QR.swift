@@ -115,6 +115,22 @@ extension Pairing {
 #if os(iOS)
 import UIKit
 
+public extension View {
+    /// A dismissed keyboard can leave its former height on the next
+    /// iPad form after rotation. Only reserve it for a focused field.
+    func pairingKeyboardInset(when editing: Bool) -> some View {
+        ignoresSafeArea(!editing && UIDevice.current.userInterfaceIdiom == .pad ? .keyboard : [], edges: .bottom)
+    }
+
+    @ViewBuilder func computerForm() -> some View {
+        if #available(iOS 18.0, *), UIDevice.current.userInterfaceIdiom == .pad {
+            presentationSizing(.form)
+        } else {
+            self
+        }
+    }
+}
+
 /// Review is separate from connection. A scanned relay policy stays visible
 /// until the owner accepts or cancels, including on a first launch.
 public struct PhoneInvitation: View {
@@ -172,6 +188,7 @@ public struct PhoneInvitation: View {
         }) {
             PhoneInvitationSheet(model: model, setEndpoint: setEndpoint, showing: $showing,
                                  scanning: $scanning, cameraUnavailable: $cameraUnavailable)
+                .computerForm()
         }
     }
 }
@@ -268,6 +285,7 @@ private struct PhoneInvitationSheet: View {
             }
             #endif
         }
+        .pairingKeyboardInset(when: entry)
         .tint(NearviewStyle.studioAction)
     }
     private var review: some View {
@@ -312,7 +330,7 @@ private struct PhoneInvitationSheet: View {
                     }
                     if model.busy && !model.code.isEmpty {
                         Divider()
-                        Text("This iPhone").font(.headline)
+                        Text(UIDevice.current.userInterfaceIdiom == .pad ? "This iPad" : "This iPhone").font(.headline)
                         Text(model.code).font(.body.monospaced()).fixedSize(horizontal: false, vertical: true)
                     }
                 }
@@ -481,7 +499,16 @@ private struct PairScanner: UIViewRepresentable {
     final class Preview: UIView {
         override class var layerClass: AnyClass { AVCaptureVideoPreviewLayer.self }
         var camera: AVCaptureVideoPreviewLayer { layer as! AVCaptureVideoPreviewLayer }
-        var rotation: AVCaptureDevice.RotationCoordinator?
+        private var observation: NSKeyValueObservation?
+        var rotation: AVCaptureDevice.RotationCoordinator? {
+            didSet {
+                // A form sheet can rotate without changing its bounds.
+                observation = rotation?.observe(\.videoRotationAngleForHorizonLevelPreview,
+                                                 options: [.initial, .new]) { [weak self] _, _ in
+                    DispatchQueue.main.async { [weak self] in self?.setNeedsLayout() }
+                }
+            }
+        }
         override func layoutSubviews() {
             super.layoutSubviews()
             if let degrees = rotation?.videoRotationAngleForHorizonLevelPreview,

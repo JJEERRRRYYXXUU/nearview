@@ -12,6 +12,18 @@ import org.robolectric.annotation.Config
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [35], manifest = Config.NONE)
 class ViewportParityTest {
+    @Test fun sharedInitialModeInSplitAndExpandedWindows() {
+        val json = JSONObject(File(checkNotNull(System.getProperty("nearview.vectors"))).readText())
+        val cases = json.getJSONArray("initialViewport")
+        assertTrue(cases.length() >= 10)
+        repeat(cases.length()) { index ->
+            val row = cases.getJSONObject(index)
+            val screen = row.getJSONArray("screen")
+            val actual = initialViewportMode(screen.getDouble(0), screen.getDouble(1), row.getBoolean("tablet"))
+            assertEquals(ViewportMode.valueOf(row.getString("mode").uppercase()), actual)
+        }
+    }
+
     @Test fun presetsEdgesAndKeyboardMatchTheAppleAndRustVectors() {
         val json = JSONObject(File(checkNotNull(System.getProperty("nearview.vectors"))).readText())
         val cases = json.getJSONArray("phoneViewport")

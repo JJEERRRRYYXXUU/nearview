@@ -118,6 +118,9 @@ struct MacInputSurface: NSViewRepresentable {
         override func mouseMoved(with event: NSEvent) { position(event) }
         override func mouseDragged(with event: NSEvent) { position(event) }
         override func rightMouseDragged(with event: NSEvent) { position(event) }
+        override func otherMouseDragged(with event: NSEvent) {
+            if event.buttonNumber == 2 { position(event) } else { super.otherMouseDragged(with: event) }
+        }
         private func mouse(_ event: NSEvent, _ id: ButtonID, down: Bool) {
             guard enabled, let configuration else { release(); return }
             let point = target(event)
@@ -136,6 +139,12 @@ struct MacInputSurface: NSViewRepresentable {
         override func mouseUp(with event: NSEvent) { mouse(event, .primary, down: false) }
         override func rightMouseDown(with event: NSEvent) { mouse(event, .secondary, down: true) }
         override func rightMouseUp(with event: NSEvent) { mouse(event, .secondary, down: false) }
+        override func otherMouseDown(with event: NSEvent) {
+            if event.buttonNumber == 2 { mouse(event, .middle, down: true) } else { super.otherMouseDown(with: event) }
+        }
+        override func otherMouseUp(with event: NSEvent) {
+            if event.buttonNumber == 2 { mouse(event, .middle, down: false) } else { super.otherMouseUp(with: event) }
+        }
         override func scrollWheel(with event: NSEvent) {
             guard let point = target(event), let configuration else { return }
             if event.phase == .began || event.phase.isEmpty && event.momentumPhase.isEmpty {

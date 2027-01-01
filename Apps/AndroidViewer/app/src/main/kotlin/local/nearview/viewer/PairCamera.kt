@@ -5,7 +5,6 @@ import android.content.Context
 import android.content.pm.PackageManager
 import android.graphics.ImageFormat
 import android.graphics.Matrix
-import android.graphics.RectF
 import android.graphics.SurfaceTexture
 import android.hardware.camera2.CameraCaptureSession
 import android.hardware.camera2.CameraCharacteristics
@@ -14,6 +13,7 @@ import android.hardware.camera2.CameraManager
 import android.hardware.camera2.CaptureRequest
 import android.hardware.camera2.params.OutputConfiguration
 import android.hardware.camera2.params.SessionConfiguration
+import android.hardware.display.DisplayManager
 import android.media.ImageReader
 import android.os.Handler
 import android.os.HandlerThread
@@ -31,6 +31,22 @@ import com.google.zxing.qrcode.QRCodeReader
 import java.util.concurrent.Executor
 import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.math.abs
+
+/** TextureView already applies the camera's sensor rotation and mirroring.
+ * Undo its stretch, then fill the actual view after display rotation. A
+ * landscape-native tablet need not have a quarter-turned sensor. */
+internal fun cameraTransform(buffer: Size, sensor: Int, rotation: Int, width: Float, height: Float): Matrix {
+    val swap = sensor % 180 != 0
+    val naturalWidth = if (swap) buffer.height else buffer.width
+    val naturalHeight = if (swap) buffer.width else buffer.height
+    val sideways = rotation == Surface.ROTATION_90 || rotation == Surface.ROTATION_270
+    val scale = if (sideways) maxOf(width / naturalHeight, height / naturalWidth)
+        else maxOf(width / naturalWidth, height / naturalHeight)
+    return Matrix().apply {
+        setScale(scale * naturalWidth / width, scale * naturalHeight / height, width / 2, height / 2)
+        postRotate(-90f * rotation, width / 2, height / 2)
+    }
+}
 
 /** An on-device Camera2 reader. Only an explicit review can spend an offer.
  * No gallery access, external intents, frame persistence or decoded text logs. */
@@ -51,9 +67,20 @@ internal class PairCamera(
     private var reader: ImageReader? = null
     private var lastScan = 0L
     private var size: Size? = null
+    private var sensor = 0
+    private val displays = context.getSystemService(DisplayManager::class.java)
+    private val listener = object : DisplayManager.DisplayListener {
+        override fun onDisplayAdded(id: Int) = Unit
+        override fun onDisplayRemoved(id: Int) = Unit
+        override fun onDisplayChanged(id: Int) {
+            // A half-turn leaves both Activity dimensions unchanged.
+            if (id == preview.display?.displayId) transform()
+        }
+    }
     private var autoFocus: Int? = null
 
     fun start() {
+        displays?.registerDisplayListener(listener, ui)
         preview.surfaceTextureListener = this
         preview.surfaceTexture?.let { open(it) }
     }
@@ -73,6 +100,7 @@ internal class PairCamera(
                     CameraCharacteristics.LENS_FACING_BACK
             } ?: cameras.cameraIdList.first()
             val characteristics = cameras.getCameraCharacteristics(id)
+            sensor = characteristics[CameraCharacteristics.SENSOR_ORIENTATION] ?: 0
             val modes = characteristics[CameraCharacteristics.CONTROL_AF_AVAILABLE_MODES] ?: intArrayOf()
             autoFocus = listOf(CaptureRequest.CONTROL_AF_MODE_CONTINUOUS_PICTURE,
                 CaptureRequest.CONTROL_AF_MODE_CONTINUOUS_VIDEO).firstOrNull { it in modes }
@@ -155,27 +183,11 @@ internal class PairCamera(
         } catch (_: Exception) { finish(null) }
     }
 
-    private fun transform() {
+    fun transform() {
         val buffer = size ?: return
-        val width = preview.width.toFloat()
-        val height = preview.height.toFloat()
-        if (width == 0f || height == 0f) return
-        val rotation = preview.display?.rotation ?: Surface.ROTATION_0
-        val matrix = Matrix()
-        if (rotation == Surface.ROTATION_90 || rotation == Surface.ROTATION_270) {
-            val target = RectF(0f, 0f, buffer.height.toFloat(), buffer.width.toFloat())
-            target.offset(width / 2 - target.centerX(), height / 2 - target.centerY())
-            matrix.setRectToRect(RectF(0f, 0f, width, height), target, Matrix.ScaleToFit.FILL)
-            val scale = maxOf(height / buffer.height, width / buffer.width)
-            matrix.postScale(scale, scale, width / 2, height / 2)
-            matrix.postRotate((rotation - 2) * 90f, width / 2, height / 2)
-        } else {
-            val aspect = buffer.height.toFloat() / buffer.width
-            val ratio = width / height / aspect
-            matrix.setScale(maxOf(1f, 1f / ratio), maxOf(1f, ratio), width / 2, height / 2)
-            if (rotation == Surface.ROTATION_180) matrix.postRotate(180f, width / 2, height / 2)
-        }
-        preview.setTransform(matrix)
+        if (closed.get() || preview.width <= 0 || preview.height <= 0) return
+        preview.setTransform(cameraTransform(buffer, sensor, preview.display?.rotation ?: Surface.ROTATION_0,
+            preview.width.toFloat(), preview.height.toFloat()))
     }
 
     override fun onSurfaceTextureAvailable(surface: SurfaceTexture, width: Int, height: Int) = open(surface)
@@ -185,6 +197,7 @@ internal class PairCamera(
 
     override fun close() {
         if (!closed.compareAndSet(false, true)) return
+        displays?.unregisterDisplayListener(listener)
         preview.surfaceTextureListener = null
         camera.post {
             session?.close()

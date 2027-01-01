@@ -4,11 +4,13 @@ import android.animation.ValueAnimator
 import android.os.Handler
 import android.os.Looper
 import android.view.Choreographer
+import android.view.InputDevice
 import android.view.ViewConfiguration
 import local.nearview.core.MobileFrame
 import local.nearview.core.ViewportMode
 import local.nearview.core.followCursor
 import local.nearview.core.frameForMode
+import local.nearview.core.initialViewportMode
 import local.nearview.core.keyboardFrame
 import local.nearview.core.stepPan
 import android.view.KeyEvent
@@ -70,7 +72,7 @@ internal fun usbKey(code: Int): Int? = when (code) {
  * transform. Only the SurfaceView's compositor transform changes on a pan.
  * Screen and finger coordinates are dp, insets and drawing are physical px. */
 internal class MobilePointer(
-    private val density: Double,
+    private var density: Double,
     private val draw: (Double, Double, Double, Double, Double) -> Unit,
 ) {
     enum class Mode { INSPECT, TOUCH, TRACKPAD }
@@ -78,6 +80,8 @@ internal class MobilePointer(
         private set
     var preset: ViewportMode? = null
         private set
+    private var tablet = false
+    private var manual = false
     var logicalWidth = 0
     var edge = 0.18
         set(value) { field = value.coerceIn(0.0, 0.45) }
@@ -105,6 +109,10 @@ internal class MobilePointer(
     private var moved = false
     private var pinching = false
     private var dragging = false
+    private var nativePointer = false
+    private var buttons = 0
+    private var buttonOwner: Controls? = null
+    private var buttonEpoch = 0uL
     val frames = PointerFrames()
     var paint: (Pair<Double, Double>?) -> Unit = {}
     private var cursor = CursorProjection()
@@ -119,7 +127,7 @@ internal class MobilePointer(
         if (cursor.correcting) {
             cursor.step(reduced)
             paintCursor()
-            if (mode == Mode.TRACKPAD) follow()
+            if (mode == Mode.TRACKPAD && !nativePointer) follow()
         }
         val current = view
         val goal = destination
@@ -142,7 +150,7 @@ internal class MobilePointer(
 
     private fun paintCursor() {
         val frame = rendered
-        paint(if (mode != Mode.TRACKPAD || frame == null) null else cursor.local(
+        paint(if (mode != Mode.TRACKPAD || frame == null || nativePointer) null else cursor.local(
             frame.left * density, frame.top * density, frame.width * density, frame.height * density))
     }
 
@@ -155,6 +163,9 @@ internal class MobilePointer(
         stopPan()
         cancelTap()
         frames.clear()
+        buttons = 0
+        buttonOwner = null
+        nativePointer = false
         target = null
         cursor = CursorProjection()
         focus = null
@@ -168,7 +179,7 @@ internal class MobilePointer(
     fun reconcile(sample: SessionEvent.Cursor) {
         val previous = cursor.unit
         cursor.reconcile(sample, frames.pending)
-        if (mode == Mode.TRACKPAD) {
+        if (mode == Mode.TRACKPAD && !nativePointer) {
             paintCursor()
             if (previous != cursor.unit) follow()
             if (cursor.correcting) schedule()
@@ -181,15 +192,21 @@ internal class MobilePointer(
         if (mode == Mode.INSPECT) clear() else paintCursor()
     }
 
-    fun layout(width: Int, height: Int, video: Dimensions, reset: Boolean, input: Controls?) {
-        if (width < density || height < density) return
+    fun layout(
+        width: Int, height: Int, video: Dimensions, reset: Boolean, input: Controls?,
+        pixelScale: Double = density, tabletDisplay: Boolean = tablet,
+    ) {
+        if (reset) manual = false
+        if (width < pixelScale || height < pixelScale || pixelScale <= 0 || !pixelScale.isFinite()) return
         val old = view
-        val w = width / density
-        val h = height / density
-        val rotated = old == null || (old.width < old.height) != (w < h)
-        val resized = old?.width != w || old.height != h
+        val w = width / pixelScale
+        val h = height / pixelScale
+        val resized = old?.width != w || old.height != h || density != pixelScale || tablet != tabletDisplay
         val sourceChanged = old?.videoWidth != video.width.toDouble() || old.videoHeight != video.height.toDouble()
         if (!reset && !resized && !sourceChanged) return
+        // A phone rotation picks the new orientation default. A tablet
+        // window may resize continuously while the user is working at 1:1.
+        if (resized && !tabletDisplay) manual = false
         val previousInset = inset
         val unobscured = imeBase ?: old
         cancel(input)
@@ -197,12 +214,14 @@ internal class MobilePointer(
         imeBase = null
         inset = 0
         if (reset) clear()
-        if (reset || rotated) preset = if (w < h) ViewportMode.READABLE else ViewportMode.FIT
+        density = pixelScale
+        tablet = tabletDisplay
+        if (!manual) preset = initialViewportMode(w, h, tablet)
         val current = MobileViewport(w, h, video.width.toDouble(), video.height.toDouble(),
             unobscured?.scale ?: 1.0, unobscured?.panX ?: 0.0, unobscured?.panY ?: 0.0)
         view = current
         val selection = preset
-        val frame = if (selection != null && (reset || rotated || selection == ViewportMode.ACTUAL)) {
+        val frame = if (selection != null) {
             frameForMode(current, selection, density)
         } else adjustViewport(current, 1.0, 0.0, 0.0, 0.0, 0.0)
         render(frame)
@@ -213,6 +232,7 @@ internal class MobilePointer(
         val current = view ?: return
         cancel(input)
         stopPan()
+        manual = true
         preset = mode
         render(frameForMode(current, mode, density))
         if (inset > 0) {
@@ -283,6 +303,7 @@ internal class MobilePointer(
         val current = view ?: return
         stopPan()
         val frame = adjustViewport(current, factor, x, y, dx, dy)
+        if (factor != 1.0 || dx != 0.0 || dy != 0.0) manual = true
         if (factor != 1.0) preset = if (frame.scale == 1.0) ViewportMode.FIT else null
         render(frame)
         if (inset > 0) imeBase = view
@@ -371,6 +392,106 @@ internal class MobilePointer(
     fun cancel(input: Controls?) {
         cancelTap()
         finish(input)
+        buttonMask(0, input)
+    }
+
+    // A mouse can produce both DOWN/UP and BUTTON_PRESS/RELEASE for
+    // one physical edge. Never replay an edge or carry it across grants.
+    private fun buttonMask(next: Int, input: Controls?) {
+        if (input == null || !input.interactive || input !== buttonOwner || input.grant != buttonEpoch) {
+            buttons = 0
+            buttonOwner = null
+        }
+        if (input == null || !input.interactive || buttons == next) return
+        val changed = buttons xor next
+        for (i in 2 downTo 0) {
+            val bit = 1 shl i
+            if (changed and buttons and bit != 0) input.button(i + 1, false)
+        }
+        for (i in 0..2) {
+            val bit = 1 shl i
+            if (changed and next and bit != 0 && !input.button(i + 1, true)) {
+                input.release()
+                buttons = 0
+                buttonOwner = null
+                return
+            }
+        }
+        buttons = next
+        buttonOwner = input.takeIf { next != 0 }
+        buttonEpoch = input.grant
+    }
+
+    /** The input stage receives physical events before they can become an
+     * emulated finger tap. The same inverse projection serves both input
+     * styles. Edge events settle the last coalesced move before submission. */
+    fun device(e: MotionEvent, input: Controls?, scrollStep: Double = 48.0): Boolean {
+        if (e.pointerCount < 1) return false
+        val tool = e.getToolType(0)
+        val pen = tool == MotionEvent.TOOL_TYPE_STYLUS || tool == MotionEvent.TOOL_TYPE_ERASER
+        val hardware = pen || tool == MotionEvent.TOOL_TYPE_MOUSE ||
+            e.isFromSource(InputDevice.SOURCE_MOUSE) || e.isFromSource(InputDevice.SOURCE_TOUCHPAD)
+        if (!hardware || mode == Mode.INSPECT || input?.interactive != true) return false
+        if (e.actionMasked == MotionEvent.ACTION_CANCEL || e.pointerCount != 1) {
+            cancel(input)
+            return true
+        }
+        if (e.actionMasked == MotionEvent.ACTION_HOVER_EXIT) {
+            flush(input)
+            if (buttons == 0) { nativePointer = false; paintCursor() }
+            return true
+        }
+        if (!nativePointer) {
+            cancel(input)
+            stopPan()
+            nativePointer = true
+            paintCursor()
+        }
+        val pixel = if (e.x.isFinite() && e.y.isFinite()) point(e.x / density, e.y / density) else null
+        val state = e.buttonState and 7
+        val mask = if (pen && e.buttonState and (MotionEvent.BUTTON_STYLUS_PRIMARY or
+                MotionEvent.BUTTON_STYLUS_SECONDARY) != 0) MotionEvent.BUTTON_SECONDARY else state
+        val next = when (e.actionMasked) {
+            MotionEvent.ACTION_UP -> 0
+            MotionEvent.ACTION_DOWN -> when {
+                mask != 0 -> mask
+                e.buttonState != 0 -> 0 // Back/Forward must never become primary clicks.
+                else -> MotionEvent.BUTTON_PRIMARY
+            }
+            MotionEvent.ACTION_BUTTON_PRESS -> mask
+            MotionEvent.ACTION_BUTTON_RELEASE -> mask and buttons
+            else -> null
+        }
+        if (pixel == null) {
+            // In the Fit letterbox, allow releases but never press.
+            if (next != null) { flush(input); buttonMask(next and buttons, input) }
+            return true
+        }
+        when {
+            next != null -> {
+                frames.clear()
+                input.position(pixel)
+                buttonMask(next, input)
+                focus = pixel.first.toDouble() / 1e6 to pixel.second.toDouble() / 1e6
+            }
+            e.actionMasked == MotionEvent.ACTION_SCROLL -> {
+                val x = e.getAxisValue(MotionEvent.AXIS_HSCROLL) * scrollStep
+                val y = e.getAxisValue(MotionEvent.AXIS_VSCROLL) * scrollStep
+                if (x.isFinite() && y.isFinite() && (x != 0.0 || y != 0.0)) {
+                    frames.clear()
+                    input.position(pixel)
+                    input.move(x.coerceIn(-16384.0, 16384.0), y.coerceIn(-16384.0, 16384.0), true)
+                }
+            }
+            e.actionMasked == MotionEvent.ACTION_MOVE || e.actionMasked == MotionEvent.ACTION_HOVER_ENTER ||
+                e.actionMasked == MotionEvent.ACTION_HOVER_MOVE -> {
+                target = input
+                frames.position(pixel)
+                schedule()
+            }
+            else -> return false
+        }
+        return true
     }
 
     // A third contact claims this entire gesture locally. Track each
@@ -403,6 +524,12 @@ internal class MobilePointer(
 
     fun event(e: MotionEvent, input: Controls?) {
         val current = view ?: return
+        if (nativePointer) {
+            if (buttons != 0 || e.actionMasked != MotionEvent.ACTION_DOWN) return
+            flush(input)
+            nativePointer = false
+            paintCursor()
+        }
         val n = e.pointerCount
         if (n !in 1..3 || e.actionMasked == MotionEvent.ACTION_CANCEL) return cancel(input)
         if (e.actionMasked != MotionEvent.ACTION_DOWN && fingers == 0) return

@@ -27,6 +27,14 @@ private let sampleRelays = "https://north.example.com\nhttps://south.example.com
     return try fixturePairing(.host, paired: Preview.session || Preview.retry)
 }
 
+@MainActor private func sessionActions(_ bar: HostStatusItem) -> NSMenu {
+    guard CommandLine.arguments.contains("--session-menu") else { return bar.menu }
+    guard let menu = NSApp.mainMenu?.item(withTitle: "Session")?.submenu else { exit(88) }
+    menu.delegate?.menuNeedsUpdate?(menu)
+    menu.update()
+    return menu
+}
+
 @main struct FixtureHost: App {
     @StateObject private var owner = HostModel(
         reports: Preview.reports(.host), permissions: HostPermissions(screen: !Preview.missing, accessibility: !Preview.missing,
@@ -200,6 +208,14 @@ private let sampleRelays = "https://north.example.com\nhttps://south.example.com
                                       status.menu.item(withTitle: "Pair Device")?.isEnabled == state.canPair,
                                       status.menu.item(withTitle: "Stop Sharing")?.isEnabled == state.canStop
                                 else { exit(32) }
+                                guard let session = NSApp.mainMenu?.item(withTitle: "Session")?.submenu else { exit(88) }
+                                session.delegate?.menuNeedsUpdate?(session)
+                                session.update()
+                                guard session.item(withTitle: "Open Host")?.isEnabled == true,
+                                      session.item(withTitle: "View Only")?.isEnabled == state.canRevoke,
+                                      session.item(withTitle: "Pair Device")?.isEnabled == state.canPair,
+                                      session.item(withTitle: "Stop Sharing")?.isEnabled == state.canStop
+                                else { exit(89) }
                                 print("Verified native status item", state.menuTitle, theme)
                                 if state.canStop && CommandLine.arguments.contains("--local-clicks") {
                                     _ = Preview.localControl("Stop", in: window)
@@ -226,7 +242,13 @@ private let sampleRelays = "https://north.example.com\nhttps://south.example.com
                             }
                             if Preview.studio && CommandLine.arguments.contains("--pair"), let bar = owner.statusItem {
                                 let saved = pairing.saved
-                                bar.menu.performActionForItem(at: bar.menu.indexOfItem(withTitle: "Pair Device"))
+                                if CommandLine.arguments.contains("--session-menu") {
+                                    guard let window = NSApp.windows.first(where: { $0.level == .normal && $0.isVisible })
+                                    else { exit(88) }
+                                    await Preview.shortcut("n", in: window)
+                                } else {
+                                    bar.menu.performActionForItem(at: bar.menu.indexOfItem(withTitle: "Pair Device"))
+                                }
                                 try? await Task.sleep(for: .milliseconds(640))
                                 guard owner.presentation.sheet == .pair, saved == pairing.saved,
                                     let panel = NSApp.windows.first(where: { $0.isSheet && $0.isVisible }),
@@ -240,9 +262,16 @@ private let sampleRelays = "https://north.example.com\nhttps://south.example.com
                                 }
                                 if saved == nil && !pairing.busy { exit(55) }
                                 let confirming = CommandLine.arguments.contains("--approval")
+                                if confirming {
+                                    for _ in 0..<40 {
+                                        if pairing.awaitingApproval { break }
+                                        try? await Task.sleep(for: .milliseconds(40))
+                                    }
+                                    try? await Task.sleep(for: .milliseconds(100))
+                                }
                                 let picture = Preview.write(view, name: confirming ? "approve-device" : "pair-device")
                                 if confirming {
-                                    guard pairing.awaitingApproval else { exit(86) }
+                                    guard pairing.awaitingApproval, pairing.viewerKind == .androidTablet else { exit(86) }
                                 } else {
                                     // Verify the full presented sheet, including AppKit sizing,
                                     // scrolling, current appearance and the native backing scale.
@@ -280,9 +309,11 @@ private let sampleRelays = "https://north.example.com\nhttps://south.example.com
                             }
                             if Preview.session, let bar = owner.statusItem {
                                 if owner.canRevoke {
-                                    bar.menu.performActionForItem(at: bar.menu.indexOfItem(withTitle: "View Only"))
+                                    let menu = sessionActions(bar)
+                                    menu.performActionForItem(at: menu.indexOfItem(withTitle: "View Only"))
+                                    try? await Task.sleep(for: .milliseconds(120))
                                     guard owner.preview.image == nil else { exit(57) }
-                                    print("Revocation from the native status menu cleared the thumbnail")
+                                    print("Menu revocation cleared the thumbnail")
                                 } else if owner.viewing {
                                     owner.keepBinding.wrappedValue = false
                                     guard !owner.canRevoke && !owner.keepInteractive else { exit(43) }
@@ -313,17 +344,19 @@ private let sampleRelays = "https://north.example.com\nhttps://south.example.com
                                     exit(0)
                                 }
                                 if CommandLine.arguments.contains("--menu-stop") {
-                                    bar.menu.performActionForItem(at: bar.menu.indexOfItem(withTitle: "Stop Sharing"))
+                                    let menu = sessionActions(bar)
+                                    menu.performActionForItem(at: menu.indexOfItem(withTitle: "Stop Sharing"))
+                                    try? await Task.sleep(for: .milliseconds(120))
                                     bar.refresh()
                                     guard !owner.active && bar.menu.item(withTitle: "Stop Sharing")?.isEnabled == false
                                     else { exit(34) }
-                                    print("Stop from the native status menu passed")
+                                    print("Stop from the native menu passed", menu === bar.menu ? "status" : "Session")
                                     exit(0)
                                 }
                             }
                         }, afterEscape: { !owner.active && !owner.interactive && !owner.remembered && !owner.allowDisplaySwitching && owner.activeDisplay == nil })
                 }
-        }.commands { CommandMenu("Session") { ReportMenuItem(owner.reports) } }
+        }.commands { CommandMenu("Session") { HostSessionMenu(owner: owner, pairing: pairing) } }
     }
 }
 

@@ -41,7 +41,8 @@ public enum ReadinessChecks {
             for token in tokens { try require(code.contains(token), "expected \(token) in \(file)") }
         }
         for (folder, role) in [("Host", "host"), ("MacViewer", "mac"), ("PhoneViewer", "phone")] {
-            let injected = ",engine:NativePeers.engine,preferences:.standard"
+            var injected = ",engine:NativePeers.engine,preferences:.standard"
+            if role == "phone" { injected += ",tablet:UIDevice.current.userInterfaceIdiom==.pad" }
             try expect("Apps/\(folder)/Application.swift", ["@main", "Pairing(.\(role)\(injected))"])
         }
         try expect(
@@ -121,7 +122,9 @@ public enum ReadinessChecks {
                 "returning.suspend()", "returning.resume()", "returning.cancel()", "ReconnectingPhone(model:model)",
                 "tryprepare(stream)", "PrivacyEvents(model:model)", "window.addSubview(mask)", "disconnect()",
                 "tryawaitVideoCanvas.preparePhoneMetal()", "!model.rendererReady", "model.viewport.zoomIn()",
-                "scene.requestGeometryUpdate(", "PhoneFit.initial(", ".ignoresSafeArea(.keyboard)",
+                "scene.requestGeometryUpdate(", ".ignoresSafeArea(.keyboard)",
+                "horizontalSize==.regular&&bounds.size.width>=600", ".frame(maxWidth:tablet?560:610)",
+                "model.viewport.resize(in:view,density:density,tablet:tablet,manual:manualViewport)",
                 "toggleChrome:fold", "input.toggleKeyboard", "PhoneInvitation(", "pairing.otherMac()",
                 "FloatingDock(dock:input.dock", ".allowsHitTesting(!dim)", ".opacity(dim?0.2:1)",
                 "MobileToolLabel(\"More\"", "showVideoHUD.toggle()", "PhoneDockLayout(",
@@ -143,9 +146,12 @@ public enum ReadinessChecks {
             "cursor.marker(", "viewport.following(", "base.avoidingKeyboard(", "viewport.advancing(",
             "UIAccessibility.isReduceMotionEnabled", "input.lease==lease", "case.toggleKeyboard:",
             "waitingForHide?.cancel()", "dock.resume(session)", "UIResponder.keyboardDidHideNotification",
+            "UIHoverGestureRecognizer(", "scroll.allowedScrollTypesMask=.all", "event?.buttonMask.rawValue",
+            "touch.type==.pencil", "UIWindow.didResignKeyNotification", "input.key(press,down:true)",
         ])
         try expect("Sources/InputCore/Viewport.swift", [
             "frameForMode(", "followCursor(", "keyboardFrame(", "stepPan(",
+            "select(.initial(for:view.size,tablet:tablet)", "initialViewportMode(width:size.width,height:size.height,tablet:tablet)",
         ])
         try expect(
             "Sources/ClientCore/Render.swift",
@@ -159,7 +165,7 @@ public enum ReadinessChecks {
         try expect("Apps/MacViewer/NearviewMac.swift", ["TelemetryHUD(", "ReportButton(", "DisplaySyncPreference("])
         try expect("Apps/MacViewer/SessionHUD.swift", ["ReportMenuItem(", "CommandMenu(", "latency(.source)"])
         try expect("Apps/Host/NearviewHost.swift", ["ReportButton(", "reports.finish("])
-        try expect("Apps/Host/Application.swift", ["ReportMenuItem(", "defaultSize(width:806,height:632)", "owner.dashboardAppeared()"])
+        try expect("Apps/Host/Application.swift", ["HostSessionMenu(owner:owner,pairing:pairing)", "defaultSize(width:806,height:632)", "owner.dashboardAppeared()"])
         try expect("Apps/MacViewer/Application.swift", ["defaultSize(width:700,height:470)"])
         try expect("Apps/MacViewer/MacCard.swift", ["MacEmblem(", "VerifyID", "Connect", "desktop.label"])
         try expect("Sources/HostCore/SourcePreview.swift", [
@@ -175,6 +181,7 @@ public enum ReadinessChecks {
         try expect("Apps/Host/HostStatusItem.swift", [
             "NSStatusBar.system.statusItem(", "OpenHost", "ViewOnly", "PairDevice", "StopSharing",
             "owner?.viewOnly()", "owner?.stop()",
+            "ReportMenuItem(owner.reports)", "owner.openPairing(pairing)", ".disabled(!state.canRevoke)",
         ])
         try expect("Apps/MacViewer/NearviewMac.swift", [
             "pairing.preparePeer()", "direct:channel", "coded:dimensions", "MacInputSurface(",

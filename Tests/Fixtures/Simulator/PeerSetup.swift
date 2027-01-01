@@ -51,7 +51,8 @@ import TransportCore
                         }
                         return store
                     }.value
-                    let loaded = Pairing(.phone, vault: store, engine: NativePeers.engine)
+                    let loaded = Pairing(.phone, vault: store, engine: NativePeers.engine,
+                                         tablet: UIDevice.current.userInterfaceIdiom == .pad)
                     precondition(loaded.supportsDirect)
                     if !saved { loaded.selectDirect(true) }
                     pairing = loaded
