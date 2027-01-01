@@ -9,10 +9,10 @@ import SharedProtocol
 public struct DesktopProjection {
     private let geometry: Geometry
     public let frame: CGRect
-    public init?(size: CGSize, geometry: Geometry, scale: CGFloat) {
+    public init?(size: CGSize, geometry: Geometry, scale: CGFloat, content: CGRect? = nil) {
         let bounds = CGRect(origin: .zero, size: size)
         guard !bounds.isEmpty && !bounds.isInfinite else { return nil }
-        let fit = AVMakeRect(aspectRatio: CGSize(width: geometry.width, height: geometry.height), insideRect: bounds)
+        let fit = content ?? AVMakeRect(aspectRatio: CGSize(width: geometry.width, height: geometry.height), insideRect: bounds)
         guard let layout = RetinaLayout(bounds: bounds, content: fit, scale: scale) else { return nil }
         let destination = layout.destination
         frame = CGRect(x: destination.minX / scale, y: destination.minY / scale,

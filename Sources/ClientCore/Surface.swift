@@ -79,13 +79,17 @@ public struct RefreshDemand: Sendable {
     private let coded: Geometry?
     private var lastLayout: RetinaLayout?
     private var subscriber: UInt64 = 0
-    #if os(iOS)
     private var contentFrame: CGRect?
     fileprivate func updateContent(_ rect: CGRect?) {
         guard contentFrame != rect else { return }
         contentFrame = rect
+        #if os(macOS)
+        needsLayout = true
+        #else
         setNeedsLayout()
+        #endif
     }
+    #if os(iOS)
     #if !targetEnvironment(simulator) && !targetEnvironment(macCatalyst)
     private let demand = Locked<RefreshDemand?>(nil)
     private var lastDisplayTick: CFTimeInterval?
@@ -278,7 +282,9 @@ public struct RefreshDemand: Sendable {
         let desktop = contentFrame ?? bounds
         #else
         let desktop: CGRect
-        if let coded {
+        if let contentFrame {
+            desktop = contentFrame
+        } else if let coded {
             desktop = AVMakeRect(aspectRatio: CGSize(width: coded.width, height: coded.height), insideRect: bounds)
         } else {
             desktop = bounds
@@ -297,7 +303,14 @@ public struct RefreshDemand: Sendable {
                 if layer.drawableSize != layout.pixels { layer.drawableSize = layout.pixels }
             }
         } else {
+            #if os(macOS)
+            // The input view and shader use top-left coordinates. The
+            // fallback sample layer uses AppKit's bottom-left coordinates.
+            surface.frame = isFlipped ? desktop : CGRect(x: desktop.minX, y: bounds.maxY - desktop.maxY,
+                                                         width: desktop.width, height: desktop.height)
+            #else
             surface.frame = desktop
+            #endif
         }
         CATransaction.commit()
         refreshVisibility()
@@ -419,6 +432,7 @@ extension VideoSurface: NSViewRepresentable {
         VideoCanvas(mailbox: mailbox, path: path, trace: trace, settings: settings, coded: coded, failure: onFailure)
     }
     public func updateNSView(_ view: VideoCanvas, context: Context) {
+        view.updateContent(contentFrame)
         view.refreshFailureAction(onFailure)
         view.setDisplaySync(settings.synchronized)
     }

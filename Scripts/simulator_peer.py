@@ -120,7 +120,7 @@ def exercise(device, app, binary, *, switches=True, tablet=False):
         # Report only known fixture phases. Never echo arbitrary file contents.
         stage = error.read_text()[:64].split("-", 1)[0]
         allowed = {"start", "renderer", "code", "review", "pair", "armed", "connect", "media", "grant",
-                   "portrait", "landscape", "resize", "post", "displays", "display", "picture", "quality", "native",
+                   "portrait", "landscape", "resize", "post", "displays", "display", "picture", "quality", "trackpad", "native",
                    "background", "final"}
         raise RuntimeError("Viewer check failed at " + (stage if stage in allowed else "unknown stage"))
 
@@ -151,8 +151,13 @@ def exercise(device, app, binary, *, switches=True, tablet=False):
                 check_stage()
                 check(time.monotonic() < deadline, "Timeout waiting for host " + label)
             line = host.stdout.readline(3000).decode().strip()
-            check(line.partition(" ")[0] == label, "Unexpected host event before " + label)
-            return line.partition(" ")[2]
+            event, _, payload = line.partition(" ")
+            if event != label:
+                check_stage()
+                # Only expose known status words, never pipe contents.
+                status = event if event in {"WAIT", "VIEW", "END", "STOPPED", "FAIL", "HELD", "FAILED-LEDGER", "OFF"} else "unknown"
+                raise RuntimeError(f"Unexpected host event {status} before {label}")
+            return payload
 
         try:
             write("code", receive("CODE"))
@@ -193,7 +198,8 @@ def exercise(device, app, binary, *, switches=True, tablet=False):
             if tablet:
                 check(read("resized") == "ok", "Window resize interrupted the active session")
                 print("iPad window resize retained receiver, Metal, audio and input grant")
-            actions = "four live rotations, four display switches, six quality changes, one approval and six clean keyboard and pointer ledgers" if switches else "single-source compatibility"
+            actions = ("four live rotations, four display switches, six quality changes, one approval "
+                       "and six clean gesture, keyboard and pointer ledgers") if switches else "single-source compatibility"
             print(f"Authenticated peer session, {actions}, five foreground returns and Stop passed")
         finally:
             if host.poll() is None:

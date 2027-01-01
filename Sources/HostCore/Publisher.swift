@@ -25,7 +25,7 @@ public final class Publisher: @unchecked Sendable {
         var pacer = VideoPacer()
         var sending: UInt64?
         var peerPressure = WritePressure()
-        var needsSync = false, pipeline = false
+        var needsSync = false, pipeline = false, trackpad = false
         var cadenceLimit = CaptureCadence()
         var captureFPS = 0
         var publishedSpec: VideoSpec?
@@ -72,6 +72,7 @@ public final class Publisher: @unchecked Sendable {
         guard let scope = approvalScope else { return false }
         return approval?.permits(scope.generation, peer: scope.peer) == true
     }
+    var supportsTrackpad: Bool { state.snapshot.trackpad }
     var supportsPause: Bool { state.snapshot.pipeline }
     var onPointer: (@Sendable (PointerMove) -> Void)?
     private func sendPipeline(id: UInt64) throws {
@@ -529,6 +530,11 @@ public final class Publisher: @unchecked Sendable {
             let sample = try PipelineSample(wire: p.body)
             trace.features.pipeline.receive(sample)
             if !sample.datagrams { trace.features.pipeline.lane(false) }
+            if p.id == PipelineSample.trackpadOffer, negotiated.contains(.interaction),
+               TrackpadContacts.available, !supportsTrackpad {
+                state.withLock { $0.trackpad = true }
+                try sendPipeline(id: PipelineSample.macTrackpadReply)
+            }
         case .featureStats:
             guard negotiated.exchangesStatistics else { throw Fault.unsupported }
             trace.features.receive(try FeatureStatistics(wire: p.body))
@@ -552,6 +558,7 @@ public final class Publisher: @unchecked Sendable {
             }
         case .close: stop()
         case .heartbeat, .release, .input, .motion, .viewerInput:
+            if p.kind == .input, p.body.dropFirst(16).first == 7, !supportsTrackpad { return }
             guard p.kind != .viewerInput || supportsPause else { throw Fault.unsupported }
             if let onControl { try onControl(p) } else if p.kind != .release { throw Fault.unauthorized }
         default: throw Fault.unauthorized

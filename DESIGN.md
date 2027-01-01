@@ -54,11 +54,24 @@ The iPhone, iPad and [Android session](Apps/AndroidViewer/app/src/main/kotlin/lo
 
 Use the same [projected rectangle](Core/nearview-core/src/viewport.rs) for rendering, marker placement and inverse hit testing. Keep the full native backing size while controls or the keyboard change. Reject letterbox taps. Rotate through platform window APIs without replacing the session. Keep video resolution independent of pointer movement.
 
-In Touch or inspection, a double tap zooms. Defer a single Touch tap for local zoom recognition. Trackpad primary taps remain immediate. A two-finger drag pans a magnified desktop or scrolls in Trackpad at Fit. A two-finger double tap folds the dock without a secondary click. A three-finger tap toggles the keyboard only with a live grant. Reject an extra contact, swipe, long hold or cancellation.
+In Touch or inspection, double tap to zoom. Defer a single Touch tap for local zoom recognition. Two fingers pan a magnified desktop and a two-finger double tap folds the dock in these modes. Three fingers toggle the keyboard in Touch with a live grant. In Trackpad, use the edge handle to fold the dock.
 
 **Keyboard** opens live input with autocorrection and smart punctuation off. Send only committed text. Keep Delete, arrows, Esc and Tab repeatable. Fn opens function and navigation keys. A modifier tap arms one key. A double tap locks it. A further tap releases the lock. Command shows Copy, Paste, Undo, Search, Apps and Save first. Control offers ^C, ^D, ^Z, ^L and ^R. Keep Dismiss reachable in both orientations.
 
 **Type / Dictate** edits a private draft using the system keyboard. Send only on **Send**, without appending Return. Warn when embedded line breaks or tabs can execute commands or move focus. Bound a send to 8,192 UTF-8 bytes and 64 input events. Keep invalid drafts editable and erase accepted text. Never retain a draft across dismissal or a change in authority. Reserve space for the main dock above a portrait keyboard when enough desktop remains. Keep the focused region clear of the accessory and any visible controls.
+
+### Trackpad gestures
+
+Keep the existing six-button dock. Put **Gestures** in **More** and **Trackpad Gestures** in Settings. The [Apple guide](Sources/ClientCore/TrackpadGuide.swift) and [Android panel](Apps/AndroidViewer/app/src/main/kotlin/local/nearview/viewer/SessionChrome.kt) start with the connected platform and four short rows in finger-count order. Use native headline and body styles with high-contrast blue headings and slate detail text. Let instructions wrap. On iOS, use 16 pt between sections, 12 pt between controls and at least 44 pt for menu targets. Keep short settings together. At XL text and above, give each setting its own native form row so the form can scroll to individual controls. Stack the speed percentage below its label when the row is narrow. Keep saved cards 18 pt apart. At accessibility text sizes, leave 36 pt between the Pair Computer heading and its actions. Keep the form centered on iPad. Keep the desktop sheet scrollable, with Escape to return. The guide on an older host describes the basic controls available there.
+
+| Contacts | Behavior on the remote trackpad |
+|---|---|
+| One | Slide to move with acceleration and edge follow. Click immediately on tap. Tap twice to double-click. Tap and press again within 220 ms, then move to drag and lift to drop. |
+| Two | Tap for a secondary click. Scroll on either axis even at high magnification. Pinch to zoom the app by default. Choose local zoom to adjust the picture around the midpoint instead. |
+| Three | Tap for middle click, Keyboard or Search. Swipe sideways for Spaces on Mac or the live window switcher on Windows by default. Swipe up for Mission Control or Task View and down for App Exposé or Show Desktop. |
+| Four | Swipe sideways for desktops. Up and down repeat the three-finger actions. Tap for notifications. Spread or pinch to reveal the desktop. |
+
+If the system takes four-finger gestures, hold three for half a second before swiping sideways for desktops or lifting for notifications. Three-finger spread or pinch reveals the desktop too. Changes to speed, scrolling direction, pinch target and shortcuts are local and apply at the next gesture. On a Windows connection, expose **Win**, **Alt**, **Ctrl**, both Snap directions, **Task View**, **Copy**, **Paste** and **Undo**. Keep alternate shortcuts reachable by scrolling, including at large text sizes.
 
 ### Keyboard ownership and recovery
 
@@ -75,6 +88,7 @@ The anchor is the native video surface. Only the projected desktop moves during 
 | Interaction | Start, interruption and result |
 | --- | --- |
 | Direct input | Apply pointer prediction immediately. Track two-finger pan and pinch at the gesture centroid. A new gesture takes over at the displayed position. Never interpolate key events, role changes or telemetry. |
+| Trackpad scroll | Lock scroll or pinch once. Use a light tactile cue on supported devices for secondary click and drag lock. Scroll velocity decays exponentially on the display clock and stops within 850 ms. A new touch, cancellation or Reduce Motion suppresses carryover. |
 | Trackpad follow | While zoomed, hold still inside the central region. When the cursor enters the outer 18% on either axis, move only enough to return it to the safe edge. Clamp to the desktop. Retarget from the displayed pan and stop without overshoot. |
 | Keyboard | Store the unobscured pan once. As the keyboard and accessory rise, center the cursor or tap in the remaining height where bounds permit. Compute each new target from the stored position. Restore it on dismissal, including a reversal midway through presentation. |
 | Automatic travel | Use elapsed time with a 45 ms exponential time constant. Snap within half a physical pixel. With Reduce Motion or animations disabled, apply the target immediately. Keep input projection aligned on every frame. |
@@ -87,6 +101,20 @@ The anchor is the native video surface. Only the projected desktop moves during 
 - Test corner taps during a pan, an abrupt reversal, keyboard dismissal halfway through travel, repeated holds and a cutoff with a locked modifier. Check an empty input ledger and a fresh grant. Exercise mixed scripts, line breaks and an invalid draft.
 - Check light and dark forms, compact windows, AX5, enlarged Android labels, keyboard navigation, motion reduction, focus return, failed pairing and recovery. Confirm Stop is reachable with the host window obscured.
 - Compare idle and active presentation intervals on the same device. Budget 16.67 ms at 60 Hz and 8.33 ms at 120 Hz for the whole frame. Report measured cadence separately from these targets. Keep physical input, dictation and panel checks in [human checkpoints](HUMAN_CHECKPOINTS.md).
+
+### Trackpad verification
+
+The [Simulator controls](Tests/Fixtures/Simulator/Gestures.swift) sent a two-finger tap and pinch through UIKit on iPhone 17e, iPad mini and iPad Pro. The mock host received a secondary click and zoom with no held input afterward. Switching the fixture from Mac to Windows kept the chosen pinch mode, speed and three-finger tap. Automatic changed the horizontal swipe from Spaces to window switching. The [Android previews](Apps/AndroidViewer/host-tests/src/test/kotlin/local/nearview/viewer/PreviewTest.kt) checked the corresponding menus and Windows keys with production touch processing.
+
+The [rapid input probe](Tests/Fixtures/Simulator/RapidKeyboardProbe.swift) exercised ten reversals and ten openings after focus release per configuration. Each group includes one initial open and nine measured reopens. All 60 opens accepted input. Times below are maxima from the nine reopens in each group. Native keyboard animation can continue after input is ready.
+
+| Simulator | Immediate reopen | Reopen after focus release | Drawable samples |
+| --- | ---: | ---: | ---: |
+| iPhone 17e, light | 1.24 ms | 60.72 ms | 260 |
+| iPhone 17e, maximum text, dark, Reduce Motion | 1.30 ms | 64.30 ms | 261 |
+| iPad Air 11-inch, dark, Reduce Motion | 1.20 ms | 66.98 ms | 260 |
+
+On the iPhone, the [pan probe](Tests/Fixtures/Simulator/PanProbe.swift) measured drag intervals of 16.91 ms at p95 in light mode and 16.76 ms with maximum text and Reduce Motion. No drag interval exceeded 25 ms across 120 samples. Keyboard transitions included gaps up to 106.61 ms. These figures describe Simulator callbacks. Check hardware motion and system-reserved gestures on the [paired device](HUMAN_CHECKPOINTS.md#trackpad-on-a-paired-computer).
 
 ### Pairing preview results
 

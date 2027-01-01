@@ -198,6 +198,8 @@ With session state and static refinement selected, a viewer may send a separate 
 
 A host supporting the middle button sets bit one in the opaque ID of its first kind 39 response, preserving bit zero of the offer. The new response ID is `0x4e56504950450102` or `0x4e56504950450103`. The viewer still sends the original offer. Only the initial response can enable button 3. Older replies leave it disabled. This uses no extra payload bytes and does not alter pointer sequencing.
 
+With Interactive capability, a gesture-aware viewer puts `0x4e56504144010000` in its first kind 39 echo. A supporting host returns one additional ordinary sample with that ID plus 1 for macOS, 2 for Windows or 3 for Linux. Pin the first recognized response for this connection. Saved pairing metadata can label a computer but cannot enable input. A missing pipeline, a silent peer or an unrecognized version keeps the existing input vocabulary. The sample body, hello and middle-button bit are unchanged.
+
 The [Swift](Sources/SharedProtocol/Pipeline.swift) and [Rust](Core/nearview-core/src/pipeline.rs) kind 39 sample is version 1 u8, datagrams bool, local send depth u8 (0–2), local codec µs u32 (0–5,000,000), stale frames u32, fps u16 (0–240), video kb/s u32 (0–1,000,000) and pointer Hz u16 (0–1,000). The host sends a sample alongside probe responses and the viewer returns its own counters. When a LAN viewer omits the independent feedback stream, these reports use the primary reliable stream. Codec times are local intervals. Send depth measures the current write separately from completed writes awaiting acknowledgment. Cursor and input contents never enter the report.
 
 The v3 viewer may use one 25-byte QUIC DATAGRAM per display tick with pending pointer travel. Idle ticks and local cursor corrections emit none. The authenticated connection supplies session identity. Use network byte order and no NVW1 header.
@@ -313,6 +315,7 @@ Every input or motion body starts with grantToken u64, geometryGeneration u64 an
 | 4 | motion | x u32, y u32 | Absolute millionths of width and height, both 0–1,000,000 inclusive |
 | 5 | motion | x i64, y i64 | Cumulative relative pointer motion in 1/64 point units |
 | 6 | motion | x i64, y i64 | Cumulative scroll deltas in 1/64 pixel units |
+| 7 | input | version u8, operation u8, operation fields | [Negotiated trackpad](#trackpad-version-1) on the reliable input stream |
 
 The content origin is top left. Before sending absolute input, invert the local aspect fit, zoom, pan and rotation, and reject taps outside content. The host maps normalized coordinates to the selected display’s global point bounds. Round the cumulative position on each channel, preserving fractional remainders locally. For each cumulative channel subtract the previous accepted totals independently. Each total must have magnitude at most 2⁴² and each increment at most 1,048,576 fixed-point units. Intermediate motion can be superseded by newer totals. Absolute motion is latest-wins. Preserve transition ordering around a click, drag, key or text operation.
 
@@ -324,7 +327,29 @@ The Mac viewer sends a fitted absolute position before either pointer button goe
 
 The [shared viewport](Core/nearview-core/src/viewport.rs) works in local points or dp. Fit the coded width and height by the smaller screen-to-video ratio, then multiply by a zoom clamped to 1–4. Each pan axis is limited to half the positive excess of the scaled picture over its viewport. Keep a pinched point under the moving centroid subject to those bounds. Subtract the resulting origin and divide by the displayed size to project a Touch position. Reject taps outside the canvas or in a letterbox bar.
 
-Trackpad motion uses action 5. Multiply each delta by the Mac logical width divided by the displayed picture width, the local sensitivity (default 1) and `1 + 0.35 × min(2, distance / max(1, elapsed_ms))`. Use the coded width when an older peer has no inventory. Two-finger scrolling uses action 6 with its own accumulator. A double-tap drag, physical key or sticky modifier owns a reliable down/up transition. Any local cancellation releases the held state. An independent host cutoff remains mandatory on transport loss.
+Trackpad motion uses action 5. Multiply each delta by the Mac logical width divided by the displayed picture width, the local sensitivity (default 1) and `1 + 0.35 × min(2, distance / max(1, elapsed_ms))`. Use the coded width when an older peer has no inventory. Legacy scrolling uses action 6 with its own accumulator. Negotiated finger scrolling uses action 7 at every local zoom. A double-tap drag, physical key or sticky modifier owns a reliable down/up transition. Any local cancellation releases the held state. An independent host cutoff remains mandatory on transport loss.
+
+### Trackpad version 1
+
+The [codec and mapper](Core/nearview-core/src/trackpad.rs) require version 1, the exact field count and network byte order. A complete action including the leading 7 occupies 3–13 bytes after the token and geometry. Each phase and direction is one byte. Began, Changed, Ended, Cancelled and Momentum use 1 through 5 respectively. Only scrolling accepts Momentum. Left is 1 and Right is 2.
+
+| Operation | Fields | Meaning |
+|---:|---|---|
+| 1 | phase, natural bool, dx i32, dy i32 | Relative scroll in 1/64 pixel units, at most 4096 pixels per axis |
+| 2 | phase, log scale delta i32, velocity i32 | Natural log ratio in millionths, bounded to ±500000, and rate in thousandths per second, bounded to ±32000 |
+| 3, 4 | none | Secondary or middle click |
+| 5 | phase | Primary drag. Existing action 5 motion carries pointer displacement |
+| 6 | direction | Switch space |
+| 7 | direction, phase | Step the window switcher, commit on lift or dismiss on cancel |
+| 8, 9 | none | Show all windows or the platform’s downward action |
+| 10 | direction | Switch virtual desktop |
+| 11, 12 | none | Show desktop or notification center |
+| 13 | side u8 | Windows Snap left, right or maximize (1, 2 or 3) |
+| 14 | none | System search |
+
+A continuous operation opens once. Only a matching continuation or termination can advance it. Final scale, rate and scroll fields must be zero. Merge compatible adjacent changes with bounded addition, keeping momentum separate and the newest pinch rate. Never combine opposite pinch directions or cross an edge. Flush pending motion before discrete input. The 25-byte pointer datagram and its reliable repair fence still order drag travel against down and up.
+
+The per-grant mapper stages the entire sequence against a held-input ledger. The host checks the lease again at execution and records each actual press before posting. A failed post or authority cutoff releases outstanding controls and clears phase state. A switcher cancellation sends Escape before lifting the modifier when the grant remains valid. A revoked session can only release held input.
 
 ## Cross-platform viewers
 

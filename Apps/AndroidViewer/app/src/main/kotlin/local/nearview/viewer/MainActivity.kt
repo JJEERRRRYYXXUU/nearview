@@ -730,7 +730,10 @@ class MainActivity : ComponentActivity() {
             is SessionEvent.Access -> page.reflect(value)
             is SessionEvent.Cursor -> page.reconcile(value)
             is SessionEvent.Configure -> page.dimensions(value)
-            is SessionEvent.Pipeline -> page.pipeline(value, job.decodeUs, job.stale)
+            is SessionEvent.Pipeline -> {
+                page.trackpadSupport(job.trackpadHost)
+                page.pipeline(value, job.decodeUs, job.stale)
+            }
             is SessionEvent.Path -> {
                 val measured = value.active?.route ?: if (!value.wan) PeerRoute.LAN else null
                 measured?.let { rememberRoute(target, it) }

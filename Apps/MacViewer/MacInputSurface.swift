@@ -10,11 +10,13 @@ struct MacInputSurface: NSViewRepresentable {
     let input: MacRemoteInput
     let dimensions: Geometry
     let localControls: [CGRect]
+    @Binding var localViewport: Viewport?
     let fps: () -> Int
     let failure: () -> Void
 
     func makeNSView(context: Context) -> Responder {
         let view = Responder()
+        view.allowedTouchTypes = [.indirect]
         view.configure(self)
         return view
     }
@@ -69,9 +71,12 @@ struct MacInputSurface: NSViewRepresentable {
             area = next
         }
         private func target(_ event: NSEvent) -> ContentPoint? {
-            guard enabled, let configuration, let window, window === event.window,
-                  let projection = DesktopProjection(size: bounds.size, geometry: configuration.dimensions,
-                                                     scale: window.backingScaleFactor) else { return nil }
+            guard enabled, let configuration, let window, window === event.window else { return nil }
+            let crop = configuration.localViewport.flatMap { view in
+                view.size == bounds.size && view.geometry == configuration.dimensions ? view.frame : nil
+            }
+            guard let projection = DesktopProjection(size: bounds.size, geometry: configuration.dimensions,
+                                                     scale: window.backingScaleFactor, content: crop) else { return nil }
             return projection.project(convert(event.locationInWindow, from: nil), excluding: configuration.localControls)
         }
         private func check(_ sent: Bool) {
@@ -79,6 +84,7 @@ struct MacInputSurface: NSViewRepresentable {
             DispatchQueue.main.async { configuration.failure() }
         }
         @objc private func release() {
+            multi = false
             flush?.cancel()
             flush = nil
             pointer = PointerFrames()
@@ -122,6 +128,7 @@ struct MacInputSurface: NSViewRepresentable {
             if event.buttonNumber == 2 { position(event) } else { super.otherMouseDragged(with: event) }
         }
         private func mouse(_ event: NSEvent, _ id: ButtonID, down: Bool) {
+            cancelContacts()
             guard enabled, let configuration else { release(); return }
             let point = target(event)
             if down {
@@ -145,24 +152,96 @@ struct MacInputSurface: NSViewRepresentable {
         override func otherMouseUp(with event: NSEvent) {
             if event.buttonNumber == 2 { mouse(event, .middle, down: false) } else { super.otherMouseUp(with: event) }
         }
-        override func scrollWheel(with event: NSEvent) {
-            guard let point = target(event), let configuration else { return }
-            if event.phase == .began || event.phase.isEmpty && event.momentumPhase.isEmpty {
+        private var settings = TrackpadPreferences.read()
+        private var multi = false
+        private func cancelContacts() {
+            multi = false
+            if let input = configuration?.input { check(input.finishGesture(cancelled: true)) }
+        }
+        private func touches(_ event: NSEvent, began: Bool) {
+            guard let input = configuration?.input, input.gesturePlatform != nil, enabled,
+                  window?.firstResponder === self, NSEvent.pressedMouseButtons == 0 else {
+                cancelContacts()
+                return
+            }
+            let contacts = event.touches(matching: .touching, in: self)
+            guard (3...4).contains(contacts.count) else {
+                if multi { cancelContacts() }
+                return
+            }
+            if began {
+                guard target(event) != nil else { cancelContacts(); return }
+                sendPending(edge: true)
+                if !multi { settings = .read() }
+                multi = true
+            }
+            guard multi else { return }
+            let points = contacts.map { touch in
+                let p = touch.normalizedPosition
+                return CGPoint(x: p.x * touch.deviceSize.width, y: (1 - p.y) * touch.deviceSize.height)
+            }
+            check(input.indirect(points, began: began, at: event.timestamp, preferences: settings))
+        }
+        override func touchesBegan(with event: NSEvent) { touches(event, began: true) }
+        override func touchesMoved(with event: NSEvent) { touches(event, began: false) }
+        override func touchesEnded(with event: NSEvent) {
+            guard multi, let input = configuration?.input else { return }
+            multi = false
+            check(input.finishGesture(at: event.timestamp, cancelled: !enabled))
+        }
+        override func touchesCancelled(with event: NSEvent) { cancelContacts() }
+        override func magnify(with event: NSEvent) {
+            guard !multi, let configuration, let point = target(event), enabled,
+                  NSEvent.pressedMouseButtons == 0, !event.phase.contains(.cancelled) else {
+                cancelContacts()
+                return
+            }
+            let input = configuration.input
+            if event.phase.contains(.began) {
+                cancelContacts()
+                settings = .read()
                 pointer.position(point)
                 sendPending(edge: true)
             }
-            let gain = event.hasPreciseScrollingDeltas ? 1.0 : 12.0
+            let factor = 1 + event.magnification
+            if settings.localPinch || input.gesturePlatform == nil {
+                guard let base = configuration.localViewport ??
+                    (try? Viewport(size: bounds.size, geometry: configuration.dimensions)),
+                      let view = try? base.adjusted(factor: factor, focus: convert(event.locationInWindow, from: nil),
+                                                   translation: .zero) else { return }
+                configuration.localViewport = view.zoom > 1 ? view : nil
+            } else {
+                check(input.magnify(by: factor, at: event.timestamp))
+                if event.phase.contains(.ended) || event.phase.isEmpty {
+                    check(input.finishGesture(at: event.timestamp))
+                }
+            }
+        }
+        override func smartMagnify(with event: NSEvent) {
+            if target(event) != nil { configuration?.localViewport = nil }
+        }
+        override func scrollWheel(with event: NSEvent) {
+            guard let point = target(event), let configuration, !configuration.input.inGesture else { return }
+            if event.phase == .began || event.phase.isEmpty && event.momentumPhase.isEmpty {
+                settings = .read()
+                pointer.position(point)
+                sendPending(edge: true)
+            }
+            let sign = event.isDirectionInvertedFromDevice == settings.natural ? 1.0 : -1.0
+            let gain = event.hasPreciseScrollingDeltas ? sign * settings.speed : 12.0
             configuration.input.scroll(x: event.scrollingDeltaX * gain, y: event.scrollingDeltaY * gain)
         }
         override func flagsChanged(with event: NSEvent) {
             guard enabled, window?.firstResponder === self, let input = configuration?.input,
                   let usage = MacKeyboard.usage(for: event.keyCode) else { return }
+            cancelContacts()
             sendPending(edge: true)
             check(input.flags(usage, event.modifierFlags))
         }
         private func sendKey(_ event: NSEvent, down: Bool) -> Bool {
             guard enabled, window?.firstResponder === self, let input = configuration?.input,
                   let usage = MacKeyboard.usage(for: event.keyCode) else { return false }
+            cancelContacts()
             if MacKeyboard.isLocal(event.keyCode, flags: event.modifierFlags) {
                 release()
                 return false

@@ -10,6 +10,7 @@ use crate::{
     pipeline::{Cursor, Movement, PointerDelivery, Sample, OFFER},
     quality::{Preset, Status},
     stats::Stats,
+    trackpad::{self, Trackpad},
     transport::{Identity, Route},
     wire::{capability as cap, Geometry, Kind, Packet},
     Error, Result,
@@ -100,6 +101,7 @@ pub enum Gesture {
     Chord(Vec<u16>),
     ReleaseHeld,
     Delta(f64, f64, bool),
+    Trackpad(Trackpad),
 }
 impl Gesture {
     fn pointer(&self) -> bool {
@@ -131,6 +133,7 @@ impl InputTask {
                 *y = (*y + dy).clamp(-16_384., 16_384.);
             }
             (Some(Gesture::Actions(a)), Gesture::Actions(b)) => a.clone_from(b),
+            (Some(Gesture::Trackpad(a)), Gesture::Trackpad(b)) => return Ok(a.merge(*b)),
             _ => return Ok(false),
         }
         Ok(true)
@@ -161,6 +164,7 @@ enum Command {
 struct Admission {
     epoch: AtomicU64,
     toggle: AtomicU64,
+    pad: AtomicU64,
     closed: AtomicBool,
 }
 
@@ -265,12 +269,18 @@ impl Viewer {
             Error::Transport
         })
     }
+    pub fn trackpad_host(&self) -> Option<crate::pairing::HostPlatform> {
+        trackpad::platform(self.admission.pad.load(SeqCst))
+    }
     pub fn input(&self, epoch: u64, gesture: Gesture) -> Result<()> {
         let mut pending = self.motion.lock().map_err(|_| Error::State)?;
         if epoch == 0 || self.admission.epoch.load(SeqCst) != epoch {
             return Err(Error::ViewOnly);
         }
-        let moving = gesture.pointer();
+        if matches!(gesture, Gesture::Trackpad(_)) && self.trackpad_host().is_none() {
+            return Err(Error::Unsupported);
+        }
+        let moving = gesture.pointer() || matches!(gesture,Gesture::Trackpad(g) if g.continuous());
         if moving {
             match &gesture {
                 Gesture::Delta(x, y, _) if !x.is_finite() || !y.is_finite() => {
@@ -702,12 +712,16 @@ impl Running {
                     return Ok(());
                 }
                 let moving = gesture.pointer();
-                let scrolling = matches!(gesture, Gesture::Delta(_, _, true));
+                let scrolling =
+                    matches!(gesture, Gesture::Delta(_, _, true) | Gesture::Trackpad(_));
                 let packets = match gesture {
                     Gesture::Delta(x, y, scroll) => self.input.delta(x, y, scroll),
                     Gesture::Actions(actions) => self.input.batch(&actions),
                     Gesture::Chord(keys) => self.input.chord(&keys),
                     Gesture::ReleaseHeld => self.input.release_held(),
+                    Gesture::Trackpad(g) => self
+                        .input
+                        .trackpad(trackpad::platform(self.admission.pad.load(SeqCst)), g),
                 };
                 // Invalid shortcuts have no partial effect. Return the real
                 // selection so a client cannot paint a held key speculatively.
@@ -799,7 +813,12 @@ impl Running {
             Kind::Pipeline if self.offered_pipeline => {
                 let sample = Sample::decode(&p.body)?;
                 self.datagrams &= sample.datagram;
-                if !self.pipeline {
+                let first = !self.pipeline;
+                if !first && trackpad::platform(p.id).is_some() {
+                    // Never change the approved shortcut mapping mid-session.
+                    let _ = self.admission.pad.compare_exchange(0, p.id, SeqCst, SeqCst);
+                }
+                if first {
                     self.pipeline = true;
                     self.middle_button = crate::pipeline::supports_middle_button(p.id);
                     if self.input.authorized() {
@@ -840,7 +859,7 @@ impl Running {
                     .send(&Packet::new(
                         Kind::Pipeline,
                         self.id,
-                        p.id,
+                        if first { trackpad::OFFER } else { p.id },
                         self.decoding.wire(),
                     )?)
                     .await?;

@@ -15,11 +15,14 @@ private final class ParityMouse: InputInjector {
     let reads = Locked([UInt64]())
     let clamped = Locked(false), ranOnMain = Locked(false), absolute = Locked(false)
     let keys = Locked([Bool]())
+    let scrolled = Locked(CGPoint.zero), zoomKeys = Locked([Bool]())
     func apply(_ event: Injection) -> Bool {
         if Thread.isMainThread { ranOnMain.withLock { $0 = true } }
         if case .move(let x, _) = event, !clamped.snapshot { position.withLock { $0 += x } }
         if case .absolute = event { absolute.withLock { $0 = true } }
         if case .key(225, let down) = event { keys.withLock { $0.append(down) } }
+        if case .scroll(let x, let y) = event { scrolled.withLock { $0.x += x; $0.y += y } }
+        if case .key(46, let down) = event { zoomKeys.withLock { $0.append(down) } }
         return true
     }
     func cursor(through: UInt32) -> CursorSample? {
@@ -176,7 +179,29 @@ extension VerificationTests {
         let startingRate = publisher.targetKbps
         let ticks = 90
         var phases = [ParityWindow](), pictures = [RawFrame]()
-        for name in ["view", "idle", "moving"] {
+        let pad = TrackpadContacts()
+        func trackpadTick(_ tick: Int) throws {
+            let lease = try #require(remote.lease)
+            let platform = try #require(remote.trackpadPlatform)
+            let time = Double(tick) / 60
+            let start = tick == 1 || tick == 61
+            let x = tick <= 60 ? Double(tick) : 0
+            let y = tick <= 60 ? Double(tick * 5) : 0
+            let r = tick <= 60 ? 40 : 40 + Double(tick - 60) / 2
+            if start {
+                _ = pad.begin([CGPoint(x: -40, y: 0), CGPoint(x: 40, y: 0)], time: time - 1.0 / 60,
+                              preferences: .init(), platform: platform, reduceMotion: true)
+            }
+            var effects = pad.move([CGPoint(x: x - r, y: y), CGPoint(x: x + r, y: y)], time: time)
+            if tick == 60 || tick == ticks { effects += pad.end(time: time) }
+            for effect in effects {
+                guard case .send(let payload, _) = effect else { throw Fault.malformed }
+                try #require(remote.trackpad(payload, expected: lease))
+            }
+        }
+        // Repeat the same moving source timeline in the View Only control.
+        // Exercise the actual recognizer, fenced stream and host input queue.
+        for name in ["view", "idle", "moving", "trackpad"] {
             let moves = channel.offered.snapshot, reads = sink.reads.snapshot.count
             let feedback = channel.cursorPackets.snapshot
             widths.withLock { $0.removeAll() }
@@ -189,6 +214,7 @@ extension VerificationTests {
                 let now = Mono.ns
                 if next > now { try await Task.sleep(nanoseconds: next - now) }
                 if approve && name == "moving" { remote.delta(x: 1, y: 0) }
+                if approve && name == "trackpad" { try trackpadTick(n) }
                 minimum = min(minimum, publisher.targetKbps)
             }
             #expect(remote.interactive == (approve && name != "view"))
@@ -199,7 +225,14 @@ extension VerificationTests {
                                        cursorPackets: channel.cursorPackets.snapshot - feedback, widths: widths.snapshot))
         }
         desktop.source.freeze(true)
-        if approve { try await until("parity final move") { sink.position.snapshot == Double(ticks) } }
+        if approve {
+            try await until("parity final move and trackpad") {
+                sink.position.snapshot == Double(ticks) && sink.scrolled.snapshot == CGPoint(x: 60, y: 300)
+                    && sink.zoomKeys.snapshot == [true, false, true, false]
+            }
+        } else {
+            #expect(sink.scrolled.snapshot == .zero && sink.zoomKeys.snapshot.isEmpty)
+        }
         try await until("parity drain") { publisher.pending == 0 && tx.total(.videoIdle) > 0 }
         let syncs = channel.syncs.snapshot, sizes = channel.pictureBytes.snapshot
         let ids = Set(syncs)
@@ -214,7 +247,7 @@ extension VerificationTests {
         #expect(startingRate == 7000)
         #expect(channel.configs.snapshot == initialConfigs)
         #expect(ids.count == initialSyncs)
-        let expectedCounts = [0, 0, approve ? ticks : 0]
+        let expectedCounts = [0, 0, approve ? ticks : 0, 0]
         #expect(phases.map(\.datagrams) == expectedCounts)
         #expect(phases[1].cursorReads == 0 && phases[1].cursorPackets == 0)
         if approve { #expect((1...30).contains(phases[2].cursorReads)) }

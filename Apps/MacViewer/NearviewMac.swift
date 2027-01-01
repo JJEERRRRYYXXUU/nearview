@@ -34,6 +34,11 @@ import TransportCore
     @Published var offerInput = false
     @Published var chrome = DesktopChrome()
     @Published var showOptions = false
+    @Published var showGestures = false
+    var gesturePlatform: HostPlatform {
+        actions?.trackpadPlatform.flatMap(HostPlatform.init(rawValue:)) ?? activePairing?.savedPlatform ?? .unknown
+    }
+    var supportsGestures: Bool { actions?.trackpadPlatform != nil }
     @Published private(set) var route: TransportRoute?
     @Published private(set) var input: MacRemoteInput?
     private var watcher: NWPathMonitor?
@@ -602,12 +607,19 @@ struct MacViewer: View {
         case .settings:
             DesktopSheet("Settings", symbol: "gearshape") {
                 DesktopSegments("Settings", selection: $settingsSection, choices: [
-                    ("Connection", "network", 0), ("Video", "display", 1)
+                    ("Connection", "network", 0), ("Video", "display", 1), ("Gestures", "hand.draw", 2)
                 ])
                 if settingsSection == 0 {
                     network
                     if pairing.direct { DesktopRelaySettings(pairing) }
                     else { addressEditor }
+                } else if settingsSection == 2 {
+                    DesktopCard {
+                        VStack(alignment: .leading, spacing: 12) {
+                            Text("Trackpad Gestures").font(.headline)
+                            TrackpadSettings(platform: pairing.savedPlatform)
+                        }
+                    }
                 } else {
                     DesktopCard {
                         VStack(alignment: .leading, spacing: 14) {
@@ -687,24 +699,33 @@ struct MacSession: View {
     @Environment(\.accessibilityReduceTransparency) private var opaqueControls
     @State private var localControls = [CGRect]()
     @FocusState private var toolbarFocused: Bool
+    @State private var localViewport: Viewport?
 
     var body: some View {
-        VideoSurface(mailbox: mailbox, path: model.path, trace: trace, settings: model.presentation,
-                     coded: dimensions) {
-            guard model.receiver?.mailbox === mailbox, model.geometry == dimensions else { return }
-            model.disconnect()
-            model.error = "Rendering failed. Choose AVFoundation and reconnect."
-        }
-        .id(dimensions.generation)
-        .frame(maxWidth: .infinity, maxHeight: .infinity).background(NearviewStyle.canvas)
-        .overlay {
-            if model.interactive, let input = model.input, !model.showOptions {
-                MacInputSurface(input: input, dimensions: dimensions, localControls: localControls,
-                                fps: { model.receiver?.pointerFPS ?? 60 }) {
-                    guard model.input === input, model.geometry == dimensions else { return }
-                    model.disconnect()
+        GeometryReader { area in
+            let crop = localViewport.flatMap { view in
+                view.geometry == dimensions && view.size == area.size && model.interactive ? view.frame : nil
+            }
+            VideoSurface(mailbox: mailbox, path: model.path, trace: trace, settings: model.presentation,
+                         coded: dimensions, contentFrame: crop) {
+                guard model.receiver?.mailbox === mailbox, model.geometry == dimensions else { return }
+                model.disconnect()
+                model.error = "Rendering failed. Choose AVFoundation and reconnect."
+            }
+            .id(dimensions.generation)
+            .frame(maxWidth: .infinity, maxHeight: .infinity).background(NearviewStyle.canvas)
+            .overlay {
+                if model.interactive, let input = model.input, !model.showOptions, !model.showGestures {
+                    MacInputSurface(input: input, dimensions: dimensions, localControls: localControls,
+                                    localViewport: $localViewport, fps: { model.receiver?.pointerFPS ?? 60 }) {
+                        guard model.input === input, model.geometry == dimensions else { return }
+                        model.disconnect()
+                    }
                 }
             }
+            .onChange(of: area.size) { _, _ in localViewport = nil }
+            .onChange(of: dimensions) { _, _ in localViewport = nil }
+            .onChange(of: model.interactive) { _, live in if !live { localViewport = nil } }
         }
         .overlay(alignment: .top) {
             GeometryReader { space in
@@ -743,6 +764,22 @@ struct MacSession: View {
             }
         }
         .frame(minWidth: 480, minHeight: 320)
+        .sheet(isPresented: $model.showGestures, onDismiss: {
+            if !TrackpadPreferences.read().localPinch { localViewport = nil }
+        }) {
+            DesktopSheet("Trackpad Gestures", symbol: "hand.draw", height: 510) {
+                DesktopCard {
+                    VStack(alignment: .leading, spacing: 14) {
+                        if !model.offerInput {
+                            Label("View Only. Choose Control when connecting to use remote gestures.", systemImage: "eye")
+                                .foregroundStyle(NearviewStyle.studioDetail).fixedSize(horizontal: false, vertical: true)
+                        }
+                        TrackpadSettings(platform: model.gesturePlatform, guideFirst: true,
+                                         legacy: model.offerInput && !model.supportsGestures)
+                    }
+                }
+            }
+        }
         .onChange(of: toolbarFocused) { _, focused in
             if focused { model.releaseInput() }
             model.chrome.hold(.focus, focused)
@@ -899,6 +936,11 @@ private struct SessionOptionsButton: View {
                     Spacer()
                     Button("Done") { model.showOptions = false }.keyboardShortcut(.cancelAction)
                 }
+                Button {
+                    model.releaseInput()
+                    model.showOptions = false
+                    model.showGestures = true
+                } label: { Label("Gestures", systemImage: "hand.draw") }
                 ClipboardOptions(tools)
                 if tools.hasAudio {
                     Divider()

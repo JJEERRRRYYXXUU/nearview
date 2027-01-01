@@ -8,7 +8,7 @@ public enum RelayChoice: String, CaseIterable {
     case direct = "Direct only"
     case custom = "Custom Relays"
 
-    var explanation: String {
+    public var explanation: String {
         switch self {
         case .automatic:
             return
@@ -67,7 +67,11 @@ extension View {
 public struct RelayPicker: View {
     @State private var editing = false
     @ObservedObject var model: Pairing
-    public init(model: Pairing) { self.model = model }
+    private let showsExplanation: Bool
+    public init(model: Pairing, showsExplanation: Bool = true) {
+        self.model = model
+        self.showsExplanation = showsExplanation
+    }
     public var body: some View {
         VStack(alignment: .leading, spacing: 8) {
             #if os(iOS)
@@ -100,8 +104,10 @@ public struct RelayPicker: View {
                     .font(.callout).foregroundStyle(Color.nearviewDisconnect).fixedSize(
                         horizontal: false, vertical: true)
             }
-            Text(model.relay.explanation).font(.callout).foregroundStyle(Color.nearviewDetail)
-                .fixedSize(horizontal: false, vertical: true)
+            if showsExplanation {
+                Text(model.relay.explanation).font(.callout).foregroundStyle(Color.nearviewDetail)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
         }
     }
 }

@@ -22,11 +22,48 @@ private extension ButtonID {
     }
 }
 
+/// Quartz does not infer a double click for synthesized events. Both
+/// edges need the same count and movement must separate unrelated taps.
+struct ClickSequence {
+    private var last: (ButtonID, CGPoint, UInt64)?
+    private var active: [ButtonID: Int64] = [:]
+    mutating func count(button: ButtonID, down: Bool, location: CGPoint, now: UInt64) -> Int64 {
+        guard down else { return active.removeValue(forKey: button) ?? 1 }
+        let twice = last.map { key, point, time in
+            key == button && now >= time && now - time <= 400_000_000 &&
+                hypot(point.x - location.x, point.y - location.y) <= 4
+        } ?? false
+        last = twice ? nil : (button, location, now)
+        let count: Int64 = twice ? 2 : 1
+        active[button] = count
+        return count
+    }
+}
+
+enum MacGestureEvents {
+    static func keyFlags(_ usb: UInt16) -> CGEventFlags {
+        // Match the extended flags of the physical arrow and function keys.
+        if (79...82).contains(usb) { return [.maskNumericPad, .maskSecondaryFn] }
+        if (58...69).contains(usb) { return .maskSecondaryFn }
+        return []
+    }
+    static func scroll(source: CGEventSource, dx: Int32, dy: Int32) -> CGEvent? {
+        CGEvent(scrollWheelEvent2Source: source, units: .pixel, wheelCount: 2, wheel1: dy, wheel2: dx, wheel3: 0)
+    }
+    static func notifications(source: CGEventSource) -> (CGEvent, CGEvent)? {
+        guard let n = MacKeyboard.keyCode(for: 17),
+              let down = CGEvent(keyboardEventSource: source, virtualKey: n, keyDown: true),
+              let up = CGEvent(keyboardEventSource: source, virtualKey: n, keyDown: false) else { return nil }
+        return (down, up)
+    }
+}
+
 /// Only constructed for an explicitly selected display. The authorized host uses public Accessibility APIs.
 final class MacInputInjector: InputInjector {
     private let display: CGDirectDisplayID, bounds: CGRect
     private var modifiers = Set<UInt16>(), buttons = Set<ButtonID>()
     private var remainder = CGPoint.zero
+    private var clicks = ClickSequence()
     private var pointer: DisplayPointer
     private let source: CGEventSource
     private let consent: () -> Bool
@@ -55,8 +92,8 @@ final class MacInputInjector: InputInjector {
         }
         return flags
     }
-    private func post(_ event: CGEvent) -> Bool {
-        event.flags = flags
+    private func post(_ event: CGEvent, extra: CGEventFlags = []) -> Bool {
+        event.flags = flags.union(extra)
         event.setIntegerValueField(.eventSourceUserData, value: Self.marker)
         event.post(tap: .cghidEventTap)
         return true
@@ -101,7 +138,10 @@ final class MacInputInjector: InputInjector {
                 if down { modifiers.insert(usb) } else { modifiers.remove(usb) }
                 event.type = .flagsChanged
             }
-            return post(event)
+            return post(event, extra: MacGestureEvents.keyFlags(usb))
+        case .notificationCenter:
+            guard let events = MacGestureEvents.notifications(source: source) else { return false }
+            return post(events.0, extra: .maskSecondaryFn) && post(events.1, extra: .maskSecondaryFn)
         case .button(let button, let down):
             let type = button.clickEvent(down: down)
             guard let location = cursor(releasing: !down),
@@ -110,7 +150,8 @@ final class MacInputInjector: InputInjector {
                     mouseCursorPosition: location, mouseButton: button.mouseButton)
             else { return false }
             if down { buttons.insert(button) } else { buttons.remove(button) }
-            event.setIntegerValueField(.mouseEventClickState, value: 1)
+            let count = clicks.count(button: button, down: down, location: location, now: Mono.ns)
+            event.setIntegerValueField(.mouseEventClickState, value: count)
             guard post(event) else { return false }
             pointer.submitted(location, at: Mono.ns)
             return true
@@ -127,11 +168,8 @@ final class MacInputInjector: InputInjector {
             remainder.x -= CGFloat(x)
             remainder.y -= CGFloat(y)
             if x == 0 && y == 0 { return true }
-            guard
-                let event = CGEvent(
-                    scrollWheelEvent2Source: source, units: .pixel, wheelCount: 2, wheel1: y, wheel2: x, wheel3: 0),
-                let p = cursor()
-            else { return false }
+            guard let event = MacGestureEvents.scroll(source: source, dx: x, dy: y),
+                  let p = cursor() else { return false }
             event.location = p
             return post(event)
         case .text(let text):
@@ -472,7 +510,7 @@ public final class HostControl: @unchecked Sendable {
             return
         }
         if authority.receive(packet, now: Mono.ns, permitted: environment.permitted() && environment.console(),
-                             after: barrier) {
+                             after: barrier, trackpadEnabled: publisher?.supportsTrackpad == true) {
             if packet.kind != .heartbeat {
                 state.withLock { if $0.authority === authority { $0.applied = packet.id } }
             }

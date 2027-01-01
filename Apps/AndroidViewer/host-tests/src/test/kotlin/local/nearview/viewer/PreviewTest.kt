@@ -668,6 +668,135 @@ class PreviewTest {
         }
     }
 
+    @Test fun trackpadHomeSettingsPersistAndCancelDoesNotSave() {
+        withViewer { activity ->
+            val view = home(Ui(activity), directMac)
+            attach(view, 390, 820)
+            control("Settings and relays").performClick()
+            compose.onNodeWithText("Trackpad Gestures").performScrollTo().performClick()
+            compose.onNodeWithText("Natural Scrolling").performScrollTo().performClick()
+            control("Close settings").performScrollTo().performClick()
+            assertTrue(TrackpadPreferences.read(activity).natural)
+            control("Settings and relays").performClick()
+            compose.onNodeWithText("Trackpad Gestures").performScrollTo().performClick()
+            compose.onNodeWithText("Natural Scrolling").performScrollTo().performClick()
+            control("2-Finger Pinch").performScrollTo().performClick()
+            click("Zoom Tablet Screen")
+            control("Trackpad Speed").performScrollTo().performSemanticsAction(
+                androidx.compose.ui.semantics.SemanticsActions.SetProgress
+            ) { it(0.7f) }
+            compose.onNodeWithText("Save").performScrollTo().performClick()
+            val settings = TrackpadPreferences.read(activity)
+            assertFalse(settings.natural)
+            assertTrue(settings.localPinch)
+            assertEquals(0.7f, settings.speed, 0.001f)
+        }
+    }
+
+    @Config(shadows = [PlatformSurface::class])
+    @Test fun trackpadGuidesStripAndFingerRoutingKeepTheSameSurface() {
+        withViewer { activity ->
+            for (host in listOf(HostPlatform.MACOS, HostPlatform.WINDOWS)) {
+                val windows = host == HostPlatform.WINDOWS
+                val width = if (windows) 860 else 390
+                val height = if (windows) 700 else 820
+                val calls = mutableListOf<String>()
+                val packets = mutableListOf<ByteArray>()
+                val session = Proxy.newProxyInstance(javaClass.classLoader, arrayOf(SessionInterface::class.java)) { _, method, args ->
+                    val name = method.name.substringBefore('-')
+                    calls += name
+                    if (name == "trackpadInput") packets += args.last() as ByteArray
+                    null
+                } as SessionInterface
+                val page = SessionScreen(Ui(activity), {}, {}, {}, { fail(it) })
+                page.attached(Controls(session), SessionEvent.Connected(2476u, 1600u, 1u, true, true))
+                page.trackpadSupport(host)
+                page.reflect(SessionEvent.Access(7u, emptyList(), false, true))
+                val surface = page.screen.holder.surface
+                attach(page.root, width, height)
+                fun pinned() {
+                    assertSame(surface, page.screen.holder.surface)
+                    assertEquals(width, page.screen.measuredWidth)
+                    assertEquals(height, page.screen.measuredHeight)
+                }
+                var clock = android.os.SystemClock.uptimeMillis()
+                fun touch(action: Int, n: Int, dx: Int = 0) {
+                    clock += 15
+                    val ids = Array(n) { MotionEvent.PointerProperties().apply { id = it; toolType = MotionEvent.TOOL_TYPE_FINGER } }
+                    val coords = Array(n) { MotionEvent.PointerCoords().apply { x = 80f + 60f * it + dx; y = 210f } }
+                    val event = MotionEvent.obtain(0L, clock, action, n, ids, coords, 0, 0, 1f, 1f, 0, 0,
+                        InputDevice.SOURCE_TOUCHSCREEN, 0)
+                    // Once More owns the stage, even a trailing system cancel
+                    // is declined. Opening it must have released the drag already.
+                    try { assertEquals(action != MotionEvent.ACTION_CANCEL, page.root.dispatchTouchEvent(event)) }
+                    finally { event.recycle() }
+                }
+                for (count in 1..4) {
+                    touch(MotionEvent.ACTION_DOWN, 1)
+                    for (i in 2..count) touch(MotionEvent.ACTION_POINTER_DOWN or ((i - 1) shl 8), i)
+                    for (i in count downTo 2) touch(MotionEvent.ACTION_POINTER_UP or ((i - 1) shl 8), i)
+                    touch(MotionEvent.ACTION_UP, 1)
+                }
+                assertEquals(1, calls.count { it == "pointerClick" })
+                assertEquals(3, packets.size)
+                local.nearview.core.PadMapper(host.field).use { mapper ->
+                    val clicks = packets.flatMap { mapper.translate(it) }.filterIsInstance<local.nearview.core.PadOperation.Button>()
+                    assertEquals(listOf(2, 2, 3, 3), clicks.map { it.number.toInt() })
+                    assertTrue(mapper.reset().isEmpty())
+                }
+                assertFalse(page.keyboardOpen)
+                packets.clear()
+                touch(MotionEvent.ACTION_DOWN, 1)
+                touch(MotionEvent.ACTION_UP, 1)
+                touch(MotionEvent.ACTION_DOWN, 1)
+                touch(MotionEvent.ACTION_MOVE, 1, 25)
+                control("More controls").performClick()
+                local.nearview.core.PadMapper(host.field).use { mapper ->
+                    assertEquals(listOf(local.nearview.core.PadOperation.Button(1u, true),
+                        local.nearview.core.PadOperation.Button(1u, false)), packets.flatMap { mapper.translate(it) })
+                    assertTrue(mapper.reset().isEmpty())
+                }
+                touch(MotionEvent.ACTION_CANCEL, 1)
+                assertEquals(2, packets.size)
+                compose.onNodeWithText("Gestures").performScrollTo().assertHeightIsAtLeast(48.dp).performClick()
+                compose.onNodeWithText("Trackpad Gestures").assertIsDisplayed()
+                compose.onNodeWithText(host.title).assertIsDisplayed()
+                compose.onAllNodesWithText(if (windows) "Task View" else "Mission Control", substring = true)
+                    .assertCountEquals(2)
+                capture(page.root, width, height, "gestures-" + host.field)
+                pinned()
+                val was = page.preferences.natural
+                compose.onNodeWithText("Natural Scrolling").performScrollTo().performClick()
+                assertEquals(!was, TrackpadPreferences.read(activity).natural)
+                control("3-Finger Swipe Left/Right").performScrollTo().assertIsDisplayed()
+                capture(page.root, width, height, "gesture-options-" + host.field)
+                control("Close menu").performClick()
+                control("Keyboard").performClick()
+                attach(page.root, width, height)
+                if (windows) {
+                    for (key in listOf("Win", "Alt", "Ctrl")) control("$key, tap once").assertExists()
+                    for (key in listOf("Snap Left", "Snap Right", "Task View", "Copy", "Paste", "Undo")) {
+                        compose.onNodeWithText(key).assertHasClickAction()
+                    }
+                    click("Snap Left")
+                    assertEquals("trackpadInput", calls.last())
+                    assertArrayEquals(byteArrayOf(7, 1, 13, 1), packets.last())
+                    click("Task View")
+                    assertArrayEquals(byteArrayOf(7, 1, 8), packets.last())
+                    click("Copy")
+                    assertEquals("chord", calls.last())
+                    capture(page.root, width, height, "windows-keyboard")
+                } else {
+                    control("Command, tap once").assertExists()
+                    compose.onNodeWithText("Snap Left").assertDoesNotExist()
+                }
+                pinned()
+                control("Dismiss keyboard").performClick()
+                page.end()
+            }
+        }
+    }
+
     @Test fun moreShowsAvailableToolsAndClipboardRequiresAnExplicitDraftAndSend() {
         withViewer { activity ->
             val sent = mutableListOf<String>()

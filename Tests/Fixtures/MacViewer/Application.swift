@@ -86,6 +86,18 @@ import TransportCore
                     guard let panel = NSApp.windows.first(where: { $0.isSheet && $0.isVisible }),
                           let view = panel.contentView else { exit(66) }
                     Preview.write(view, name: file)
+                    if label == "Settings", CommandLine.arguments.contains("--gestures") {
+                        let area = panel.contentLayoutRect
+                        if let tab = Preview.localControl("Gestures", in: panel) {
+                            let frame = panel.convertFromScreen(tab.accessibilityFrame())
+                            await Preview.click(NSPoint(x: frame.midX, y: frame.midY), in: panel)
+                        } else {
+                            await Preview.click(NSPoint(x: area.maxX - 108, y: area.maxY - 88), in: panel)
+                        }
+                        try? await Task.sleep(for: .milliseconds(250))
+                        Preview.write(view, name: "trackpad-settings")
+                        _ = Preview.localControl("Natural Scrolling", in: panel)
+                    }
                     guard let escape = NSEvent.keyEvent(
                         with: .keyDown, location: .zero, modifierFlags: [],
                         timestamp: ProcessInfo.processInfo.systemUptime,
@@ -173,6 +185,20 @@ import TransportCore
                 verifyDrawable(window, "popover")
                 model.showOptions = false
                 try? await Task.sleep(for: .milliseconds(300))
+                if CommandLine.arguments.contains("--gestures") {
+                    model.showGestures = true
+                    try? await Task.sleep(for: .milliseconds(500))
+                    guard let panel = window.attachedSheet, let view = panel.contentView else { exit(69) }
+                    Preview.write(view, name: "viewer-trackpad-guide")
+                    verifyDrawable(window, "gesture guide")
+                    guard let escape = NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [],
+                        timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: panel.windowNumber, context: nil,
+                        characters: "\u{1B}", charactersIgnoringModifiers: "\u{1B}", isARepeat: false, keyCode: 53)
+                    else { exit(70) }
+                    _ = panel.performKeyEquivalent(with: escape)
+                    try? await Task.sleep(for: .milliseconds(420))
+                    guard !model.showGestures, !panel.isVisible, model.receiver?.session == session else { exit(71) }
+                }
             }
             if CommandLine.arguments.contains("--pacing") {
                 let cadence = FixtureCadence()

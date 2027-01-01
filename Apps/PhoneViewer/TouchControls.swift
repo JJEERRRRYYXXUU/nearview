@@ -114,6 +114,11 @@ struct PhoneDockLayout {
         mode = control == nil ? .trackpad : layout?.mode ?? .trackpad
     }
     var lease: RemoteController.Lease? { remote?.lease }
+    var gesturePlatform: String? { remote?.trackpadPlatform }
+    func sendGesture(_ data: Data, expected: RemoteController.Lease) -> Bool {
+        guard !editingLocally, let remote, remote.lease == expected else { return false }
+        return remote.trackpad(data, expected: expected)
+    }
     func openKeyboard() {
         guard !editingLocally, !keyboardOpen, let remote, let session = TypingSession(remote), let pad else { return }
         pad.commitFieldTap()
@@ -122,6 +127,7 @@ struct PhoneDockLayout {
         pad.openKeyboard(session)
     }
     func toggleKeyboard() {
+        pad?.cancelTrackpad()
         if keyboardOpen { pad?.dismissKeyboard() } else { openKeyboard() }
     }
     func releaseLocal() {
@@ -129,6 +135,7 @@ struct PhoneDockLayout {
         releasePhysicalKeys()
     }
     private func releasePhysicalKeys() {
+        pad?.cancelTrackpad()
         pad?.cancelTap()
         pad?.flush()
         for action in held.release() { remote?.submit(action) }
@@ -141,6 +148,7 @@ struct PhoneDockLayout {
         if dragging { dragging = false }
     }
     func toggle(_ usb: UInt16) {
+        pad?.cancelTrackpad()
         pad?.flush()
         guard !editingLocally else { return }
         let down = !sticky.contains(usb)
@@ -159,11 +167,13 @@ struct PhoneDockLayout {
         managing = true
     }
     func tapKey(_ key: UInt16) {
+        pad?.cancelTrackpad()
         pad?.flush()
         guard !editingLocally, !dragging, !deviceDragging, showDev else { return }
         hint = keys.tap(key, physical: physical, remote: remote) ? "" : "Release held keys first."
     }
     func run(_ macro: DevMacro) {
+        pad?.cancelTrackpad()
         pad?.flush()
         guard macro.valid, !editingLocally, !dragging, !deviceDragging, showDev else { return }
         hint = keys.perform(macro.action, physical: physical, remote: remote) ? "" : "Release held keys first."
@@ -176,6 +186,7 @@ struct PhoneDockLayout {
         handleKey(usage, flags: key.modifierFlags, down: down)
     }
     func handleKey(_ usb: UInt16, flags: UIKeyModifierFlags, down: Bool) {
+        pad?.cancelTrackpad()
         pad?.flush()
         guard !editingLocally, remote?.interactive == true, !keyboardOpen, RemoteAction.validUSB(usb) else {
             return
@@ -245,12 +256,14 @@ struct PhoneDockLayout {
     }
     var deviceDragging: Bool { !pointerButtons.isEmpty }
     func toggleDrag() {
+        pad?.cancelTrackpad()
         pad?.flush()
         guard !editingLocally, !keyboardOpen, !deviceDragging, let remote, remote.interactive, held.change(-1, down: !dragging) else { return }
         guard remote.submit(.button(.primary, !dragging)) else { releaseLocal(); return }
         dragging.toggle()
     }
     func click(secondary: Bool) {
+        pad?.cancelTrackpad()
         pad?.flush()
         guard !editingLocally, !deviceDragging else { return }
         guard !dragging else {
@@ -493,7 +506,13 @@ struct ControlPad: UIViewRepresentable {
         private var deviceScroll = false
         private var contacts = Set<UITouch>()
         private var lifted = [CGPoint]()
+        // Touch, inspection and older hosts retain the original local
+        // zoom recognizer. Exactly one path owns any group of contacts.
         private var gesture = MobileGesture()
+        private let precision = TrackpadContacts()
+        private var padLease: RemoteController.Lease?
+        private var preferences = TrackpadPreferences()
+        private var precisionActive = false
         private var ownsDrag = false
         private final class FrameTarget: NSObject {
             weak var pad: PadView?
@@ -519,6 +538,7 @@ struct ControlPad: UIViewRepresentable {
             clock?.isPaused = false
         }
         private func display(_ link: CADisplayLink) {
+            if precision.needsFrame { applyTrackpad(precision.frame(time: link.timestamp)) }
             flush(edge: false, at: UInt64(link.targetTimestamp * 1e9))
             let wasCorrecting = cursor.correcting
             cursor.step(reduceMotion: UIAccessibility.isReduceMotionEnabled)
@@ -535,9 +555,13 @@ struct ControlPad: UIViewRepresentable {
                 }
             }
             paint()
-            link.isPaused = !frames.pending && !cursor.correcting && targetPan == nil && retiring == nil
+            link.isPaused = !precision.needsFrame && !frames.pending && !cursor.correcting && targetPan == nil && retiring == nil
         }
         func flush(edge: Bool = true, at now: UInt64 = Mono.ns) {
+            if let padLease, padLease != input.lease {
+                frames = PointerFrames()
+                return
+            }
             guard mode != .inspect, let action = frames.take(at: now, fps: input.pointerFPS(), edge: edge) else { return }
             switch action {
             case .absolute(let point): input.sendPosition(point)
@@ -688,6 +712,9 @@ struct ControlPad: UIViewRepresentable {
                 if buttons == 0 { input.releaseDeviceButtons() }
                 return
             }
+            // A mouse, trackpad wheel or Pencil takes over from touch inertia.
+            // End that phase before a hardware edge can cross the same grant.
+            if padLease != nil { cancelTrackpad() }
             let target = try? viewport.content(at: point)
             if !nativePointerVisible {
                 cancelTap()
@@ -734,7 +761,8 @@ struct ControlPad: UIViewRepresentable {
                         resolveTap(point, secondary: secondary)
                     }
                 case .move(let delta, let elapsed):
-                    if let scaled = try? viewport.trackpad(delta, elapsedMS: elapsed, logicalWidth: logicalWidth) {
+                    if let scaled = try? viewport.trackpad(delta, elapsedMS: elapsed, logicalWidth: logicalWidth,
+                                                            sensitivity: preferences.speed) {
                         frames.move(scaled)
                         cursor.move(scaled, logicalWidth: logicalWidth,
                                     logicalHeight: logicalWidth * viewport.geometry.height / max(viewport.geometry.width, 1))
@@ -815,7 +843,48 @@ struct ControlPad: UIViewRepresentable {
             let current = contacts.map { $0.location(in: self) }
             return lifted.isEmpty ? current : current + lifted
         }
+        private func applyTrackpad(_ effects: [TrackpadContacts.Effect]) {
+            guard let lease = padLease, lease == input.lease, mode == .trackpad else {
+                frames = PointerFrames()
+                _ = precision.cancel()
+                precisionActive = false
+                padLease = nil
+                return
+            }
+            for effect in effects {
+                guard lease == input.lease else { break }
+                switch effect {
+                case .move(let delta, let elapsed):
+                    apply([.move(delta, milliseconds: elapsed)])
+                case .click:
+                    input.click(at: nil, secondary: false, expected: lease)
+                case .keyboard:
+                    input.toggleKeyboard()
+                case .zoom(let factor, let focus, let offset):
+                    apply([.pan(factor: factor, focus: focus, offset: offset)])
+                case .send(let data, let haptic):
+                    flush()
+                    if input.sendGesture(data, expected: lease), haptic {
+                        UIImpactFeedbackGenerator(style: .light).impactOccurred(intensity: 0.6)
+                    }
+                }
+            }
+            if precision.needsFrame { wake() }
+        }
+        func cancelTrackpad() {
+            guard padLease != nil else { return }
+            let wasActive = precisionActive
+            precisionActive = false
+            flush()
+            applyTrackpad(precision.cancel())
+            padLease = nil
+            if wasActive {
+                contacts.removeAll()
+                lifted.removeAll()
+            }
+        }
         func cancel() {
+            cancelTrackpad()
             cancelTap()
             flush()
             deviceScroll = false
@@ -828,6 +897,7 @@ struct ControlPad: UIViewRepresentable {
         override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent?) {
             if let touch = touches.first(where: { $0.type == .indirectPointer || $0.type == .pencil }) {
                 guard pointingTouch == nil, contacts.isEmpty else { return }
+                cancelTrackpad()
                 pointingTouch = touch
                 let mask = touch.type == .pencil ? 1 : Int(event?.buttonMask.rawValue ?? 0)
                 devicePointer(at: touch.location(in: self), buttons: mask == 0 ? 1 : mask)
@@ -835,10 +905,35 @@ struct ControlPad: UIViewRepresentable {
             }
             guard pointingTouch == nil else { return }
             if nativePointerVisible { flush(); nativePointerVisible = false; paint() }
+            let first = contacts.isEmpty
+            // After the first lift we stop tracking the entire chord. A new
+            // finger landing while a survivor is still on this view cannot
+            // turn the tail of a swipe into a fresh click or drag.
+            if first, let current = event?.touches(for: self), current.contains(where: {
+                $0.type == .direct && !touches.contains($0) && $0.phase != .ended && $0.phase != .cancelled
+            }) { return }
             contacts.formUnion(touches)
-            guard lifted.isEmpty else { cancelTap(); apply(gesture.cancel()); return }
+            guard lifted.isEmpty else { cancelTap(); cancelTrackpad(); apply(gesture.cancel()); return }
+            let time = event?.timestamp ?? ProcessInfo.processInfo.systemUptime
+            if first {
+                preferences = .read()
+                if mode == .trackpad, input.gesturePlatform != nil, let lease = input.lease,
+                   !input.dragging, !input.deviceDragging {
+                    if padLease != lease { cancelTrackpad() }
+                    padLease = lease
+                    precisionActive = true
+                } else {
+                    cancelTrackpad()
+                }
+            }
+            if precisionActive, let platform = input.gesturePlatform {
+                cancelTap()
+                applyTrackpad(precision.begin(points, time: time, preferences: preferences, platform: platform,
+                                              reduceMotion: UIAccessibility.isReduceMotionEnabled))
+                return
+            }
             if contacts.count >= 3 { cancelTap() }
-            apply(gesture.begin(points, time: event?.timestamp ?? ProcessInfo.processInfo.systemUptime, mode: mode, zoomed: viewport.zoom > 1))
+            apply(gesture.begin(points, time: time, mode: mode, zoomed: viewport.zoom > 1))
         }
         override func touchesMoved(_ touches: Set<UITouch>, with event: UIEvent?) {
             if let touch = pointingTouch, touches.contains(touch) {
@@ -848,6 +943,10 @@ struct ControlPad: UIViewRepresentable {
                 return
             }
             guard !touches.isDisjoint(with: contacts) else { return }
+            if precisionActive {
+                applyTrackpad(precision.move(points, time: event?.timestamp ?? ProcessInfo.processInfo.systemUptime))
+                return
+            }
             let actions = gesture.move(points, time: event?.timestamp ?? ProcessInfo.processInfo.systemUptime)
             if !actions.isEmpty { cancelTap() }
             apply(actions)
@@ -861,6 +960,15 @@ struct ControlPad: UIViewRepresentable {
             guard !touches.isDisjoint(with: contacts) else { return }
             flush()
             let time = event?.timestamp ?? ProcessInfo.processInfo.systemUptime
+            if precisionActive {
+                // The first lift ends the whole gesture, including a held
+                // window switcher. A remaining finger cannot start a click.
+                precisionActive = false
+                applyTrackpad(precision.end(time: time))
+                contacts.removeAll()
+                lifted.removeAll()
+                return
+            }
             let chord = contacts.count + lifted.count >= 3
             if chord { apply(gesture.move(points, time: time)) }
             lifted.append(contentsOf: contacts.intersection(touches).map { $0.location(in: self) })

@@ -1,5 +1,7 @@
 package local.nearview.viewer
 
+import local.nearview.core.PadShortcut
+import local.nearview.core.padShortcut
 import local.nearview.core.Peer
 import local.nearview.core.SessionInterface
 import local.nearview.core.composeValid
@@ -105,7 +107,7 @@ internal class Macro(val label: String, val text: String = "", val key: Int = 0,
     }
 }
 
-internal data class Shortcut(val name: String, val usage: Int, val mods: List<Int>)
+internal data class Shortcut(val name: String, val usage: Int, val mods: List<Int>, val gesture: PadShortcut? = null)
 
 private val commandActions = listOf(
     Shortcut("Copy", 6, listOf(227)), Shortcut("Paste", 25, listOf(227)),
@@ -113,6 +115,14 @@ private val commandActions = listOf(
     Shortcut("Apps", 43, listOf(227)), Shortcut("Save", 22, listOf(227)),
     Shortcut("Cut", 27, listOf(227)), Shortcut("Redo", 29, listOf(227, 225)),
     Shortcut("All", 4, listOf(227)), Shortcut("Close", 26, listOf(227)),
+)
+private val windowsActions = listOf(
+    Shortcut("Snap Left", 80, listOf(227), PadShortcut.SNAP_LEFT),
+    Shortcut("Snap Right", 79, listOf(227), PadShortcut.SNAP_RIGHT),
+    Shortcut("Maximize", 82, listOf(227), PadShortcut.MAXIMIZE),
+    Shortcut("Task View", 43, listOf(227), PadShortcut.ALL_WINDOWS),
+    Shortcut("Copy", 6, listOf(224)), Shortcut("Paste", 25, listOf(224)), Shortcut("Undo", 29, listOf(224)),
+    Shortcut("Search", 22, listOf(227), PadShortcut.SEARCH), Shortcut("Apps", 43, listOf(226)),
 )
 private val controlActions = listOf('C', 'D', 'Z', 'L', 'R').map {
     Shortcut("^$it", 4 + (it - 'A'), listOf(224))
@@ -133,7 +143,9 @@ internal class Controls(private val session: SessionInterface) {
     private val latches = linkedMapOf<Int, Boolean>()
     private var lastTap: Pair<Int, Long>? = null
     val sticky get() = latches.toMap()
+    var trackpadHost: HostPlatform? = null
     val shortcuts: List<Shortcut> get() = when {
+        trackpadHost == HostPlatform.WINDOWS -> windowsActions.filter { it.mods.containsAll(latches.keys) }
         227 in latches -> commandActions.filter { it.mods.containsAll(latches.keys) }
         224 in latches -> controlActions.filter { it.mods.containsAll(latches.keys) }
         else -> emptyList()
@@ -223,7 +235,12 @@ internal class Controls(private val session: SessionInterface) {
 
     fun shortcut(action: Shortcut) = perform {
         require(action in shortcuts && physical.isEmpty())
-        session.chord(epoch, action.mods.map { it.toUShort() }, action.usage.toUShort())
+        if (action.gesture != null && latches.isEmpty() && held.isEmpty()) {
+            session.trackpadInput(epoch, padShortcut(action.gesture))
+        } else {
+            // Preserve ownership of a latched Win key when tapping Snap.
+            session.chord(epoch, action.mods.map { it.toUShort() }, action.usage.toUShort())
+        }
         consumeOnce()
     }
 
@@ -301,6 +318,11 @@ internal class Controls(private val session: SessionInterface) {
         } else if (!down && physical.remove(usage) && !borrowed.remove(usage)) {
             session.hardwareKey(epoch, usage.toUShort(), false)
         }
+    }
+
+    fun trackpad(payload: ByteArray, expected: ULong): Boolean {
+        if (trackpadHost == null || expected == 0uL || expected != epoch) return false
+        return perform { session.trackpadInput(epoch, payload) }
     }
 
     fun relativeClick(secondary: Boolean) = perform { session.pointerClick(epoch, secondary) }

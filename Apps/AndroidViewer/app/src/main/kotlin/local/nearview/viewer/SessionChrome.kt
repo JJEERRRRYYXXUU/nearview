@@ -12,6 +12,7 @@ import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.PressInteraction
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -48,6 +49,7 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
+import kotlin.math.roundToInt
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.collectLatest
 
@@ -316,10 +318,11 @@ private fun ScrollKeys(
 
 @Composable
 private fun DeveloperKeys(page: SessionScreen) {
+    val keyNames = if (page.windows) windowsModifiers else modifiers
     Surface(shape = RoundedCornerShape(20.dp), color = SessionColors.glass, contentColor = Color.White, border = hairline) {
         Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(4.dp)) {
             ScrollKeys(Modifier.weight(1f).padding(end = 6.dp)) {
-                for ((name, usage) in modifiers) {
+                for ((name, usage) in keyNames) {
                     val held = usage in page.held
                     Key(name, if (held) "$name held. Activate to release" else "Hold $name",
                         highlighted = held) { page.toggleKey(usage) }
@@ -327,7 +330,7 @@ private fun DeveloperKeys(page: SessionScreen) {
                 for ((name, usage) in specialKeys) Key(name, keyName(name)) { page.tapKey(usage) }
                 for (macro in page.macros) Key(macro.label, "Run " + macro.label) { page.runMacro(macro) }
             }
-            val held = modifiers.filterValues { it in page.held }.keys.joinToString(", ")
+            val held = keyNames.filterValues { it in page.held }.keys.joinToString(", ")
             if (page.held.isEmpty()) Key("Edit", "Edit macros", action = page::editMacros)
             else Key("Clear", "Release held keys, $held", highlighted = true, action = page::editMacros)
             ChromeButton({ page.expand(false) }) { Icon(Icons.Default.Close, "Hide developer keys") }
@@ -344,12 +347,13 @@ private fun BoxScope.SessionMenuPanel(page: SessionScreen, menu: SessionMenu, tw
         SessionMenu.DISPLAY -> "Display"
         SessionMenu.QUALITY -> "Quality"
         SessionMenu.CLIPBOARD -> "Clipboard"
+        SessionMenu.GESTURES -> "Trackpad Gestures"
     }
     Box(Modifier.matchParentSize().background(Color.Black.copy(alpha = .24f))
         .clickable(indication = null, interactionSource = remember { MutableInteractionSource() }) { page.openMenu(null) }
         .clearAndSetSemantics { })
     Surface(Modifier.align(Alignment.BottomEnd).padding(8.dp)
-        .widthIn(max = if (twoColumns) 680.dp else 368.dp).fillMaxWidth()
+        .widthIn(max = when { twoColumns -> 680.dp; menu == SessionMenu.GESTURES -> 480.dp; else -> 368.dp }).fillMaxWidth()
         .semantics { paneTitle = title },
         shape = RoundedCornerShape(26.dp), color = SessionColors.glass, contentColor = Color.White, border = hairline) {
         Column(Modifier.padding(horizontal = 12.dp, vertical = 8.dp)) {
@@ -375,6 +379,9 @@ private fun BoxScope.SessionMenuPanel(page: SessionScreen, menu: SessionMenu, tw
                         }
                         SessionMenu.DISPLAY -> Displays(page)
                         SessionMenu.QUALITY -> Quality(page)
+                        SessionMenu.GESTURES -> Box(Modifier.padding(horizontal = 8.dp)) {
+                            TrackpadPanel(page.trackpadHost, page.preferences, true, page::changePreferences)
+                        }
                         SessionMenu.CLIPBOARD -> {
                             Text(if (page.approved) {
                                 "Touch and hold in the draft to paste text from this device. Review it, then tap Send to type it on the host."
@@ -409,6 +416,7 @@ private fun MediaControls(page: SessionScreen) {
 
 @Composable
 private fun SessionTools(page: SessionScreen) {
+    MenuAction("Gestures", Glyph.TRACKPAD) { page.openMenu(SessionMenu.GESTURES) }
     MenuAction("Clipboard", Glyph.CLIPBOARD) { page.openMenu(SessionMenu.CLIPBOARD) }
     MenuAction("Stats", Glyph.STATS) { page.openMenu(null); page.toggleHud() }
     HorizontalDivider(color = SessionColors.edge)
@@ -463,6 +471,92 @@ private fun Quality(page: SessionScreen) {
     }
 }
 
+/** Same settings from the home form and the in-session sheet. The latter
+ * lives above the stage, so opening it can't resize the decoder surface. */
+@Composable
+internal fun TrackpadPanel(host: HostPlatform?, value: TrackpadPreferences, guide: Boolean,
+                           onChange: (TrackpadPreferences) -> Unit) {
+    val platform = host ?: HostPlatform.UNKNOWN
+    val palette = MaterialTheme.colorScheme
+    val style = MaterialTheme.typography
+    val tablet = androidx.compose.ui.platform.LocalConfiguration.current.smallestScreenWidthDp >= 600
+    Column(Modifier.fillMaxWidth().padding(vertical = 8.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+        if (guide) {
+            if (host == null) {
+                Text("This host uses basic controls. Slide to move, tap to click, tap with two fingers to right-click and pinch to zoom this screen. Update the host for more gestures.",
+                    color = palette.onSurfaceVariant)
+            } else {
+                Text(host.title, style = style.titleMedium, modifier = Modifier.semantics { heading() })
+                value.guide(host).forEachIndexed { index, instruction ->
+                    Column(Modifier.fillMaxWidth().semantics(mergeDescendants = true) {},
+                        verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        val title = if (index == 0) "1 finger" else "${index + 1} fingers"
+                        Text(title, color = palette.primary, style = style.titleMedium)
+                        Text(instruction, style = style.bodyLarge, color = palette.onSurfaceVariant)
+                    }
+                }
+                Text("If the system uses four fingers, try three. Hold for half a second, then swipe sideways for desktops or lift for notifications. Spread three fingers to show the desktop.",
+                    style = style.bodyMedium, color = palette.onSurfaceVariant)
+            }
+            HorizontalDivider()
+        }
+        Row(Modifier.fillMaxWidth().heightIn(min = 48.dp)
+            .toggleable(value.natural, role = Role.Switch, onValueChange = { onChange(value.copy(natural = it)) }),
+            verticalAlignment = Alignment.CenterVertically) {
+            Text("Natural Scrolling", Modifier.weight(1f).padding(end = 8.dp))
+            Switch(value.natural, onCheckedChange = null)
+        }
+        PadChoice("2-Finger Pinch", value.localPinch, listOf(false, true),
+            { if (!it) "Zoom Remote App" else if (tablet) "Zoom Tablet Screen" else "Zoom Phone Screen" }) {
+            onChange(value.copy(localPinch = it))
+        }
+        PadChoice("3-Finger Tap", value.tap, local.nearview.core.PadTap.entries, { it.title }) {
+            onChange(value.copy(tap = it))
+        }
+        PadChoice("3-Finger Swipe Left/Right", value.swipe, SwipeChoice.entries, {
+            when {
+                it == SwipeChoice.AUTO -> "Automatic · " + TrackpadPreferences().horizontal(platform)
+                it == SwipeChoice.SPACES && platform != HostPlatform.MACOS -> "Switch Desktops"
+                else -> it.title
+            }
+        }) { onChange(value.copy(swipe = it)) }
+        HorizontalDivider()
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text("Trackpad Speed", Modifier.weight(1f))
+            Text("${(value.speed * 100).roundToInt()}%", color = palette.onSurfaceVariant)
+        }
+        Slider(value.speed, { onChange(value.copy(speed = it)) },
+            modifier = Modifier.fillMaxWidth().semantics { contentDescription = "Trackpad Speed" },
+            valueRange = 0.5f..2f, steps = 14)
+    }
+}
+
+@Composable
+private fun <T> PadChoice(title: String, current: T, choices: List<T>, name: (T) -> String, choose: (T) -> Unit) {
+    var open by remember { mutableStateOf(false) }
+    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+        Text(title)
+        Box {
+            OutlinedButton({ open = true }, Modifier.fillMaxWidth().heightIn(min = 48.dp)
+                .semantics { contentDescription = title; stateDescription = name(current) },
+                shape = RoundedCornerShape(14.dp), contentPadding = PaddingValues(12.dp)) {
+                Text(name(current), Modifier.weight(1f))
+                Icon(Icons.Default.ArrowDropDown, null)
+            }
+            DropdownMenu(expanded = open, onDismissRequest = { open = false }) {
+                choices.forEach { option ->
+                    DropdownMenuItem(text = { Text(name(option)) },
+                        modifier = Modifier.semantics { this.selected = current == option },
+                        trailingIcon = { if (current == option) Icon(Icons.Default.Check, null) },
+                        onClick = { open = false; choose(option) })
+                }
+            }
+        }
+    }
+}
+
+private val windowsModifiers = linkedMapOf("Win" to 227, "Alt" to 226, "Ctrl" to 224, "Shift" to 225)
+private val windowsStickyNames = windowsModifiers.map { (name, code) -> Triple(name, name, code) }
 private val stickyNames = listOf(Triple("⌘", "Command", 227), Triple("⌥", "Option", 226),
     Triple("⌃", "Control", 224), Triple("⇧", "Shift", 225))
 private val keys = listOf("Esc" to 41, "Tab" to 43, "←" to 80, "↑" to 82, "↓" to 81, "→" to 79, "Del" to 76)
@@ -514,7 +608,7 @@ private fun KeyboardDock(page: SessionScreen, compact: Boolean, modifier: Modifi
                         Text("Type / Dictate", style = MaterialTheme.typography.labelMedium)
                     }
                     KeyStrip(Modifier.weight(1f)) { cell ->
-                        for ((symbol, name, usage) in stickyNames) {
+                        for ((symbol, name, usage) in if (page.windows) windowsStickyNames else stickyNames) {
                             val state = when (page.sticky[usage]) {
                                 true -> "locked. Tap to release"
                                 false -> "latched for one key. Tap again to lock"

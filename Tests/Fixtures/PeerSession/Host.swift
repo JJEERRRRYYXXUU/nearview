@@ -20,10 +20,13 @@ private final class RecordedInput: InputInjector {
     }
     var clean: Bool {
         let events = log.snapshot
-        // The phone drives the real proxy against this recording injector.
-        // Check the exact ordering, one-shot unlatch and dismissal release
-        // before the legacy drag + sticky teardown check on every return.
+        // Secondary click, two-axis scroll, cancelled switcher and Space.
+        // Keyboard input immediately afterwards must own a fresh Command
+        // down. Check the legacy drag + sticky teardown on every return.
         let sent: [Injection] = [
+            .button(.secondary, true), .button(.secondary, false), .scroll(12, -8),
+            .key(227, true), .key(43, true), .key(43, false), .key(41, true), .key(41, false), .key(227, false),
+            .key(224, true), .key(80, true), .key(80, false), .key(224, false),
             .key(227, true), .key(6, true), .key(6, false), .key(227, false),
             .text("é漢🎹"), .key(40, true), .key(40, false), .key(224, true), .key(224, false),
             .key(227, true), .button(.primary, true),

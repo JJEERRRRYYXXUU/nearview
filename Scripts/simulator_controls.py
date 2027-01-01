@@ -2,6 +2,7 @@
 """Native Dev Bar tap verification on a disposable Simulator, using mock input only."""
 
 import argparse
+from hashlib import sha256
 from pathlib import Path
 import subprocess
 import tempfile
@@ -9,6 +10,20 @@ import time
 
 from device_gestures import make_project
 from simulator import OUT, check, sim
+
+
+def build_cache(project, direct):
+    """Do not reuse a compiled Clang module across different UniFFI builds."""
+    name = "touch-build-v3" if direct else "touch-build"
+    framework = project / ".build/apple/NearviewCoreFFI.xcframework/ios-arm64-simulator"
+    if not framework.is_dir():
+        return OUT / name
+    digest = sha256()
+    for artifact in (framework / "Headers/NearviewCoreFFI.h", framework / "libNearviewCoreFFI.a"):
+        with artifact.open("rb") as stream:
+            for block in iter(lambda: stream.read(1024 * 1024), b""):
+                digest.update(block)
+    return OUT / (name + "-" + digest.hexdigest()[:16])
 
 
 def main():
@@ -28,9 +43,10 @@ def main():
     parser.add_argument("--rapid", action="store_true", help="Stress the native keyboard across ten rapid reversals")
     parser.add_argument("--keyboard-cycles", action="store_true", help="Tap a system key and lock Command in each of ten presentations")
     parser.add_argument("--dock", action="store_true", help="Test real gesture, cursor pass-through and dock geometry")
+    parser.add_argument("--trackpad", action="store_true", help="Test negotiated gestures, guide and Windows shortcuts")
     args = parser.parse_args()
     if sum([args.precision, args.p2p, args.metal_parity, args.pan_probe, args.rapid, args.keyboard_cycles,
-            args.dock, args.tablet_home, args.tablet_session]) > 1:
+            args.dock, args.tablet_home, args.tablet_session, args.trackpad]) > 1:
         parser.error("Choose one fixture at a time")
     OUT.mkdir(exist_ok=True, parents=True)
     model = "com.apple.CoreSimulator.SimDeviceType." + args.model.replace(" ", "-")
@@ -57,7 +73,9 @@ def main():
             print("Control results", folder, flush=True)
             log = folder / "touch-tests.log"
             test = "testEditorAccessibility" if args.audit or args.accessibility_type or args.reduce_motion else "testDevBar"
-            if args.tablet_home:
+            if args.trackpad:
+                test = "testNegotiatedTrackpad"
+            elif args.tablet_home:
                 test = "testTabletHome"
             elif args.tablet_session:
                 test = "testTabletSession"
@@ -78,7 +96,7 @@ def main():
             command = [
                 "xcodebuild", "-project", "Nearview.xcodeproj", "-scheme", "NearviewPhone",
                 "-configuration", "Release", "-sdk", "iphonesimulator", "-destination",
-                "platform=iOS Simulator,id=" + device, "-derivedDataPath", str(OUT / ("touch-build-v3" if direct else "touch-build")),
+                "platform=iOS Simulator,id=" + device, "-derivedDataPath", str(build_cache(project, direct)),
                 "-disableAutomaticPackageResolution", "-parallel-testing-enabled", "NO",
                 "-only-testing:NearviewGestures/CompanionControls/" + test,
                 "-resultBundlePath", str(folder / "controls.xcresult"),

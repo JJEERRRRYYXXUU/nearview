@@ -73,7 +73,9 @@ public enum PhoneTyping {
         public let name: String
         public let key: UInt16
         public let modifiers: [UInt16]
-        private init(_ name: String, _ key: UInt16, _ modifiers: [UInt16]) {
+        fileprivate let gesture: TrackpadShortcut?
+        private init(_ name: String, _ key: UInt16, _ modifiers: [UInt16], _ gesture: TrackpadShortcut? = nil) {
+            self.gesture = gesture
             self.name = name
             self.key = key
             self.modifiers = modifiers
@@ -83,6 +85,12 @@ public enum PhoneTyping {
             Shortcut("Search", 44, [227]), Shortcut("Apps", 43, [227]), Shortcut("Save", 22, [227]),
             Shortcut("Cut", 27, [227]), Shortcut("Redo", 29, [227, 225]), Shortcut("All", 4, [227]),
             Shortcut("Close", 26, [227]),
+        ]
+        public static let windows = [
+            Shortcut("Snap Left", 80, [227], .snapLeft), Shortcut("Snap Right", 79, [227], .snapRight),
+            Shortcut("Maximize", 82, [227], .maximize), Shortcut("Task View", 43, [227], .allWindows),
+            Shortcut("Copy", 6, [224]), Shortcut("Paste", 25, [224]), Shortcut("Undo", 29, [224]),
+            Shortcut("Search", 22, [227], .search), Shortcut("Apps", 43, [226]),
         ]
         public static let control = [
             Shortcut("^C", 6, [224]), Shortcut("^D", 7, [224]), Shortcut("^Z", 29, [224]),
@@ -102,7 +110,9 @@ public enum PhoneTyping {
     private var closed = false
     public private(set) var modifiers: [UInt16: PhoneTyping.Modifier] = [:]
     public var active: Bool { !closed && remote.lease == lease }
+    public var windows: Bool { remote.trackpadPlatform == "windows" }
     public var shortcuts: [PhoneTyping.Shortcut] {
+        if windows { return PhoneTyping.Shortcut.windows.filter { allows($0) } }
         if modifiers[227] != nil { return PhoneTyping.Shortcut.command.filter { allows($0) } }
         if modifiers[224] != nil { return PhoneTyping.Shortcut.control.filter { allows($0) } }
         return []
@@ -143,6 +153,12 @@ public enum PhoneTyping {
     /// modifiers cannot change a named action into a different command.
     public func shortcut(_ value: PhoneTyping.Shortcut) -> Bool {
         guard active, shortcuts.contains(value) else { return false }
+        // A latched Win key already owns the down edge. Use the normal key
+        // path in that case so one-shot and locked modifiers keep their owner.
+        if order.isEmpty, let payload = value.gesture?.payload {
+            lastTap = nil
+            return send([.trackpad(payload)])
+        }
         return press(value.key, extra: value.modifiers.filter { modifiers[$0] == nil })
     }
     @discardableResult public func press(_ key: UInt16) -> Bool { press(key, extra: []) }

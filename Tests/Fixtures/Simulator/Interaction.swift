@@ -25,8 +25,17 @@ private final class TouchSink: InputInjector {
     private lazy var authority = try! InputAuthority(session: 11, geometry: 12, injector: sink, trace: trace)
     private lazy var sender = RemoteController(session: 11, trace: trace) { [weak self] packet in
         guard let self else { return false }
-        return self.authority.receive(packet, now: self.time + 100, permitted: true)
+        let accepted = self.authority.receive(packet, now: self.time + 100, permitted: true, trackpadEnabled: true)
+        if self.gestures && accepted {
+            let log = self.sink.received
+            let right = log.contains(.button(.secondary, false))
+            let zoom = log.contains(.key(46, false))
+            self.gestureProof = "right \(right) zoom \(zoom) held \(self.authority.held)"
+        }
+        return accepted
     }
+    @Published var gestureProof = ""
+    var gestures: Bool { ProcessInfo.processInfo.arguments.contains("--trackpad") }
     private var precision: Bool { ProcessInfo.processInfo.arguments.contains("--precision") }
     private var selected: UInt32 = 1
     func select(_ id: UInt32, in model: PhoneModel) {
@@ -95,6 +104,11 @@ private final class TouchSink: InputInjector {
         sender.setGeometry(12)
         try! sender.receive(Packet(.pipeline, session: 11, id: PipelineSample.middleButtonReply | 1,
                                    body: trace.features.pipeline.local().wire))
+        if gestures {
+            let windows = ProcessInfo.processInfo.arguments.contains("--windows")
+            try! sender.receive(Packet(.pipeline, session: 11, id: PipelineSample.trackpadOffer | (windows ? 2 : 1),
+                                       body: trace.features.pipeline.local().wire))
+        }
         let grant = try! authority.enableLocally(now: time, permitted: true)
         try! sender.receive(grant)
         var token = Reader(grant.body)
@@ -366,6 +380,10 @@ private struct CursorFixture: View {
                         }
                     }
                     .background {
+                        if session.gestures {
+                            Text("Trackpad audit").accessibilityLabel("Trackpad audit")
+                                .accessibilityValue(session.gestureProof).frame(width: 4, height: 4)
+                        }
                         if ProcessInfo.processInfo.arguments.contains("--retina") {
                             MetalProbe().frame(width: 4, height: 4)
                         }

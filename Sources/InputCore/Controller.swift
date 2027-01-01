@@ -33,6 +33,8 @@ public final class RemoteController: @unchecked Sendable {
         var motion = MotionTotal(), wheel = MotionTotal()
         var available = true, paused = false, supportsPause = false
         var supportsMiddle = false
+        var trackpadPlatform: String?
+        var pad: TrackpadTranslator?
         var cursor: CursorSample?
     }
     private let state = Locked(State())
@@ -52,6 +54,7 @@ public final class RemoteController: @unchecked Sendable {
     public var hostInteractiveAuthorized: Bool { state.withLock { $0.available && $0.token != 0 } }
     public var viewerInputEnabled: Bool { state.withLock { $0.available && $0.token != 0 && !$0.paused } }
     public var interactive: Bool { viewerInputEnabled }
+    public var trackpadPlatform: String? { state.snapshot.trackpadPlatform }
     public var supportsMiddleButton: Bool { state.snapshot.supportsMiddle }
     public var canToggle: Bool { state.withLock { $0.available && $0.token != 0 && $0.supportsPause } }
     public var cursor: CursorSample? { state.snapshot.cursor }
@@ -60,6 +63,7 @@ public final class RemoteController: @unchecked Sendable {
         let packet = state.withLock { s -> Packet? in
             guard s.available, s.token != 0, s.supportsPause, s.paused == enabled, s.event < .max else { return nil }
             s.edition &+= 1
+            s.pad?.reset()
             s.paused = !enabled
             s.cursor = nil
             s.motion = MotionTotal()
@@ -76,6 +80,7 @@ public final class RemoteController: @unchecked Sendable {
         state.withLock { s in
             s.cursor = nil
             s.edition &+= 1
+            s.pad?.reset()
             s.generation = generation
             s.token = 0
         }
@@ -89,6 +94,11 @@ public final class RemoteController: @unchecked Sendable {
             case .pipeline:
                 _ = try PipelineSample(wire: p.body)
                 if !s.supportsPause { s.supportsMiddle = PipelineSample.supportsMiddleButton(reply: p.id) }
+                if s.supportsPause, s.trackpadPlatform == nil, TrackpadContacts.available,
+                   let platform = PipelineSample.trackpadPlatform(reply: p.id) {
+                    s.trackpadPlatform = platform
+                    s.pad = TrackpadTranslator(platform: platform)
+                }
                 s.supportsPause = true
             case .cursor:
                 guard s.supportsPause, s.token == p.id, !s.paused else { return nil }
@@ -108,12 +118,19 @@ public final class RemoteController: @unchecked Sendable {
                 guard s.token != 0 else { return nil }
                 return try Packet(.heartbeat, session: session, id: p.id, body: p.body)
             case .revoke:
-                if try reader.read(UInt64.self) == s.token { s.token = 0; s.cursor = nil }
+                if try reader.read(UInt64.self) == s.token { s.token = 0; s.cursor = nil; s.pad?.reset() }
             default: throw Fault.unauthorized
             }
             return nil
         }
         if let reply, !transmit(reply) { throw Fault.closed }
+    }
+    /// Only effects produced by the shared recognizer or named shortcuts
+    /// enter the ordered input stream. The mapper owns any held edges until
+    /// the matching lift or cancellation, scoped to this lease.
+    @discardableResult public func trackpad(_ payload: Data, expected: Lease) -> Bool {
+        guard trackpadPlatform != nil, lease == expected else { return false }
+        return deliver([.trackpad(payload)], under: expected)
     }
     @discardableResult public func submit(_ action: RemoteAction) -> Bool {
         if case .button(.middle, _) = action, !supportsMiddleButton { return false }
@@ -165,6 +182,7 @@ public final class RemoteController: @unchecked Sendable {
                 let release = state.withLock { s -> Bool in
                     guard lease(s) == original else { return false }
                     s.token = 0
+                    s.pad?.reset()
                     return true
                 }
                 if release, let packet = try? Packet(.release, session: session, id: nonce()) { _ = transmit(packet) }
@@ -177,6 +195,9 @@ public final class RemoteController: @unchecked Sendable {
         let now = Mono.ns
         let message = state.withLock { s -> Packet? in
             guard s.available, !s.paused, s.token != 0, s.event < UInt64.max, let action = prepare(&s) else { return nil }
+            if case .trackpad(let data) = action {
+                guard let mapper = s.pad, mapper.validate(data) else { return nil }
+            }
             s.event += 1
             return try? action.message(session: session, grant: s.token, geometry: s.generation, event: s.event)
         }
@@ -199,6 +220,7 @@ public final class RemoteController: @unchecked Sendable {
         state.withLock {
             $0.token = 0
             $0.cursor = nil
+            $0.pad?.reset()
             $0.available = false
         }
     }

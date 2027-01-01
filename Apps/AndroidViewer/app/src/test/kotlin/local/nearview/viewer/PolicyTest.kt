@@ -241,6 +241,8 @@ class PolicyTest {
             calls.add(kind)
             epochs.add(epoch)
         }
+        override fun trackpadHost(): String? = null
+        override fun trackpadInput(epoch: ULong, payload: ByteArray) = put(epoch, "trackpad")
         override fun decoding(us: UInt, stale: UInt, fps: UShort) = Unit
         override fun setInputEnabled(epoch: ULong, enabled: Boolean) = put(epoch, "mode $enabled")
         override fun hardwareKey(epoch: ULong, usage: UShort, down: Boolean) = put(epoch, "key $usage $down")

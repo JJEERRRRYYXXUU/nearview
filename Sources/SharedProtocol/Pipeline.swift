@@ -3,6 +3,18 @@ import Foundation
 /// Offered in the opaque ID of a valid feature report. Pre-extension peers
 /// process the ordinary report and never see an unfamiliar message kind.
 public struct PipelineSample: Equatable, Sendable {
+    /// Trackpad v1 rides the first ordinary pipeline echo. A pre-v1 peer
+    /// still receives an unmodified hello, pipeline offer and sample body.
+    public static let trackpadOffer: UInt64 = 0x4e56_5041_4401_0000
+    public static let macTrackpadReply = trackpadOffer | 1
+    public static func trackpadPlatform(reply: UInt64) -> String? {
+        switch reply {
+        case macTrackpadReply: "macos"
+        case trackpadOffer | 2: "windows"
+        case trackpadOffer | 3: "linux"
+        default: nil
+        }
+    }
     public static let offer: UInt64 = 0x4e56_5049_5045_0100
     /// Reply-only bit in the opaque ID. The viewer offer and sample stay unchanged.
     public static let middleButtonReply: UInt64 = offer | 2

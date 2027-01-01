@@ -79,8 +79,9 @@ extension VerificationTests {
             }
             // This harness uses the authority directly. Publish the same
             // accepted movement counts as HostControl, on both lanes.
-            pub.onControl = { packet in
-                if active.snapshot?.receive(packet, now: Mono.ns, permitted: true) == true,
+            pub.onControl = { [weak pub] packet in
+                if active.snapshot?.receive(packet, now: Mono.ns, permitted: true,
+                                            trackpadEnabled: pub?.supportsTrackpad == true) == true,
                    PointerMove(packet: packet, barrier: 0) != nil {
                     trace.features.pipeline.pointer()
                 }
@@ -138,7 +139,15 @@ extension VerificationTests {
                         try session.pointerDelta(epoch: epoch, dx: 1, dy: -1, scroll: false)
                         sent += 1
                     } else {
-                        try session.modifier(epoch: epoch, usage: 227, down: true)
+                        try #require(session.trackpadHost() == "macos")
+                        // The last pointer barrier must precede the new reliable
+                        // gesture. Leave the drag held to verify disconnect cleanup.
+                        try session.trackpadInput(epoch: epoch, payload: Data([7, 1, 3]))
+                        if cycle.isMultiple(of: 2) {
+                            try session.trackpadInput(epoch: epoch, payload: Data([7, 1, 5, 1]))
+                        } else {
+                            try session.modifier(epoch: epoch, usage: 227, down: true)
+                        }
                         pressed = true
                     }
                 }
@@ -251,6 +260,9 @@ extension VerificationTests {
             print("Rust viewer,", datagrams ? "Datagram," : "Stream,", "mean send frames", average,
                   "applied", events.count, "max gap ms", maximum)
             #expect(negotiated && peakApplied > 0)
+            #expect(sink.events.snapshot.suffix(3).elementsEqual([
+                .button(.secondary, true), .button(.secondary, false),
+                cycle.isMultiple(of: 2) ? .button(.primary, true) : .key(227, true)]))
             if blackhole {
                 let discarded = try #require(withheld.snapshot)
                 #expect(!datagrams && (1..<steps).contains(discarded) && events.count >= 20)

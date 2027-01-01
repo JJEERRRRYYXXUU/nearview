@@ -32,7 +32,7 @@ import kotlin.math.roundToInt
 /** Presentation preferences only. No grant, modifier, draft or queued action. */
 internal data class SessionLayout(val trackpad: Boolean = true, val dev: Boolean = false)
 internal enum class KeyboardMode { OFF, LIVE, COMPOSE }
-internal enum class SessionMenu { MORE, QUALITY, DISPLAY, CLIPBOARD }
+internal enum class SessionMenu { MORE, QUALITY, DISPLAY, CLIPBOARD, GESTURES }
 
 /** A session owns one secure decoder target and one unscaled input stage.
  * Compose is an independent overlay. Neither chrome nor IME insets enter
@@ -199,7 +199,28 @@ internal class SessionScreen(
         private set
     val keyboardOpen get() = keyboard != KeyboardMode.OFF
 
-    private val pointer = MobilePointer(context.resources.displayMetrics.density.toDouble(), ::drawFrame)
+    private val pointer = MobilePointer(context.resources.displayMetrics.density.toDouble(), ::drawFrame).apply {
+        preferences = TrackpadPreferences.read(context)
+        feedback = { stage.performHapticFeedback(android.view.HapticFeedbackConstants.VIRTUAL_KEY) }
+    }
+    var trackpadHost by mutableStateOf<HostPlatform?>(null)
+        private set
+    val windows get() = trackpadHost == HostPlatform.WINDOWS
+    var preferences by mutableStateOf(pointer.preferences)
+        private set
+
+    fun changePreferences(value: TrackpadPreferences) {
+        preferences = value
+        pointer.preferences = value
+        value.save(context)
+    }
+
+    fun trackpadSupport(host: HostPlatform?) {
+        if (host == null || trackpadHost != null || !connected) return
+        trackpadHost = host
+        input?.trackpadHost = host
+        updateKeys()
+    }
 
     private var tablet = context.tabletDisplay()
     private var diameter = ui.dp(16)
@@ -296,6 +317,7 @@ internal class SessionScreen(
     }
 
     fun dockHandle() {
+        pointer.cancel(input)
         if (dockDimmed) {
             restoredAtEdge = true
             updateDock()
@@ -357,6 +379,7 @@ internal class SessionScreen(
         val key = usbKey(event.keyCode) ?: return false
         if (event.isCanceled) release()
         else if (event.repeatCount == 0 || event.action == KeyEvent.ACTION_UP) {
+            pointer.cancelPad()
             pointer.flush(controller)
             val flags = (if (event.isCtrlPressed) 1 else 0) or (if (event.isShiftPressed) 2 else 0) or
                 (if (event.isAltPressed) 4 else 0) or (if (event.isMetaPressed) 8 else 0)
@@ -388,8 +411,8 @@ internal class SessionScreen(
     }
 
     fun rotate() {
-        val activity = context as? Activity ?: return
         pointer.cancel(input)
+        val activity = context as? Activity ?: return
         activity.requestedOrientation = if (landscape) ActivityInfo.SCREEN_ORIENTATION_SENSOR_PORTRAIT
             else ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
         rotationLocked = true
@@ -484,6 +507,7 @@ internal class SessionScreen(
     }
 
     fun toggleHud() {
+        pointer.cancel(input)
         hud = !hud
     }
 
@@ -499,6 +523,7 @@ internal class SessionScreen(
     private fun perform(action: Controls.() -> Boolean): Boolean {
         if (editing || input?.interactive != true || !connected) return false
         pointer.commitTap()
+        pointer.cancelPad()
         pointer.flush(input)
         val ok = input?.action() == true
         if (!ok) {
@@ -584,7 +609,10 @@ internal class SessionScreen(
             pointer.clear()
             openMenu(null)
         }
-        if (changed !== input) input?.revoke()
+        if (changed !== input) {
+            input?.revoke()
+            trackpadHost = changed?.trackpadHost
+        }
         input = changed
         input?.reflect(epoch, held, paused, canToggle)
         renderAccess()

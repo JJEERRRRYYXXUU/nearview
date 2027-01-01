@@ -99,6 +99,10 @@ struct PhoneScene: View {
     let input = PhoneInput()
     let tools = SessionTools()
     @Published var viewport = ViewportState()
+    var gesturePlatform: HostPlatform {
+        controller?.trackpadPlatform.flatMap(HostPlatform.init(rawValue:)) ?? activePairing?.savedPlatform ?? .unknown
+    }
+    var supportsGestures: Bool { controller?.trackpadPlatform != nil }
     private var controller: RemoteController?
     private var pathState = MobilePathState(tunnel: false)
     private var monitors = [NWPathMonitor]()
@@ -692,6 +696,7 @@ struct ConnectPhone: View {
                     .accessibilityAddTraits(.isHeader)
             }
             PhoneInvitation(pairing, setEndpoint: model.setEndpoint)
+                .padding(.top, typeSize.isAccessibilitySize && !firstRun ? 18 : 0)
         }
     }
 
@@ -742,7 +747,16 @@ struct ConnectPhone: View {
                             Text("Anywhere").tag(true)
                             Text("Local Wi-Fi").tag(false)
                         }.disabled(connecting || pairing.busy || pairing.removalFailed)
-                        if pairing.direct { RelayPicker(model: pairing).buttonStyle(.borderless) }
+                        if pairing.direct {
+                            RelayPicker(model: pairing, showsExplanation: false).buttonStyle(.borderless)
+                        }
+                    } footer: {
+                        // Keep the explanation accessible independently when
+                        // its menu has scrolled behind the pinned form header.
+                        if pairing.direct {
+                            Text(pairing.relay.explanation).font(.callout).foregroundStyle(NearviewStyle.studioDetail)
+                                .fixedSize(horizontal: false, vertical: true)
+                        }
                     }
                 }
                 if !pairing.direct {
@@ -788,6 +802,11 @@ struct ConnectPhone: View {
                     }
                     .accessibilityHint("Saves timing measurements only on this device")
                 }.disabled(connecting)
+                Section {
+                    TrackpadSettings(platform: pairing.savedPlatform)
+                } header: {
+                    Text("Trackpad Gestures").foregroundStyle(NearviewStyle.studioDetail)
+                }
             }
             .pairingScrollEdges()
             .scrollContentBackground(.hidden).background(NearviewStyle.studioCanvas)
@@ -1150,7 +1169,7 @@ private struct FloatingDock<Buttons: View>: View {
                 }
                 .accessibilityLabel(dim ? "Restore toolbar" : "Collapse toolbar")
                 .accessibilityHint(dim ? "Keep the controls visible while the pointer is underneath." :
-                                     "Two-finger double tap also hides or shows controls.")
+                                     "Use the edge handle to show controls again.")
             }
             let shape = RoundedRectangle(cornerRadius: 29, style: .continuous)
             buttons()
@@ -1193,6 +1212,7 @@ struct RemoteScreen: View {
     var selectQuality: (ViewingQuality) -> Void = { _ in }
     @State private var showVideoHUD = false
     @State private var more = false
+    @State private var showingGestures = false
     private var collapsed: Bool { input.collapsed }
     @Environment(\.horizontalSizeClass) private var horizontalSize
     private var tablet: Bool { UIDevice.current.userInterfaceIdiom == .pad || horizontalSize == .regular }
@@ -1217,6 +1237,7 @@ struct RemoteScreen: View {
     }
     private var status: some View {
         Button {
+            input.pad?.cancelTrackpad()
             if input.keyboardOpen { input.releaseLocal() }
             if input.showDev { input.toggleDev() }
             more = false
@@ -1289,6 +1310,7 @@ struct RemoteScreen: View {
         PhoneOrientation.set(wide ? .portrait : .landscapeRight, window: input.pad?.window) { orientationError = true }
     }
     private func cycle(_ viewport: Viewport) {
+        input.pad?.cancel()
         manualViewport = true
         input.pad?.resetTravel()
         model.viewport.select(model.viewport.mode?.next ?? .fit, in: viewport, density: density)
@@ -1323,7 +1345,7 @@ struct RemoteScreen: View {
                 MobileToolLabel("Keyboard", input.keyboardOpen ? "keyboard.chevron.compact.down" : "keyboard",
                     tint: model.interactive && !input.keyboardOpen ? .white : NearviewStyle.action)
             }
-            .accessibilityHint("Three-finger tap also opens or closes the keyboard.")
+            .accessibilityHint("In Touch mode, tap with three fingers to open or close the keyboard.")
             .disabled(!model.interactive)
         }
     }
@@ -1352,6 +1374,7 @@ struct RemoteScreen: View {
             }
             Button {
                 if input.showDev { input.toggleDev() }
+                input.pad?.cancelTrackpad()
                 if input.keyboardOpen { input.releaseLocal() }
                 showVideoHUD = false
                 more.toggle()
@@ -1403,6 +1426,11 @@ struct RemoteScreen: View {
             }
             SessionOptions(model.tools, pane: .audio, onPresentation: input.setOptionsVisible,
                            disconnect: model.disconnect)
+            Button {
+                input.setOptionsVisible(true)
+                showingGestures = true
+            } label: { MobileToolLabel("Gestures", "hand.draw") }
+            .accessibilityLabel("Gestures")
         }
     }
 
@@ -1548,7 +1576,23 @@ struct RemoteScreen: View {
         }
         .ignoresSafeArea(.keyboard)
         .statusBarHidden()
-        .persistentSystemOverlays(.hidden)
+        // Keep the iPad window resize handle available. The full-window
+        // canvas is independent of the safe area used by the floating dock.
+        .persistentSystemOverlays(UIDevice.current.userInterfaceIdiom == .pad ? .automatic : .hidden)
+        .defersSystemGestures(on: .all)
+        .sheet(isPresented: $showingGestures, onDismiss: { input.setOptionsVisible(false) }) {
+            VStack(spacing: 0) {
+                SetupSheetHeader("Trackpad Gestures", symbol: "hand.draw", closeLabel: "Close gestures") {
+                    showingGestures = false
+                }
+                ScrollView {
+                    TrackpadSettings(platform: model.gesturePlatform, guideFirst: true, legacy: !model.supportsGestures)
+                        .frame(maxWidth: 540, alignment: .leading)
+                        .padding(20)
+                }
+            }
+            .background(NearviewStyle.studioCanvas).computerForm()
+        }
         .onChange(of: input.showDev, initial: true) { _, showing in
             if showing { more = true; input.collapsed = false }
         }

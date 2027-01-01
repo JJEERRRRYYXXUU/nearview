@@ -2,6 +2,7 @@
 //! uses the same pinned endpoint and bounded stream framing as the native viewer.
 mod direct;
 mod mobile;
+mod pad;
 pub use direct::*;
 pub use mobile::*;
 use nearview_core::{
@@ -11,6 +12,7 @@ use nearview_core::{
     transport::{Identity, Review},
     Error,
 };
+pub use pad::*;
 use std::sync::Arc;
 
 uniffi::setup_scaffolding!();
@@ -417,6 +419,18 @@ impl Session {
         Ok(self
             .inner
             .input(epoch, Gesture::Actions(vec![Action::Change(key, down)]))?)
+    }
+    pub fn trackpad_host(&self) -> Option<String> {
+        self.inner
+            .trackpad_host()
+            .map(|platform| platform.name().to_owned())
+    }
+    pub fn trackpad_input(&self, epoch: u64, payload: Vec<u8>) -> Result<(), ViewerError> {
+        self.inner.input(
+            epoch,
+            Gesture::Trackpad(nearview_core::trackpad::Trackpad::decode(&payload)?),
+        )?;
+        Ok(())
     }
     pub fn pointer_position(&self, epoch: u64, x: u32, y: u32) -> Result<(), ViewerError> {
         if x > 1_000_000 || y > 1_000_000 {

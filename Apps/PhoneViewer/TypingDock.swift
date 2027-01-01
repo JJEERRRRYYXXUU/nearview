@@ -166,7 +166,7 @@ private final class TypingAccessory: UIInputView {
     var modifierKeys: [UInt16: KeyButton] = [:]
     weak var dock: TypingDock?
     override var intrinsicContentSize: CGSize { CGSize(width: UIView.noIntrinsicMetric, height: 52) }
-    init(narrow: Bool) {
+    init(narrow: Bool, windows: Bool) {
         super.init(frame: CGRect(x: 0, y: 0, width: narrow ? 375 : 390, height: 52), inputViewStyle: .keyboard)
         autoresizingMask = .flexibleWidth
         backgroundColor = UIColor(NearviewStyle.canvas)
@@ -201,7 +201,10 @@ private final class TypingAccessory: UIInputView {
         ])
         dismiss.send = { [weak self] in self?.dock?.close(reversible: true) }
         compose.send = { [weak self] in self?.dock?.toggleCompose() }
-        for (glyph, name, usage) in [("⌘","Command",227), ("⌥","Option",226), ("⌃","Control",224), ("⇧","Shift",225)] {
+        let keys = windows
+            ? [("Win", "Win", 227), ("Alt", "Alt", 226), ("Ctrl", "Ctrl", 224), ("⇧", "Shift", 225)]
+            : [("⌘", "Command", 227), ("⌥", "Option", 226), ("⌃", "Control", 224), ("⇧", "Shift", 225)]
+        for (glyph, name, usage) in keys {
             let button = KeyButton(glyph, label: name)
             button.accessibilityHint = "Tap for one key. Double tap to lock. Tap a locked key to release."
             button.send = { [weak self] in self?.dock?.toggle(UInt16(usage)) }
@@ -289,7 +292,7 @@ final class TypingDock: UIView, UITextViewDelegate {
 
     init(pad: ControlPad.PadView, session: TypingSession) {
         self.session = session
-        accessory = TypingAccessory(narrow: min(pad.bounds.width, pad.bounds.height) < 390)
+        accessory = TypingAccessory(narrow: min(pad.bounds.width, pad.bounds.height) < 390, windows: session.windows)
         self.pad = pad
         super.init(frame: .zero)
         translatesAutoresizingMaskIntoConstraints = false

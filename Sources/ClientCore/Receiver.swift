@@ -1,4 +1,5 @@
 import Foundation
+import InputCore
 import MediaCore
 import SharedProtocol
 import TransportCore
@@ -418,8 +419,12 @@ public final class Receiver: @unchecked Sendable {
                 defer { s.pipeline = true }
                 return !s.pipeline
             }
-            if first && negotiated.contains(.interaction) { try onControl?(p) }
-            send(.pipeline, id: p.id, body: meter.local(kbps: trace.features.videoKbps() ?? 0).wire)
+            let trackpad = TrackpadContacts.available && negotiated.contains(.interaction)
+            if negotiated.contains(.interaction), first || (trackpad && PipelineSample.trackpadPlatform(reply: p.id) != nil) {
+                try onControl?(p)
+            }
+            let response = first && trackpad ? PipelineSample.trackpadOffer : p.id
+            send(.pipeline, id: response, body: meter.local(kbps: trace.features.videoKbps() ?? 0).wire)
         case .cursor:
             guard supportsPause, negotiated.contains(.interaction) else { throw Fault.unauthorized }
             try onControl?(p)

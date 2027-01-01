@@ -14,6 +14,7 @@ public enum RemoteAction: Equatable {
     case absolute(ContentPoint)
     case relative(Int64, Int64)
     case scroll(Int64, Int64)
+    case trackpad(Data)
 
     public var kind: Kind {
         switch self {
@@ -34,6 +35,9 @@ public enum RemoteAction: Equatable {
         b.put(grant)
         b.put(geometry)
         switch self {
+        case .trackpad(let data):
+            guard (3...13).contains(data.count), data.starts(with: [7, 1]) else { throw Fault.malformed }
+            b.append(data)
         case .key(let key, let down):
             guard Self.validUSB(key) else { throw Fault.unsupported }
             b.u8(1)
@@ -83,6 +87,11 @@ public enum RemoteAction: Equatable {
             action = .absolute(try ContentPoint(x: x, y: y, generation: geometry))
         case 5: action = .relative(try r.read(Int64.self), try r.read(Int64.self))
         case 6: action = .scroll(try r.read(Int64.self), try r.read(Int64.self))
+        case 7:
+            guard (19...29).contains(p.body.count) else { throw Fault.bounds }
+            let data = Data([7]) + (try r.take(p.body.count - 17))
+            guard data.starts(with: [7, 1]) else { throw Fault.unsupported }
+            action = .trackpad(data)
         default: throw Fault.malformed
         }
         try r.end()
@@ -98,6 +107,7 @@ public enum Injection: Equatable {
     case absolute(ContentPoint)
     case move(Double, Double)
     case scroll(Double, Double)
+    case notificationCenter
     public var isPress: Bool {
         switch self {
         case .key(_, true), .button(_, true): return true
@@ -143,6 +153,8 @@ public final class InputAuthority: @unchecked Sendable {
     private struct Lease {
         var grant: UInt64 = 0, lastID: UInt64 = 0, expires: UInt64 = 0, limit: UInt64 = 0
         var held = [Injection](), totals = Totals()
+        var pad: TrackpadTranslator?
+        var gestureActive = false
         var challenge: UInt64 = 0, issued: UInt64 = 0, acknowledged: UInt64 = 0
         var active = true, paused = false
         var releaseFailures = 0
@@ -200,6 +212,8 @@ public final class InputAuthority: @unchecked Sendable {
         releaseAll(&s)
     }
     private func releaseAll(_ s: inout Lease) {
+        s.pad?.reset()
+        s.gestureActive = false
         s.totals = Totals()
         for action in s.held.reversed() {
             guard let up = action.release else { continue }
@@ -250,7 +264,9 @@ public final class InputAuthority: @unchecked Sendable {
             return try? Packet(.challenge, session: session, id: now, body: words(s.challenge))
         }
     }
-    @discardableResult public func receive(_ packet: Packet, now: UInt64, permitted: Bool, after barrier: UInt32 = 0) -> Bool {
+    @discardableResult public func receive(
+        _ packet: Packet, now: UInt64, permitted: Bool, after barrier: UInt32 = 0, trackpadEnabled: Bool = false
+    ) -> Bool {
         guard packet.session == session else { return false }
         return state.withLock { s -> Bool in
             if packet.kind == .release {
@@ -284,36 +300,64 @@ public final class InputAuthority: @unchecked Sendable {
             trace.mark(.i3, event: packet.id, at: now)
             do {
                 let command = try RemoteAction.unpack(packet, grant: s.grant, geometry: geometry)
-                let action: Injection
-                switch command {
-                case .key(let code, let down): action = .key(code, down)
-                case .button(let b, let down): action = .button(b, down)
-                case .text(let text):
-                    guard s.held.isEmpty else { return false }
-                    action = .text(text)
-                case .absolute(let point): action = .absolute(point)
-                case .relative(let x, let y): action = try s.totals.reconcile(x: x, y: y, wheel: false)
-                case .scroll(let x, let y): action = try s.totals.reconcile(x: x, y: y, wheel: true)
-                }
-                s.lastID = packet.id
-                if let up = action.release {
-                    let index = s.held.firstIndex { $0.release == up }
-                    if action.isPress {
-                        guard index == nil, s.held.count < 32 else { return false }
-                        s.held.append(action)
-                    } else if index == nil {
-                        return false
+                if case .trackpad(let payload) = command {
+                    guard trackpadEnabled, s.held.isEmpty || s.gestureActive else { return false }
+                    if s.pad == nil { s.pad = TrackpadTranslator(platform: "macos") }
+                    guard let mapper = s.pad else { return false }
+                    let plan = try mapper.translate(payload)
+                    s.lastID = packet.id
+                    for action in plan {
+                        guard post(action, &s) else {
+                            // A partially posted chord must never await the next heartbeat.
+                            if s.grant != 0 { cutoff(.failed, &s) }
+                            return false
+                        }
                     }
+                    s.gestureActive = mapper.active
+                } else {
+                    // No array or FFI call on the pointer path. Only pointer travel
+                    // may accompany a gesture, never an unrelated key or button.
+                    let action: Injection
+                    switch command {
+                    case .absolute(let point): action = .absolute(point)
+                    case .relative(let x, let y): action = try s.totals.reconcile(x: x, y: y, wheel: false)
+                    default:
+                        guard !s.gestureActive else { return false }
+                        switch command {
+                        case .key(let code, let down): action = .key(code, down)
+                        case .button(let b, let down): action = .button(b, down)
+                        case .text(let text):
+                            guard s.held.isEmpty else { return false }
+                            action = .text(text)
+                        case .scroll(let x, let y): action = try s.totals.reconcile(x: x, y: y, wheel: true)
+                        default: return false
+                        }
+                    }
+                    s.lastID = packet.id
+                    guard post(action, &s) else { return false }
                 }
-                guard injector.apply(action, until: min(s.expires, s.limit)) else {
-                    cutoff(.failed, &s)
-                    return false
-                }
-                if let up = action.release, !action.isPress { s.held.removeAll { $0.release == up } }
                 trace.mark(.i4, event: packet.id)
                 return true
             } catch { return false }
         }
+    }
+    private func post(_ action: Injection, _ s: inout Lease) -> Bool {
+        let up = action.release
+        if let up {
+            let index = s.held.firstIndex { $0.release == up }
+            if action.isPress {
+                guard index == nil, s.held.count < 32 else { return false }
+                s.held.append(action)
+            } else if index == nil {
+                return false
+            }
+        }
+        guard injector.apply(action, until: min(s.expires, s.limit)) else {
+            cutoff(.failed, &s)
+            return false
+        }
+        if let up, !action.isPress { s.held.removeAll { $0.release == up } }
+        return true
     }
     deinit { revoke(.stop, terminal: true) }
 }

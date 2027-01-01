@@ -7,6 +7,10 @@ import android.view.Choreographer
 import android.view.InputDevice
 import android.view.ViewConfiguration
 import local.nearview.core.MobileFrame
+import local.nearview.core.MobilePoint
+import local.nearview.core.PadContacts
+import local.nearview.core.PadEffect
+import local.nearview.core.PadFrame
 import local.nearview.core.ViewportMode
 import local.nearview.core.followCursor
 import local.nearview.core.frameForMode
@@ -87,6 +91,13 @@ internal class MobilePointer(
         set(value) { field = value.coerceIn(0.0, 0.45) }
     var collapse: () -> Unit = {}
     var toggleKeyboard: () -> Unit = {}
+    var preferences = TrackpadPreferences()
+    var feedback: () -> Unit = {}
+    private val pad by lazy { PadContacts() }
+    private var owner: Controls? = null
+    private var ownerEpoch = 0uL
+    private var padActive = false
+    private var coasting = false
     private val tapIds = IntArray(3)
     private val tapX = FloatArray(3)
     private val tapY = FloatArray(3)
@@ -122,6 +133,8 @@ internal class MobilePointer(
 
     private fun display(now: Long) {
         scheduled = false
+        if (owner?.let { !it.interactive || it.grant != ownerEpoch } == true) cancelPad()
+        if (coasting) applyPad(pad.frame(now / 1e9))
         frames.send(now, target)
         val reduced = !ValueAnimator.areAnimatorsEnabled()
         if (cursor.correcting) {
@@ -138,7 +151,7 @@ internal class MobilePointer(
             render(next)
             if (next.panX == goal.first && next.panY == goal.second) stopPan()
         }
-        if (frames.pending || cursor.correcting || destination != null) schedule()
+        if (coasting || frames.pending || cursor.correcting || destination != null) schedule()
     }
 
     private fun schedule() {
@@ -157,6 +170,7 @@ internal class MobilePointer(
     fun flush(input: Controls?) = frames.send(System.nanoTime(), input, edge = true)
 
     fun clear() {
+        cancelPad()
         val base = imeBase
         if (scheduled) Choreographer.getInstance().removeFrameCallback(clock)
         scheduled = false
@@ -390,6 +404,7 @@ internal class MobilePointer(
     }
 
     fun cancel(input: Controls?) {
+        cancelPad()
         cancelTap()
         finish(input)
         buttonMask(0, input)
@@ -432,6 +447,7 @@ internal class MobilePointer(
         val hardware = pen || tool == MotionEvent.TOOL_TYPE_MOUSE ||
             e.isFromSource(InputDevice.SOURCE_MOUSE) || e.isFromSource(InputDevice.SOURCE_TOUCHPAD)
         if (!hardware || mode == Mode.INSPECT || input?.interactive != true) return false
+        cancelPad()
         if (e.actionMasked == MotionEvent.ACTION_CANCEL || e.pointerCount != 1) {
             cancel(input)
             return true
@@ -494,7 +510,85 @@ internal class MobilePointer(
         return true
     }
 
-    // A third contact claims this entire gesture locally. Track each
+    // A hardware or accessory key must never join an active shortcut.
+    fun cancelPad() {
+        val input = owner ?: return
+        if (input.grant == ownerEpoch && input.interactive) flush(input) else frames.clear()
+        val end = pad.cancel()
+        padActive = false
+        coasting = false
+        owner = null
+        if (input.grant == ownerEpoch && input.interactive) {
+            for (effect in end.effects) if (effect is PadEffect.Send) input.trackpad(effect.payload, ownerEpoch)
+        }
+        ownerEpoch = 0uL
+    }
+
+    private fun applyPad(result: PadFrame) {
+        val input = owner ?: return
+        if (!input.interactive || input.grant != ownerEpoch) return cancelPad()
+        coasting = result.needsFrame
+        for (effect in result.effects) {
+            if (!input.interactive || input.grant != ownerEpoch) return cancelPad()
+            when (effect) {
+                PadEffect.Click -> { flush(input); input.relativeClick(false) }
+                PadEffect.Keyboard -> toggleKeyboard()
+                is PadEffect.Send -> {
+                    flush(input)
+                    if (input.trackpad(effect.payload, ownerEpoch) && effect.haptic) feedback()
+                }
+                is PadEffect.Move -> moveCursor(input, effect.x, effect.y, effect.elapsedMs)
+                is PadEffect.LocalZoom -> {
+                    x = effect.x
+                    y = effect.y
+                    adjust(effect.factor, effect.dx, effect.dy)
+                }
+            }
+        }
+        if (coasting) schedule()
+    }
+
+    private fun moveCursor(input: Controls?, dx: Double, dy: Double, ms: Double) {
+        val current = view ?: return
+        val width = if (logicalWidth > 0) logicalWidth.toDouble() else current.videoWidth
+        val delta = trackpadDelta(current, dx, dy, ms, preferences.speed.toDouble(), width)
+        target = input
+        frames.move(delta.x, delta.y)
+        cursor.move(delta.x, delta.y, width, width * current.videoHeight / current.videoWidth)
+        follow()
+        paintCursor()
+        schedule()
+    }
+
+    private fun trackpadEvent(e: MotionEvent, input: Controls, host: HostPlatform) {
+        val down = e.actionMasked == MotionEvent.ACTION_DOWN
+        if (down) {
+            if (owner !== input || input.grant != ownerEpoch || padActive) cancelPad()
+            owner = input
+            ownerEpoch = input.grant
+            padActive = true
+            cancelTap()
+        }
+        if (!padActive || input !== owner || input.grant != ownerEpoch) return
+        if (e.pointerCount !in 1..4) return cancelPad()
+        val time = e.eventTime / 1000.0
+        when (e.actionMasked) {
+            MotionEvent.ACTION_DOWN, MotionEvent.ACTION_POINTER_DOWN, MotionEvent.ACTION_MOVE -> {
+                val points = List(e.pointerCount) { MobilePoint(e.getX(it) / density, e.getY(it) / density) }
+                val frame = if (e.actionMasked == MotionEvent.ACTION_MOVE) pad.update(points, time)
+                    else pad.begin(points, time, preferences.options(host, !ValueAnimator.areAnimatorsEnabled()))
+                applyPad(frame)
+            }
+            MotionEvent.ACTION_POINTER_UP, MotionEvent.ACTION_UP -> {
+                flush(input)
+                padActive = false
+                applyPad(pad.end(time))
+            }
+            else -> cancelPad()
+        }
+    }
+
+    // Touch mode and legacy peers keep the three-finger keyboard shortcut. Track each
     // contact by ID, so opposing movement cannot look like a still centroid.
     // Finish on the first lift and ignore every subsequent finger-up.
     private fun threeFingers(e: MotionEvent, input: Controls?) {
@@ -530,8 +624,14 @@ internal class MobilePointer(
             nativePointer = false
             paintCursor()
         }
+        if (e.actionMasked == MotionEvent.ACTION_CANCEL) return cancel(input)
+        val host = input?.trackpadHost
+        if (mode == Mode.TRACKPAD && input?.interactive == true && host != null && fingers == 0) {
+            return trackpadEvent(e, input, host)
+        }
+        if (owner != null) cancelPad()
         val n = e.pointerCount
-        if (n !in 1..3 || e.actionMasked == MotionEvent.ACTION_CANCEL) return cancel(input)
+        if (n !in 1..3) return cancel(input)
         if (e.actionMasked != MotionEvent.ACTION_DOWN && fingers == 0) return
         if (n == 3) return threeFingers(e, input)
         if (fingers == 3) return cancel(input)
@@ -577,16 +677,7 @@ internal class MobilePointer(
                         frames.position(it)
                         schedule()
                     }
-                    else -> {
-                        val width = if (logicalWidth > 0) logicalWidth.toDouble() else current.videoWidth
-                        val delta = trackpadDelta(current, dx, dy, (t - last).coerceAtLeast(1).toDouble(), 1.0, width)
-                        target = input
-                        frames.move(delta.x, delta.y)
-                        cursor.move(delta.x, delta.y, width, width * current.videoHeight / current.videoWidth)
-                        follow()
-                        paintCursor()
-                        schedule()
-                    }
+                    else -> moveCursor(input, dx, dy, (t - last).coerceAtLeast(1).toDouble())
                 }
             }
             MotionEvent.ACTION_POINTER_UP, MotionEvent.ACTION_UP -> {

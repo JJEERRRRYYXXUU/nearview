@@ -110,6 +110,38 @@ import UIKit
             if step == "resize" { send("resized") }
         }
     }
+    /// Synthetic contacts, real Swift → QUIC → host authority. Run after
+    /// each reconnect and display change before using the keyboard proxy.
+    func gesturesIntoRecorder() throws {
+        stage = "trackpad"
+        guard let lease = phone.input.lease, phone.input.gesturePlatform == "macos" else { throw Fault.state }
+        let pad = TrackpadContacts()
+        var prefs = TrackpadPreferences()
+        prefs.swipe = .windows
+        func send(_ effects: [TrackpadContacts.Effect]) throws {
+            for effect in effects {
+                guard case .send(let payload, _) = effect,
+                      phone.input.sendGesture(payload, expected: lease) else { throw Fault.validation }
+            }
+        }
+        func points(_ count: Int, _ x: Int = 0, _ y: Int = 0) -> [CGPoint] {
+            (0..<count).map { CGPoint(x: 50 + 30 * $0 + x, y: 100 + y) }
+        }
+        func start(_ count: Int, _ time: Double) throws {
+            try send(pad.begin(points(count), time: time, preferences: prefs, platform: "macos", reduceMotion: true))
+        }
+        try start(2, 1)
+        try send(pad.end(time: 1.1))
+        try start(2, 2)
+        try send(pad.move(points(2, 12, -8), time: 2.02))
+        try send(pad.end(time: 2.04))
+        try start(3, 3)
+        try send(pad.move(points(3, 48), time: 3.05))
+        try send(pad.cancel())
+        try start(4, 4)
+        try send(pad.move(points(4, -48), time: 4.06))
+        try send(pad.end(time: 4.08))
+    }
     func typeIntoRecorder() throws {
         stage = "native-keyboard"
         phone.input.openKeyboard()
@@ -164,7 +196,8 @@ import UIKit
                         && self.phone.info.contains(path.route.rawValue)
                 }
                 #if NEARVIEW_VIEW_ONLY_TEST
-                guard !phone.interactive && phone.input.sticky.isEmpty && !phone.input.dragging else {
+                guard !phone.interactive && phone.input.sticky.isEmpty && !phone.input.dragging,
+                      phone.input.gesturePlatform == nil else {
                     throw Fault.unauthorized
                 }
                 #else
@@ -214,6 +247,7 @@ import UIKit
                             rx.trace.total(.audioUnavailable) == 0 else { throw Fault.validation }
                     }
                 }
+                try gesturesIntoRecorder()
                 try typeIntoRecorder()
                 phone.input.toggle(227)
                 phone.input.toggleDrag()

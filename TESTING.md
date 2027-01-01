@@ -26,6 +26,30 @@ Run `python3 -B Scripts/simulator_controls.py --p2p` for setup. Repeat with `--d
 
 If Xcode reports a missing animation-completion notification, check the recorded screen and the test runner’s wait before attributing the delay to editor focus. Record the timeout and rerun on a fresh device. Keep the accessibility audit, the first-character timing limit and all keyboard edge assertions enabled.
 
+## Negotiated gestures
+
+Build the native bridge first. Run these cases separately and keep the [device checklist](HUMAN_CHECKPOINTS.md#trackpad-on-a-paired-computer) for physical feedback, reserved iPadOS swipes and app-specific shortcuts.
+
+    cargo test --locked --manifest-path Core/nearview-core/Cargo.toml -p nearview-core --test trackpad
+    bash Scripts/swift-local.sh test -c release --filter 'trackpad|Trackpad|liveDisplayStreamSurvivesResizeSameSizeAndUnplug'
+    python3 -B Scripts/simulator_controls.py --trackpad
+    python3 -B Scripts/simulator_controls.py --trackpad --dark --accessibility-type --reduce-motion
+    python3 -B Scripts/simulator_controls.py --trackpad --model iPad-Pro-13-inch-M5-12GB --dark
+    python3 -B Scripts/simulator_controls.py --trackpad --model iPad-mini-A17-Pro --dark
+    bash Scripts/check-shared.sh --apk
+
+The [Rust tests](Core/nearview-core/tests/trackpad.rs) cover phase validation, coalescing, direction, cancellation, momentum and HID plans for multiple systems. The [Swift tests](Tests/NearviewTests/TrackpadTests.swift) also cover a rejected lease, partial posting failure and the Quartz event fields. XCUITest taps with two fingers and pinches on the real UIKit surface, then checks the mock authority and drawable. It changes the pinch target, three-finger tap and speed slider. After relaunch with a simulated Windows peer, those choices must persist and Automatic must change from Switch Spaces to Switch Windows. The same run checks the Windows keyboard strip. The [Android tests](Apps/AndroidViewer/host-tests/src/test/kotlin/local/nearview/viewer/PreviewTest.kt) deliver multi-pointer events through the production adapter and check both guides, shortcut strips, settings and surface identity.
+
+On each of six live connections, the [phone fixture](Tests/Fixtures/PeerSession/Phone.swift) also feeds synthetic contacts to the negotiated recognizer. The [test host](Tests/Fixtures/PeerSession/Host.swift) checks the exact right-click edges, diagonal scroll, cancelled window switch, Space change and subsequent keyboard input. It records events in memory so the test leaves the local desktop alone.
+
+The iPad session test reveals the system resize handle with a short edge stroke, then drags the corner while it is visible. The app must stay in front and the backing dimensions must change. A smaller thumbnail in the app switcher cannot satisfy that check.
+
+### Local macOS execution check
+
+With Accessibility and event posting enabled, a temporary app drove the [host injector](Sources/HostCore/MacInput.swift) through a test lease. It used two disposable windows, a separate full-screen Space and a second test process. The public Control-arrow chords produced distinct Mission Control and App Exposé layouts. Both windows moved out of view on extended F11 and returned to their original positions. Left and right switched the active Space. Cancelling the Command-Tab sequence kept the first app active and completing it selected the second. A four-finger tap sent Fn-N and opened Notification Center. A second tap closed it, as verified by the count of visible panels without recording their contents.
+
+A local event observer saw the primary down, drag and up, secondary and middle click edges, matching double-click counts and a two-axis pixel scroll of 17 and −26. The held ledger finished empty. A focused PDFKit test window with standard Command-equals and Command-minus menu actions stayed at 100% for a small pinch, reached 118.92% for a larger spread and returned to 100% on reversal. These observations cover the local shortcut configuration. Check individual applications, physical touch feel and Windows execution on the [device checklist](HUMAN_CHECKPOINTS.md#trackpad-on-a-paired-computer).
+
 ## Interactive video parity
 
 After building the Apple bridge, run these commands separately so timing tests have the machine to themselves.
@@ -35,7 +59,20 @@ After building the Apple bridge, run these commands separately so timing tests h
     python3 -B Scripts/simulator_controls.py --metal-parity
     python3 -B Scripts/simulator_controls.py --metal-parity --dark --accessibility-type --reduce-motion
 
-Compare the [measured stages and scope](BENCHMARKS.md#interactive-video-parity) with the [attended hardware checks](HUMAN_CHECKPOINTS.md#pointer-and-video-timing). The Metal test reads the actual canvas and layer on an isolated Simulator, including content scale, pixel bounds and object identity. It checks that opening the keyboard releases a drag. It then exercises Live and Compose on the native keyboard, checks repeated keys and sticky shortcuts with a mock authority, and rotates both ways without a new session. The fixed-clock relay test distinguishes fresh video delay from a retained telemetry reading. The video comparison uses a generated desktop and a mock injector. A classified local path does not exercise a public relay.
+Compare the [measured stages and scope](BENCHMARKS.md#interactive-video-parity) with the [attended hardware checks](HUMAN_CHECKPOINTS.md#pointer-and-video-timing). The Metal test reads the actual canvas and layer on an isolated Simulator, including content scale, pixel bounds and object identity. It checks that opening the keyboard releases a drag. It then exercises Live and Compose on the native keyboard, checks repeated keys and sticky shortcuts with a mock authority, and rotates both ways without a new session. The fixed-clock relay test distinguishes fresh video delay from a retained telemetry reading. The video comparison uses a generated desktop and a mock injector. A fourth 90-tick window sends scroll and pinch through the negotiated stream, checks the resulting displacement and balanced zoom keys and repeats the same video timeline with View Only. A classified local path does not exercise a public relay.
+
+### Local trackpad timing
+
+Five pairs of Release runs alternated the starting build between `d90983fb` and the gesture build. The [video test](Tests/NearviewTests/InteractiveVideoTests.swift) exercised direct, relay-classified and delayed-acknowledgment connections on the same Mac. Each entry below is the median of 15 window medians in milliseconds. Capture to decode runs from F1 to F9, before presentation.
+
+| Test window | Encode | Decode | Capture to decode |
+|---|---:|---:|---:|
+| Baseline with pointer movement | 9.82 | 2.55 | 53.77 |
+| Updated build with pointer movement | 9.83 | 2.50 | 53.66 |
+| Updated build in View Only during the fourth window | 9.85 | 2.56 | 54.57 |
+| Updated build with scroll and pinch | 9.82 | 2.54 | 54.26 |
+
+Across 210 windows and 6,667 matched frames, the HEVC stream stayed at 2476 × 1600 with a 7 Mbps target, at most two frames in flight and no extra keyframes or reconfiguration. Every active pointer window sent 90 datagrams. All per-window latency and image-quality checks passed. Across the 15 paired pointer windows, the median change in capture-to-decode time was +0.11 ms and the largest increase was 6.71 ms. The runs used a recording injector on the host input queue. They did not measure display scanout, a physical phone, public relay transit or target application response time.
 
 ## v0.3 development checks
 

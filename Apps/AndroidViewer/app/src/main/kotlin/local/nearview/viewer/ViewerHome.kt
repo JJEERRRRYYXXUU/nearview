@@ -328,7 +328,10 @@ internal class ViewerHome(
         var audio by remember { mutableStateOf(sound) }
         var video by remember { mutableStateOf(hevc) }
         val valid = SavedComputer.validLabel(name.trim())
-        val changed = name.trim() != computer.label || audio != sound || video != hevc
+        val original = remember { TrackpadPreferences.read(ui.context) }
+        var prefs by remember { mutableStateOf(original) }
+        var showPad by remember { mutableStateOf(false) }
+        val changed = name.trim() != computer.label || audio != sound || video != hevc || prefs != original
         val relay = when (policy) {
             "auto" -> "Auto"
             "direct_only" -> "Direct only"
@@ -354,7 +357,17 @@ internal class ViewerHome(
                     }
                     if (changed) Text("Save your changes before opening relay settings.", color = scheme.onSurfaceVariant)
                 }
-                Primary("Save", valid) { dismiss(); save(name.trim(), audio, video) }
+                TextButton({ showPad = !showPad }, Modifier.fillMaxWidth().heightIn(min = 48.dp)
+                    .semantics { stateDescription = if (showPad) "Expanded" else "Collapsed" }) {
+                    Text("Trackpad Gestures", Modifier.weight(1f), style = MaterialTheme.typography.titleMedium)
+                    Icon(if (showPad) Icons.Default.KeyboardArrowUp else Icons.Default.KeyboardArrowDown, null)
+                }
+                if (showPad) TrackpadPanel(computer.platform, prefs, false) { prefs = it }
+                Primary("Save", valid) {
+                    if (prefs != original) prefs.save(ui.context)
+                    dismiss()
+                    save(name.trim(), audio, video)
+                }
                 if (peer != null) {
                     TextButton({ dismiss(); forget() }, Modifier.fillMaxWidth().heightIn(min = 48.dp)) {
                         Text("Forget Computer", color = scheme.error)

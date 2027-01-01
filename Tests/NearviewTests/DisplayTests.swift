@@ -105,13 +105,14 @@ extension VerificationTests {
         try wait { port.snapshot != nil }
         let viewer = try Receiver(host: LAN.loopbackOnly.address, port: #require(port.snapshot),
                                   identity: b, peer: a.pin, trace: rx, offersInput: true, deviceAudio: false)
-        // Even on the primary LAN stream, negotiate telemetry exactly once.
+        // One response per extension on the primary LAN stream, in order.
         // No grant (including the retired geometry sent below) may reach this callback.
-        let offers = Locked(0)
+        let expected = [PipelineSample.middleButtonReply] +
+            (TrackpadContacts.available ? [PipelineSample.macTrackpadReply] : [])
+        let offers = Locked([UInt64]())
         viewer.onControl = { packet in
-            guard packet.kind == .pipeline, packet.id == PipelineSample.middleButtonReply,
-                  try !PipelineSample(wire: packet.body).datagrams else { throw Fault.stale }
-            offers.withLock { $0 += 1 }
+            guard packet.kind == .pipeline, try !PipelineSample(wire: packet.body).datagrams else { throw Fault.stale }
+            offers.withLock { $0.append(packet.id) }
         }
         viewer.onDisplays = { value in inventory.withLock { $0 = value } }
         viewer.onSwitched = { value in switched.withLock { $0.append(value) } }
@@ -146,7 +147,9 @@ extension VerificationTests {
         try #require(viewer.selectDisplay(3))
         try wait { host.controlDisplay == 3 && switched.snapshot.count == 3 && rx.total(.audioDecode) > start + 5 }
         #expect(!host.waitingForPicture)
-        #expect(offers.snapshot == 1 && viewer.supportsPause && !viewer.negotiated.contains(.feedbackStreamV1))
+        #expect(offers.snapshot == expected)
+        #expect(host.supportsTrackpad == TrackpadContacts.available)
+        #expect(viewer.supportsPause && !viewer.negotiated.contains(.feedbackStreamV1))
         #expect(labels.snapshot == ["Display 1 (Built-in)", "Display 2", "Display 1 (Built-in)", "Display 2"])
         #expect(switched.snapshot.map(\.id) == [2, 1, 3])
         #expect(switched.snapshot.map(\.scaleFactor) == [1, 2, 1])

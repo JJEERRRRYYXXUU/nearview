@@ -1,6 +1,8 @@
 //! Ordered, grant-scoped input. Keys and pointer buttons share a single LIFO
 //! release order. Sticky state is just a held USB modifier, never a UI-only flag.
 use crate::{
+    pairing::HostPlatform,
+    trackpad::{Mapper, Operation, Trackpad},
     wire::{Kind, Packet, Reader},
     Error, Result,
 };
@@ -187,6 +189,8 @@ pub struct Sender {
     last: u64,
     paused: bool,
     ledger: Ledger,
+    pad: Mapper,
+    pad_host: Option<HostPlatform>,
     challenge: u64,
     motion: [(f64, f64); 2],
 }
@@ -232,6 +236,7 @@ impl Sender {
         self.last = next;
         self.paused = !enabled;
         self.ledger.cutoff(Cutoff::Pause);
+        self.pad.clear(Cutoff::Pause);
         self.motion = Default::default();
         Ok(packet)
     }
@@ -290,6 +295,11 @@ impl Sender {
         let mut id = self.last;
         let mut out = Vec::with_capacity(actions.len());
         for action in actions {
+            // A key or hardware button must never release an edge owned
+            // by a semantic gesture. Its motion remains on the pointer lane.
+            if self.pad.active() && !matches!(action, Action::Relative(..) | Action::Absolute(..)) {
+                return Err(Error::State);
+            }
             ledger.apply(action)?;
             id = id.checked_add(1).ok_or(Error::State)?;
             out.push(action.packet(self.session, self.grant, self.geometry, id)?);
@@ -356,23 +366,59 @@ impl Sender {
         self.motion[i] = next;
         Ok(packets)
     }
+    pub fn trackpad(
+        &mut self,
+        host: Option<HostPlatform>,
+        gesture: Trackpad,
+    ) -> Result<Vec<Packet>> {
+        if !self.interactive() {
+            return Err(Error::ViewOnly);
+        }
+        let platform = host.ok_or(Error::Unsupported)?;
+        if self.ledger.held() != self.pad.held() || self.pad_host.is_some_and(|p| p != platform) {
+            return Err(Error::State);
+        }
+        let mut pad = self.pad.clone();
+        let mut ledger = self.ledger.clone();
+        for operation in pad.apply(platform, gesture)? {
+            if let Operation::Edge(key, down) = operation {
+                ledger.apply(&Action::Change(key, down))?
+            }
+        }
+        let next = self.last.checked_add(1).ok_or(Error::State)?;
+        let mut body = self.grant.to_be_bytes().to_vec();
+        body.extend(self.geometry.to_be_bytes());
+        body.extend(gesture.encode()?);
+        let packet = Packet::new(Kind::Input, self.session, next, body)?;
+        self.last = next;
+        self.ledger = ledger;
+        self.pad = pad;
+        self.pad_host = Some(platform);
+        Ok(vec![packet])
+    }
     pub fn release_held(&mut self) -> Result<Vec<Packet>> {
+        let mut out = if let Some(cancel) = self.pad.cancel() {
+            self.trackpad(self.pad_host, cancel)?
+        } else {
+            vec![]
+        };
         let actions: Vec<_> = self
             .held()
             .iter()
             .rev()
             .map(|k| Action::Change(*k, false))
             .collect();
-        if actions.is_empty() {
-            return Ok(Vec::new());
+        if !actions.is_empty() {
+            out.extend(self.batch(&actions)?);
         }
-        self.batch(&actions)
+        Ok(out)
     }
     pub fn cutoff(&mut self, why: Cutoff) -> Vec<Control> {
         self.motion = Default::default();
         self.grant = 0;
         self.paused = false;
         self.challenge = 0;
+        self.pad.clear(why);
         self.ledger.cutoff(why)
     }
 }

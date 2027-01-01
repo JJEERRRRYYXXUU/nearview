@@ -13,6 +13,7 @@ pub mod pipeline;
 pub mod quality;
 pub mod session;
 mod stats;
+pub mod trackpad;
 pub mod transport;
 pub mod typing;
 pub mod viewport;

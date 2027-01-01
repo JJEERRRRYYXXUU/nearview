@@ -33,13 +33,20 @@ final class CompanionControls: XCTestCase {
 
     // Use iPadOS windowing itself. AX reports buttons in screen space
     // while the application's own frame is relative to the window origin.
-    @MainActor private func narrowWindow(_ app: XCUIApplication) {
+    @MainActor private func narrowWindow(_ app: XCUIApplication, deferredEdges: Bool = false) {
         let window = app.windows.firstMatch
         let old = window.frame
         let handle = window.coordinate(withNormalizedOffset: .init(dx: 1, dy: 1)).withOffset(.init(dx: -6, dy: -6))
         let target = window.coordinate(withNormalizedOffset: .init(dx: 0.44, dy: 0.81))
+        // A session defers system edges. Reveal the temporary resize handle
+        // with a short stroke, then grab it before iPadOS hides it again.
+        if deferredEdges {
+            let reveal = handle.withOffset(.init(dx: -42, dy: -30))
+            handle.press(forDuration: 0.05, thenDragTo: reveal, withVelocity: .fast, thenHoldForDuration: 0)
+        }
         handle.press(forDuration: 0.25, thenDragTo: target, withVelocity: .slow, thenHoldForDuration: 0.25)
         RunLoop.current.run(until: Date(timeIntervalSinceNow: 1.25))
+        XCTAssertEqual(app.state, .runningForeground)
         print("Tablet resize", old.size, window.frame.size)
         XCTAssertLessThan(window.frame.width, 600)
         XCTAssertLessThan(window.frame.width, old.width - 50)
@@ -202,7 +209,7 @@ final class CompanionControls: XCTestCase {
             }
             if cycle == 5 {
                 awaitStep("resize 5")
-                narrowWindow(app)
+                narrowWindow(app, deferredEdges: true)
             } else {
                 awaitStep("background \(cycle)")
                 XCUIDevice.shared.press(.home)
@@ -270,7 +277,11 @@ final class CompanionControls: XCTestCase {
         XCTAssertTrue(app.buttons["View Only"].waitForExistence(timeout: 4))
         tabletTap("View Only", in: app)
         check("After resume")
-        narrowWindow(app)
+        let previousDrawable = try XCTUnwrap(audit.value as? String)
+        narrowWindow(app, deferredEdges: true)
+        // An app switcher thumbnail is also narrower. Only a real resizable
+        // window keeps focus and changes the full-window Metal drawable.
+        XCTAssertNotEqual(audit.value as? String, previousDrawable)
         check("Resized")
         let stats = app.buttons["Show Telemetry HUD"].firstMatch
         XCTAssertTrue(stats.isHittable)
@@ -498,8 +509,55 @@ final class CompanionControls: XCTestCase {
         renderer.tap()
         app.buttons["Metal"].tap()
         XCTAssertEqual(renderer.value as? String, "Metal")
-        app.swipeUp()
-        try capture("renderer")
+        // At standard type sizes, the renderer and first Trackpad
+        // control are already visible together. AX5 needs a second screen.
+        let headerBottom = closeSettings.frame.maxY + 5
+        let originPoint = app.coordinate(withNormalizedOffset: .zero)
+        func align(_ item: XCUIElement, top: CGFloat) {
+            reveal(item)
+            for _ in 0..<4 {
+                let remaining = item.frame.minY - top
+                guard abs(remaining) > 5 else { break }
+                // The first ten points of a press-drag establish a pan.
+                let shift = remaining + (remaining > 0 ? 10 : -10)
+                let startY = shift > 0 ? app.frame.height - 90 : headerBottom + 40
+                let endY = min(app.frame.height - 90, max(headerBottom + 40, startY - shift))
+                let before = item.frame
+                originPoint.withOffset(CGVector(dx: 10, dy: startY)).press(
+                    forDuration: 0.1, thenDragTo: originPoint.withOffset(CGVector(dx: 10, dy: endY)),
+                    withVelocity: .slow, thenHoldForDuration: 0.3)
+                if abs(item.frame.minY - before.minY) < 2 { break }
+            }
+        }
+        let traceToggle = app.switches["Save local trace"].firstMatch
+        let natural = app.switches["Natural Scrolling"].firstMatch
+        func visible(_ item: XCUIElement) {
+            XCTAssertTrue(item.isHittable, item.label)
+            XCTAssertGreaterThanOrEqual(item.frame.minY, headerBottom, item.label)
+            XCTAssertLessThanOrEqual(item.frame.maxY, app.frame.maxY - 8, item.label)
+        }
+        let enlarged = request.contains("ax5")
+        try capture("renderer") {
+            visible(renderer)
+            visible(traceToggle)
+            if !enlarged { visible(natural) }
+        }
+        if enlarged {
+            // Leave space for the wrapping Trackpad Gestures heading.
+            align(natural, top: headerBottom + app.frame.height / 6)
+            try checkTextContrast(natural)
+            let pinch = app.buttons["2-Finger Pinch"].firstMatch
+            try checkTextContrast(pinch)
+            try capture("trackpad-settings") {
+                visible(natural)
+                visible(pinch)
+            }
+        }
+        XCTAssertEqual(natural.value as? String, "1")
+        for value in ["0", "1"] {
+            natural.coordinate(withNormalizedOffset: CGVector(dx: 0.9, dy: 0.5)).tap()
+            XCTAssertEqual(natural.value as? String, value)
+        }
         closeSettings.tap()
         XCUIDevice.shared.orientation = .landscapeLeft
         RunLoop.current.run(until: Date(timeIntervalSinceNow: 0.9))
@@ -653,6 +711,10 @@ final class CompanionControls: XCTestCase {
             XCTAssertGreaterThanOrEqual(action.frame.height, 43.9)
             picture("search-action")
             try checkTextContrast(action)
+            for button in [scan, paste] {
+                XCTAssertTrue(app.frame.contains(button.frame) && button.isHittable)
+                try checkTextContrast(button)
+            }
             // The whole-page audit scrolls to the header while sampling
             // offscreen labels. Measure the visible footer first, then
             // return to a stable top position for a second full audit.
@@ -915,6 +977,92 @@ final class CompanionControls: XCTestCase {
         tap("Command")
         tap("Disconnect")
         XCTAssertTrue(app.staticTexts["Verified keyboard cleanup"].waitForExistence(timeout: 5), app.debugDescription)
+    }
+
+    @MainActor func testNegotiatedTrackpad() throws {
+        defer { XCUIDevice.shared.orientation = .portrait }
+        let app = launchTablet("--trackpad", "--retina")
+        tabletTap("Grant mock input", in: app)
+        let canvas = app.staticTexts["Drawable audit"]
+        XCTAssertTrue(canvas.waitForExistence(timeout: 10))
+        let drawable = try XCTUnwrap(canvas.value as? String)
+        XCTAssertTrue(drawable.hasPrefix("Retina "))
+        let pointer = app.descendants(matching: .any).matching(identifier: "Remote pointer").firstMatch
+        XCTAssertTrue(pointer.waitForExistence(timeout: 5))
+        pointer.twoFingerTap()
+        pointer.pinch(withScale: 1.7, velocity: 1.5)
+        picture("Remote pinch")
+        let audit = app.staticTexts["Trackpad audit"]
+        let result = XCTNSPredicateExpectation(predicate: NSPredicate(format: "value == %@", "right true zoom true held 0"),
+                                               object: audit)
+        XCTAssertEqual(XCTWaiter.wait(for: [result], timeout: 4), .completed, String(describing: audit.value))
+        XCTAssertEqual(canvas.value as? String, drawable)
+        tabletTap("More controls", in: app)
+        tabletTap("Gestures", in: app)
+        XCTAssertTrue(app.staticTexts["Trackpad Gestures"].waitForExistence(timeout: 5))
+        picture("Mac guide")
+        func revealSetting(_ item: XCUIElement) -> XCUIElement {
+            for _ in 0..<12 {
+                if item.exists && item.isHittable { break }
+                app.swipeUp(velocity: .slow)
+            }
+            XCTAssertTrue(item.isHittable, item.label)
+            return item
+        }
+        func menu(_ name: String) -> XCUIElement {
+            let item = revealSetting(app.buttons[name].firstMatch)
+            XCTAssertGreaterThanOrEqual(item.frame.height, 43.9, name)
+            return item
+        }
+        let zoom = menu("2-Finger Pinch")
+        XCTAssertEqual(zoom.value as? String, "Zoom Remote App")
+        picture("Gesture preferences")
+        zoom.tap()
+        let local = UIDevice.current.userInterfaceIdiom == .pad ? "Zoom iPad Screen" : "Zoom Phone Screen"
+        let option = app.buttons[local].firstMatch
+        XCTAssertTrue(option.wait(for: \.isHittable, toEqual: true, timeout: 4))
+        option.tap()
+        XCTAssertEqual(zoom.value as? String, local)
+        let tap = menu("3-Finger Tap")
+        XCTAssertEqual(tap.value as? String, "Middle Click")
+        tap.tap()
+        let search = app.buttons["Search"].firstMatch
+        XCTAssertTrue(search.wait(for: \.isHittable, toEqual: true, timeout: 4))
+        search.tap()
+        XCTAssertEqual(tap.value as? String, "Search")
+        XCTAssertEqual(menu("3-Finger Swipe Left/Right").value as? String, "Automatic · Switch Spaces")
+        let speed = revealSetting(app.sliders["Trackpad Speed"].firstMatch)
+        let initial = try XCTUnwrap(speed.value as? String)
+        speed.adjust(toNormalizedSliderPosition: 0.8)
+        let changed = try XCTUnwrap(speed.value as? String)
+        XCTAssertNotEqual(changed, initial)
+        picture("Trackpad speed")
+        tabletTap("Close gestures", in: app)
+        XCTAssertEqual(canvas.value as? String, drawable)
+        app.terminate()
+        app.launchArguments.append("--windows")
+        app.launch()
+        tabletTap("Grant mock input", in: app)
+        tabletTap("More controls", in: app)
+        tabletTap("Gestures", in: app)
+        XCTAssertTrue(app.descendants(matching: .any).matching(identifier: "Windows PC").firstMatch.waitForExistence(timeout: 4))
+        picture("Windows guide")
+        XCTAssertEqual(menu("2-Finger Pinch").value as? String, local)
+        XCTAssertEqual(menu("3-Finger Tap").value as? String, "Search")
+        XCTAssertEqual(menu("3-Finger Swipe Left/Right").value as? String, "Automatic · Switch Windows")
+        XCTAssertEqual(revealSetting(app.sliders["Trackpad Speed"].firstMatch).value as? String, changed)
+        tabletTap("Close gestures", in: app)
+        tabletTap("Keyboard", in: app)
+        XCTAssertTrue(app.keyboards.firstMatch.waitForExistence(timeout: 6))
+        let tutorial = app.buttons["Continue"].firstMatch
+        if tutorial.wait(for: \.isHittable, toEqual: true, timeout: 3) { tutorial.tap() }
+        for name in ["Win", "Alt", "Ctrl", "Snap Left", "Snap Right", "Task View", "Copy", "Paste", "Undo"] {
+            XCTAssertTrue(app.buttons[name].firstMatch.waitForExistence(timeout: 5), name)
+        }
+        XCTAssertTrue(app.buttons["Dismiss keyboard"].firstMatch.wait(for: \.isHittable, toEqual: true, timeout: 5))
+        picture("Windows keyboard")
+        tabletTap("Dismiss keyboard", in: app)
+        XCTAssertTrue(app.keyboards.firstMatch.waitForNonExistence(timeout: 5))
     }
 
     @MainActor func testPrecisionControls() throws {

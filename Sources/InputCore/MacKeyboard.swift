@@ -64,6 +64,56 @@ public enum MacKeyboard {
         lease = current
     }
     public var active: Bool { remote.lease == lease }
+    public var gesturePlatform: String? { active ? remote.trackpadPlatform : nil }
+
+    // AppKit owns ordinary cursor movement and click synthesis. Indirect
+    // three/four-touch groups and magnification share the mobile recognizer.
+    private let contacts = TrackpadContacts()
+    private var contactCount = 0
+    private var magnificationSpan: CGFloat = 0
+    public var inGesture: Bool { contactCount > 0 || magnificationSpan > 0 }
+
+    private func emit(_ effects: [TrackpadContacts.Effect]) -> Bool {
+        for effect in effects {
+            guard case .send(let payload, _) = effect, remote.trackpad(payload, expected: lease) else { return false }
+        }
+        return true
+    }
+    public func indirect(_ points: [CGPoint], began: Bool, at time: Double, preferences: TrackpadPreferences) -> Bool {
+        guard let host = gesturePlatform, modifiers.isEmpty, (3...4).contains(points.count) else {
+            return finishGesture(at: time, cancelled: true)
+        }
+        if began {
+            if magnificationSpan > 0 && !finishGesture(at: time, cancelled: true) { return false }
+            contactCount = points.count
+            var settings = preferences
+            if settings.threeTap == .keyboard { settings.threeTap = .middle }
+            return emit(contacts.begin(points, time: time, preferences: settings, platform: host, reduceMotion: true))
+        }
+        guard contactCount == points.count else { return finishGesture(at: time, cancelled: true) }
+        return emit(contacts.move(points, time: time))
+    }
+    public func magnify(by factor: CGFloat, at time: Double) -> Bool {
+        guard let host = gesturePlatform, modifiers.isEmpty, contactCount == 0,
+              factor.isFinite, factor > 0 else { return finishGesture(at: time, cancelled: true) }
+        // AppKit supplies a fractional scale change without a span. A fixed
+        // centroid and a reference span keep the same lock and zoom limits.
+        func span(_ width: CGFloat) -> [CGPoint] { [CGPoint(x: -width / 2, y: 0), CGPoint(x: width / 2, y: 0)] }
+        if magnificationSpan == 0 {
+            magnificationSpan = 160
+            guard emit(contacts.begin(span(magnificationSpan), time: time, preferences: .init(),
+                                      platform: host, reduceMotion: true)) else { return false }
+        }
+        magnificationSpan = max(8, min(8192, magnificationSpan * factor))
+        return emit(contacts.move(span(magnificationSpan), time: time))
+    }
+    @discardableResult public func finishGesture(at time: Double = 0, cancelled: Bool = false) -> Bool {
+        guard inGesture else { return true }
+        contactCount = 0
+        magnificationSpan = 0
+        let effects = cancelled ? contacts.cancel() : contacts.end(time: time)
+        return !active || emit(effects)
+    }
     @discardableResult public func key(_ key: UInt16, down: Bool, repeating: Bool = false) -> Bool {
         guard active, RemoteAction.validUSB(key) else { return false }
         let id = Int32(key)
@@ -123,13 +173,14 @@ public enum MacKeyboard {
         remote.delta(x: x, y: y, scroll: true, expected: lease)
     }
     @discardableResult public func release() -> Bool {
+        let cancelled = finishGesture(cancelled: true)
         modifiers.removeAll()
         let actions = held.release()
-        guard active else { return true }
+        guard active else { return cancelled }
         for offset in stride(from: 0, to: actions.count, by: 10) {
             guard remote.sequence(Array(actions.dropFirst(offset).prefix(10)), expected: lease) else { return false }
         }
-        return true
+        return cancelled
     }
 }
 #endif
