@@ -52,7 +52,19 @@ private final class Transit: @unchecked Sendable {
         condition.broadcast()
         condition.unlock()
         let now = Mono.ns
-        if now < item.at { Thread.sleep(forTimeInterval: Double(item.at - now) / 1e9) }
+        if now < item.at {
+            // Keep the simulated propagation delay on its monotonic deadline
+            // even when the OS batches lower-priority thread wakeups.
+            let signal = DispatchSemaphore(value: 0)
+            let wake = DispatchSource.makeTimerSource(flags: .strict, queue: .global(qos: .userInitiated))
+            wake.setEventHandler { signal.signal() }
+            wake.activate()
+            repeat {
+                wake.schedule(deadline: .init(uptimeNanoseconds: item.at), leeway: .microseconds(100))
+                signal.wait()
+            } while Mono.ns < item.at
+            wake.cancel()
+        }
         return item.data
     }
     func stop() {

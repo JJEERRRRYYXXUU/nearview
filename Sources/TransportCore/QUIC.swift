@@ -188,6 +188,31 @@ public final class QUICLink: @unchecked Sendable {
     /// Session traffic is admitted only after TLS pin or full EndpointId validation.
     public var pinnedPeer: Fingerprint { peer }
     private var pacing = false
+    // Owned by the stream queue. Each wake admits just the next write.
+    private var pacingTimer: DispatchSourceTimer?
+    private var pacingStep: (deadline: DispatchTime, resume: () -> Void)?
+
+    private func pace(at deadline: DispatchTime, resume: @escaping () -> Void) {
+        guard !isClosed else { return }
+        if pacingTimer == nil {
+            let timer = DispatchSource.makeTimerSource(flags: .strict, queue: queue)
+            timer.setEventHandler { [weak self] in self?.advancePacing() }
+            timer.activate()
+            pacingTimer = timer
+        }
+        pacingStep = (deadline, resume)
+        pacingTimer?.schedule(deadline: deadline, leeway: .microseconds(100))
+    }
+
+    private func advancePacing() {
+        guard let step = pacingStep else { return }
+        guard DispatchTime.now() >= step.deadline else {
+            pacingTimer?.schedule(deadline: step.deadline, leeway: .microseconds(100))
+            return
+        }
+        pacingStep = nil
+        if !isClosed { step.resume() }
+    }
     public var overlay: Bool { lan?.overlay ?? false }
     public var feedbackReady: Bool { state.withLock { !$0.expectsFeedback || $0.joined } }
     private let queue: DispatchQueue
@@ -669,7 +694,7 @@ public final class QUICLink: @unchecked Sendable {
                     return
                 }
                 if end < data.count {
-                    self.queue.asyncAfter(deadline: deadline) { [weak self] in
+                    self.pace(at: deadline) { [weak self] in
                         self?.writeVideo(data, offset: end, budget: budget, completion: completion)
                     }
                 } else {
@@ -740,6 +765,9 @@ public final class QUICLink: @unchecked Sendable {
             connection?.cancel()
         }
         queue.async { [self] in
+            pacingStep = nil
+            pacingTimer?.cancel()
+            pacingTimer = nil
             framer = Framer()
             let callback = onClose
             onReady = nil
