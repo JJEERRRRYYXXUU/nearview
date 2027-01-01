@@ -127,7 +127,33 @@ private struct ParityWindow {
     }
 }
 
+/// Use the same four crossovers in every environment. AB, BA, BA, AB
+/// balances the position of each condition and cancels linear drift in
+/// the paired differences. Each observation is a whole window median.
+private enum ParityComparison {
+    static let inputFirst = [false, true, true, false]
+
+    static func median(_ differences: [Double]) throws -> Double {
+        try #require(differences.count == inputFirst.count)
+        try #require(differences.allSatisfy { $0.isFinite })
+        let ordered = differences.sorted()
+        return (ordered[1] + ordered[2]) / 2
+    }
+}
+
 extension VerificationTests {
+    @Test func pairedTimingKeepsSystematicRegressions() throws {
+        #expect(ParityComparison.inputFirst == [false, true, true, false])
+        for limit in [15.0, 5, 3] {
+            // Linear drift in the background has opposite signs in BA and AB.
+            let drift = ParityComparison.inputFirst.map { $0 ? -2.0 : 2.0 }
+            #expect(try ParityComparison.median(drift) == 0)
+            #expect(try ParityComparison.median(drift.map { $0 + limit }) == limit)
+            let over = limit + 0.25
+            #expect(try ParityComparison.median([over, -8, over, over]) > limit)
+        }
+    }
+
     @Test(.enabled(if: NativePeers.engine != nil)) @MainActor func interactiveVideoParity() async throws {
         try await compareVideo(route: .direct)
     }
@@ -144,17 +170,32 @@ extension VerificationTests {
     // encode time can change late in *both* runs even with no input at all.
     // Admission, format, quality, recovery and lease checks apply in each run.
     @MainActor private func compareVideo(route: TransportRoute, delayACK: Bool = false) async throws {
-        let pair = try await PairedSockets.make()
-        let control = try await runVideo(pair, route: route, approve: false, delayACK: delayACK)
-        let active = try await runVideo(pair, route: route, approve: true, delayACK: delayACK)
-        try #require(control.count == 4 && active.count == 4)
-        for (reference, report) in zip(control, active) {
-            print("Parity delta", report.phase, "F1-F9", report.latency - reference.latency,
-                  "encode", report.encode - reference.encode, "decode", report.decode - reference.decode)
-            #expect(reference.phase == "control-" + report.phase)
-            #expect(report.latency < reference.latency + 15)
-            #expect(report.encode < reference.encode + 5)
-            #expect(report.decode < reference.decode + 3)
+        var trials = [(control: [ParityWindow.Results], active: [ParityWindow.Results])]()
+        for (index, inputFirst) in ParityComparison.inputFirst.enumerated() {
+            let pair = try await PairedSockets.make()
+            print("Parity pair", index + 1, inputFirst ? "input first" : "control first")
+            let first = try await runVideo(pair, route: route, approve: inputFirst, delayACK: delayACK)
+            let second = try await runVideo(pair, route: route, approve: !inputFirst, delayACK: delayACK)
+            try #require(first.count == 4 && second.count == 4)
+            trials.append(inputFirst ? (second, first) : (first, second))
+        }
+        for (index, phase) in ["view", "idle", "moving", "trackpad"].enumerated() {
+            var latency = [Double](), encode = [Double](), decode = [Double]()
+            for trial in trials {
+                let reference = trial.control[index], report = trial.active[index]
+                try #require(reference.phase == "control-" + phase && report.phase == phase)
+                latency.append(report.latency - reference.latency)
+                encode.append(report.encode - reference.encode)
+                decode.append(report.decode - reference.decode)
+            }
+            print("Parity observations", phase, "F1-F9", latency, "encode", encode, "decode", decode)
+            let captureToDecode = try ParityComparison.median(latency)
+            let encoding = try ParityComparison.median(encode)
+            let decoding = try ParityComparison.median(decode)
+            print("Parity delta", phase, "F1-F9", captureToDecode, "encode", encoding, "decode", decoding)
+            #expect(captureToDecode < 15)
+            #expect(encoding < 5)
+            #expect(decoding < 3)
         }
     }
 
