@@ -43,7 +43,7 @@ class OrientationTest {
             controller.start().resume().visible()
             compose.waitUntil(5000) {
                 shadowOf(Looper.getMainLooper()).idle()
-                compose.onAllNodesWithText("Saved Macs").fetchSemanticsNodes(atLeastOneRootRequired = false).isNotEmpty()
+                compose.onAllNodesWithText("Saved Computers").fetchSemanticsNodes(atLeastOneRootRequired = false).isNotEmpty()
             }
             fun field(name: String) = MainActivity::class.java.getDeclaredField(name).apply { isAccessible = true }
             val start = MainActivity::class.java.declaredMethods.single { it.name.startsWith("start-") &&

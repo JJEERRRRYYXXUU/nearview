@@ -37,7 +37,7 @@ internal class Panels(
         if (available) {
             var muted = mute
             var volume = level
-            body.add(ui.check("Mute Mac audio", muted) {
+            body.add(ui.check("Mute host audio", muted) {
                 muted = it
                 change(muted, volume)
             })
@@ -48,13 +48,13 @@ internal class Panels(
                 max = 100
                 progress = volume
                 minimumHeight = ui.dp(48)
-                contentDescription = "Mac audio volume, $volume percent"
+                contentDescription = "Host audio volume, $volume percent"
                 setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
                     override fun onProgressChanged(slider: SeekBar, value: Int, fromUser: Boolean) {
                         if (!fromUser) return
                         volume = value
                         status.text = volumeLabel()
-                        contentDescription = "Mac audio volume, $value percent"
+                        contentDescription = "Host audio volume, $value percent"
                         change(muted, volume)
                     }
                     override fun onStartTrackingTouch(slider: SeekBar) = Unit
@@ -66,7 +66,7 @@ internal class Panels(
             body.add(bar, height = ui.dp(56))
             body.add(ui.label("Volume changes apply only to this phone.", 15, color = c.quiet), top = 8)
         } else {
-            body.add(ui.label("No Mac audio", 22, true))
+            body.add(ui.label("No host audio", 22, true))
             body.add(ui.label("Enable audio on both devices before connecting. Video can continue without sound.",
                 16, color = c.quiet), top = 12)
         }
@@ -78,7 +78,7 @@ internal class Panels(
         val values = current()
         val body = ui.body()
         body.add(ui.label("Shortcuts and snippets", 23, true))
-        body.add(ui.label("Saved only on this phone. Running a macro requires Mac approval.", 16, color = c.quiet), top = 6)
+        body.add(ui.label("Saved only on this phone. Running a macro requires host approval.", 16, color = c.quiet), top = 6)
         for ((index, value) in values.withIndex()) {
             val kind = if (value.snippet) "Snippet" else "Shortcut"
             body.add(ui.button(value.label, hint = "Edit $kind, " + value.label) { editor(index) }, top = 12)

@@ -92,7 +92,18 @@ public final class ScreenCaptureKitSource: NSObject, AudioFrameSource, LiveDispl
         var last: UInt64 = 0
     }
     private let callbacks = Locked(Callbacks())
-    public init(selection: CaptureSelection, spec: VideoSpec, depth: Int = 3, bgra: Bool = false, trace: Trace, allowDisplaySwitching: Bool = false) throws {
+    private let excluded: [SCRunningApplication]
+    /// Exclude the owner UI from live pixels, including fresh pairing
+    /// credentials. Apply the same filter to stills and display switches.
+    private func sharedFilter(_ selection: CaptureSelection) -> SCContentFilter {
+        if case .display(let display) = selection, !excluded.isEmpty {
+            return SCContentFilter(display: display, excludingApplications: excluded, exceptingWindows: [])
+        }
+        return selection.filter
+    }
+    public init(selection: CaptureSelection, spec: VideoSpec, depth: Int = 3, bgra: Bool = false, trace: Trace,
+                allowDisplaySwitching: Bool = false, excluding: [SCRunningApplication] = []) throws {
+        excluded = excluding
         guard depth == 3, !(bgra && spec.fullRange) else { throw Fault.bounds }
         self.trace = trace
         canSwitchDisplays = allowDisplaySwitching && selection.displayID != nil
@@ -168,7 +179,7 @@ public final class ScreenCaptureKitSource: NSObject, AudioFrameSource, LiveDispl
         work.sync {}
         let local = stream.snapshot
         do {
-            try await display.install(on: plan.snapshot.terminated ? nil : local, filter: next.filter, config: config)
+            try await display.install(on: plan.snapshot.terminated ? nil : local, filter: sharedFilter(next), config: config)
         } catch {
             // A removed screen can terminate SCStream before macOS
             // delivers the display notification. Recover capture only.
@@ -228,7 +239,7 @@ public final class ScreenCaptureKitSource: NSObject, AudioFrameSource, LiveDispl
             sample.scalesToFit = true
             sample.showsCursor = true
             sample.capturesAudio = false
-            SCScreenshotManager.captureSampleBuffer(contentFilter: current.selection.filter, configuration: sample) {
+            SCScreenshotManager.captureSampleBuffer(contentFilter: sharedFilter(current.selection), configuration: sample) {
                 [weak self, weak local] buffer, _ in
                 self?.work.async { [weak self, weak local] in
                     guard let self, let local, let pending = self.pendingFrame(local, generation),
@@ -263,7 +274,7 @@ public final class ScreenCaptureKitSource: NSObject, AudioFrameSource, LiveDispl
         async throws
     {
         config.capturesAudio = audio
-        let local = SCStream(filter: plan.snapshot.selection.filter, configuration: config, delegate: self)
+        let local = SCStream(filter: sharedFilter(plan.snapshot.selection), configuration: config, delegate: self)
         if audio { try local.addStreamOutput(self, type: .audio, sampleHandlerQueue: audioQueue) }
         try local.addStreamOutput(self, type: .screen, sampleHandlerQueue: work)
         try stream.withLock { ref in

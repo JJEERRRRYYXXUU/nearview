@@ -26,11 +26,10 @@ for product, role in (("NearviewHost", "Host"), ("NearviewMac", "Viewer")):
         CFBundleShortVersionString="0.4.0",
         LSMinimumSystemVersion="14.0",
         NSHighResolutionCapable=True,
-        NSLocalNetworkUsageDescription="Connect to one paired device on your LAN or private VPN.",
         NSPrincipalClass="NSApplication",
     )
-    if product == "NearviewHost":
-        info.update(plistlib.loads(Path("Apps/Host/Info.plist").read_bytes()))
+    source = "Host" if product == "NearviewHost" else "MacViewer"
+    info.update(plistlib.loads((Path("Apps") / source / "Info.plist").read_bytes()))
     (contents / "Info.plist").write_bytes(plistlib.dumps(info))
     subprocess.run(["codesign", "--force", "--sign", "-", "--timestamp=none", str(app)], check=True)
     subprocess.run(["codesign", "--verify", "--strict", str(app)], check=True)

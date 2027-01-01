@@ -88,6 +88,10 @@ tasks.withType<Test>().configureEach {
     inputs.file(desktop.resolve(System.mapLibraryName("nearview_bridge")))
     inputs.file(vectors)
     systemProperty("nearview.vectors", vectors.absolutePath)
+    System.getenv("NEARVIEW_TEST_QR")?.let { path ->
+        inputs.file(path)
+        systemProperty("nearview.hostQR", path)
+    }
     systemProperty("jna.library.path", desktop.absolutePath)
     systemProperty("robolectric.dependency.repo.url", "https://repo.maven.apache.org/maven2")
     systemProperty("nearview.captures", layout.buildDirectory.dir("previews").get().asFile.absolutePath)

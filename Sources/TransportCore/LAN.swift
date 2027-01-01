@@ -102,6 +102,25 @@ public struct LAN: Equatable, Sendable {
         if bytes.count == 4 { return IPv4Address(bytes)?.debugDescription }
         return IPv6Address(bytes)?.debugDescription
     }
+    /// A private direct listener needs a contiguous prefix and a bounded
+    /// unicast range on the same physical interface as the certificate host.
+    public var directPrefix: UInt8? {
+        guard !loopback, !overlay, let ip = Self.ipv4(address), mask.count == 4 else { return nil }
+        let bits = mask.reduce(UInt32(0)) { ($0 << 8) | UInt32($1) }
+        let prefix = bits.nonzeroBitCount
+        guard (1...30).contains(prefix), bits == UInt32.max << (32 - prefix),
+              Self.isPrivate(ip & bits), Self.isPrivate(ip | ~bits),
+              ip & ~bits != 0, ip & ~bits != ~bits else { return nil }
+        return UInt8(prefix)
+    }
+
+    /// Never silently opt in to a VPN, public lookup or relay. Prefer the
+    /// built-in interface when more than one local IPv4 network is usable.
+    public static func pairingRoute(in routes: [LAN]) -> LAN? {
+        let local = routes.filter { !$0.loopback && !$0.tunnel && !$0.overlay }
+        return local.first { $0.interface == "en0" } ?? local.first
+    }
+
     public static func interfaces() -> [LAN] {
         var head: UnsafeMutablePointer<ifaddrs>?
         guard getifaddrs(&head) == 0, let first = head else { return [] }

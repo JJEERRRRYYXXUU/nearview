@@ -1,7 +1,7 @@
 //! A publishable identifier is not authority. The invitation secret is valid
 //! for one approval only. Saved destinations never contain the secret.
 use super::*;
-use crate::pairing::{unix_time, Pin, LIFETIME};
+use crate::pairing::{unix_time, HostPlatform, Pin, LIFETIME};
 use crate::wire::Reader;
 use base64::{engine::general_purpose::URL_SAFE_NO_PAD as B64, Engine};
 use hmac::{Hmac, Mac};
@@ -239,6 +239,7 @@ impl Destination {
 }
 
 pub struct Invite {
+    pub host_platform: Option<HostPlatform>,
     target: Destination,
     expires: u64,
     token: Zeroizing<[u8; 24]>,
@@ -255,6 +256,7 @@ impl Invite {
         let mut token = Zeroizing::new([0; 24]);
         getrandom::fill(&mut *token).map_err(|_| Error::Trust)?;
         Ok(Self {
+            host_platform: None,
             target,
             expires: unix_time()?.checked_add(LIFETIME).ok_or(Error::Expired)?,
             token,
@@ -264,10 +266,12 @@ impl Invite {
         if code.len() > 1024 {
             return Err(Error::Malformed);
         }
+        let (payload, host_platform) = HostPlatform::split(code)?;
         let data = Zeroizing::new(
             B64.decode(
-                code.strip_prefix(PREFIX)
-                    .or_else(|| code.strip_prefix(MULTI_PREFIX))
+                payload
+                    .strip_prefix(PREFIX)
+                    .or_else(|| payload.strip_prefix(MULTI_PREFIX))
                     .ok_or(Error::Malformed)?,
             )
             .map_err(|_| Error::Malformed)?,
@@ -282,6 +286,7 @@ impl Invite {
         let token = Zeroizing::new(reader.array()?);
         reader.finish()?;
         let result = Self {
+            host_platform,
             target,
             expires,
             token,
@@ -303,6 +308,9 @@ impl Invite {
         bytes.extend_from_slice(&*self.token);
         let mut s = Zeroizing::new(String::from(if multi { MULTI_PREFIX } else { PREFIX }));
         B64.encode_string(&*bytes, &mut s);
+        if let Some(platform) = self.host_platform {
+            platform.append(&mut s);
+        }
         s
     }
     fn check_at(&self, now: u64) -> Result<()> {

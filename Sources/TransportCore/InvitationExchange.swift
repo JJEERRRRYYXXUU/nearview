@@ -6,7 +6,9 @@ import SharedProtocol
 /// source, input grant, or media callback exists on this ALPN.
 @MainActor public final class InvitationExchange {
     private var listener: NWListener?
+    private weak var sharedListener: QUICHost?
     private var admitted: NWConnectionGroup?
+    private var incoming: QUICStream?
     private var connection: NWConnection?
     private var timeout: Task<Void, Never>?
     private var finished = false
@@ -28,20 +30,26 @@ import SharedProtocol
         gate = InvitationGate(offer)
     }
 
-    public static func host(_ offer: Invitation, route: LAN, identity: DeviceIdentity) throws -> InvitationExchange {
+    public static func host(_ offer: Invitation, route: LAN, identity: DeviceIdentity,
+                            live: QUICHost? = nil) throws -> InvitationExchange {
         guard !route.loopback, offer.addresses.contains(route.address), offer.host == identity.pin else {
             throw Fault.unauthorized
         }
-        return try listening(offer, route: route, identity: identity, port: offer.port)
+        return try listening(offer, route: route, identity: identity, port: offer.port, live: live)
     }
 
-    static func listening(_ offer: Invitation, route: LAN, identity: DeviceIdentity, port: UInt16) throws
+    static func listening(_ offer: Invitation, route: LAN, identity: DeviceIdentity, port: UInt16, live: QUICHost? = nil) throws
         -> InvitationExchange
     {
         guard offer.valid, offer.host == identity.pin, let local = NWEndpoint.Port(rawValue: port) else {
             throw Fault.unauthorized
         }
         let result = InvitationExchange(offer, route: route, identity: identity, server: true)
+        if let live {
+            try live.register(result, on: route)
+            result.sharedListener = live
+            return result
+        }
         result.listener = try NWListener(
             using: TLS.parameters(lan: route, port: local, identity: identity, policy: .inviting))
         return result
@@ -92,9 +100,39 @@ import SharedProtocol
                 MainActor.assumeIsolated { [weak self] in self?.admit(group) }
             }
             listener.start(queue: .main)
+        } else if sharedListener != nil {
+            onListening?(invitation.port)
         } else if let connection {
             open(connection)
         }
+    }
+
+    func admitLive(_ group: NWConnectionGroup, _ stream: QUICStream) {
+        let link = stream.connection
+        guard server, sharedListener != nil, !finished, invitation.valid, admitted == nil, connection == nil,
+              route.accepts(link.endpoint) else {
+            group.cancel()
+            link.cancel()
+            return
+        }
+        admitted = group
+        incoming = stream
+        connection = link
+        stream.observe(state: { [weak self, weak link] status in
+            DispatchQueue.main.async { [weak self] in
+                guard let self, let link, !finished else { return }
+                guard case .ready = status, let path = link.currentPath,
+                      route.safe(path, peer: link.endpoint), invitation.valid,
+                      let peer = TLS.peer(of: link, protocols: [TLS.enrollmentALPN]) else {
+                    return finish(.failure(.unauthorized))
+                }
+                exchange(link, peer: peer)
+            }
+        }, path: { [weak link, route] path in
+            if let link, !route.safe(path, peer: link.endpoint) { link.cancel() }
+        }, viability: { [weak link] viable in
+            if !viable { link?.cancel() }
+        })
     }
 
     private func admit(_ group: NWConnectionGroup) {
@@ -162,7 +200,7 @@ import SharedProtocol
         }
         let length = server ? 32 : 1
         link.receive(minimumIncompleteLength: length, maximumLength: length) { [weak self] data, _, end, error in
-            MainActor.assumeIsolated { [weak self] in
+            DispatchQueue.main.async { [weak self] in
                 guard let self, !finished else { return }
                 guard let data, data.count == length, !end, error == nil, invitation.valid else {
                     finish(.failure(.unauthorized))
@@ -183,7 +221,7 @@ import SharedProtocol
                     candidate = peer
                     transmit(Data([2]))
                     link.receive(minimumIncompleteLength: 1, maximumLength: 1) { [weak self] _, _, _, _ in
-                        MainActor.assumeIsolated { self?.finish(.success(peer)) }
+                        DispatchQueue.main.async { self?.finish(.success(peer)) }
                     }
                 } else {
                     finish(.failure(.unauthorized))
@@ -195,9 +233,9 @@ import SharedProtocol
     private var approved = false
     private func waitForReceipt() {
         connection?.receive(minimumIncompleteLength: 1, maximumLength: 1) { [weak self] data, _, _, _ in
-            MainActor.assumeIsolated { [weak self] in
+            DispatchQueue.main.async { [weak self] in
                 guard let self, !finished else { return }
-                if approved, data == Data([2]), let candidate {
+                if approved, invitation.valid, data == Data([2]), let candidate {
                     finish(.success(candidate))
                 } else {
                     finish(.failure(.closed))
@@ -205,7 +243,7 @@ import SharedProtocol
             }
         }
     }
-    /// Called only after a local approval and a successful non-replacing keychain add.
+    /// Send approval after local review. Only a valid receipt completes enrollment.
     public func approve(_ peer: Fingerprint) {
         guard server, !finished, !approved, peer == candidate, invitation.valid else { return }
         approved = true
@@ -215,7 +253,7 @@ import SharedProtocol
         connection?.send(
             content: data,
             completion: .contentProcessed { [weak self] error in
-                MainActor.assumeIsolated { [weak self] in
+                DispatchQueue.main.async { [weak self] in
                     if error != nil { self?.finish(.failure(.transport)) }
                 }
             })
@@ -224,6 +262,7 @@ import SharedProtocol
     private func finish(_ result: Result<Fingerprint, Fault>) {
         guard !finished else { return }
         finished = true
+        sharedListener?.unregister(self)
         timeout?.cancel()
         listener?.cancel()
         admitted?.cancel()

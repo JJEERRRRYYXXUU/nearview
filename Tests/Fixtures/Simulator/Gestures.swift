@@ -228,7 +228,7 @@ final class CompanionControls: XCTestCase {
         app.terminate()
         app.launchArguments = [request, "--saved-mac"]
         app.launch()
-        XCTAssertTrue(app.staticTexts["Saved Macs"].waitForExistence(timeout: 12))
+        XCTAssertTrue(app.staticTexts["Saved Computers"].waitForExistence(timeout: 12))
         let connect = app.buttons["Connect"]
         reveal(connect)
         XCTAssertGreaterThanOrEqual(connect.frame.height, 43.9)
@@ -305,7 +305,7 @@ final class CompanionControls: XCTestCase {
         XCTAssertTrue(name.wait(for: \.isHittable, toEqual: true, timeout: 4))
         XCTAssertEqual(name.value as? String, "Study Mac")
         XCTAssertGreaterThanOrEqual(name.frame.height, 43.9)
-        XCTAssertFalse(saveName.exists, "An unchanged Mac name must have no pending save")
+        XCTAssertFalse(saveName.exists, "An unchanged computer name must have no pending save")
         try capture("verify-name")
         name.tap()
         name.typeText("2")
@@ -343,6 +343,24 @@ final class CompanionControls: XCTestCase {
         XCTAssertTrue(connect.waitForNonExistence(timeout: 5))
         XCTAssertTrue(scan.waitForExistence(timeout: 5))
         XCTAssertFalse(app.staticTexts[edited].exists)
+
+        app.terminate()
+        app.launchArguments = [request, "--computers"]
+        app.launch()
+        XCTAssertTrue(app.staticTexts["Saved Computers"].waitForExistence(timeout: 12))
+        XCTAssertTrue(app.staticTexts["Linux PC"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.staticTexts["Windows PC"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.buttons["Nearby Computers"].exists)
+        XCTAssertEqual(app.buttons.matching(identifier: "Connect").count, 2)
+        XCTAssertEqual(app.buttons.matching(identifier: "Verify ID").count, 2)
+        try capture("saved-computers")
+        reveal(settings)
+        settings.tap()
+        let nearby = app.staticTexts.matching(NSPredicate(format: "label ==[c] 'Nearby Computers'")).firstMatch
+        reveal(nearby)
+        XCTAssertTrue(nearby.isHittable)
+        try capture("nearby-computers", check: false)
+        closeSettings.tap()
     }
 
     @MainActor func testMetalParity() throws {
@@ -397,7 +415,7 @@ final class CompanionControls: XCTestCase {
             let key = app.buttons["Dismiss keyboard"].firstMatch
             XCTAssertTrue(key.wait(for: \.isHittable, toEqual: true, timeout: 4), app.debugDescription)
             XCTAssertLessThanOrEqual(key.frame.maxY, keyboard.frame.minY + 2)
-            let draft = app.textViews["Text for the Mac"].firstMatch
+            let draft = app.textViews["Text for the computer"].firstMatch
             if draft.exists {
                 XCTAssertLessThanOrEqual(draft.frame.maxY, key.frame.minY + 1)
                 XCTAssertGreaterThanOrEqual(draft.frame.minY, app.frame.minY)
@@ -496,7 +514,7 @@ final class CompanionControls: XCTestCase {
         tap("Control")
         tap("^C")
         tap("Type / Dictate")
-        let editor = app.textViews["Text for the Mac"].firstMatch
+        let editor = app.textViews["Text for the computer"].firstMatch
         XCTAssertTrue(editor.wait(for: \.isHittable, toEqual: true, timeout: 5))
         editor.typeText("near\nview")
         XCTAssertEqual(editor.value as? String, "near\nview")
@@ -628,7 +646,7 @@ final class CompanionControls: XCTestCase {
         }
         XCTAssertTrue(app.buttons["Disconnect"].waitForExistence(timeout: 20))
         XCTAssertTrue(app.buttons["Pointer mode"].exists && !app.buttons["Pointer mode"].isEnabled)
-        let locked = app.buttons["View Only (Approve on Mac)"]
+        let locked = app.buttons["View Only (Approve on Host)"]
         XCTAssertTrue(locked.exists && !locked.isEnabled)
         XCTAssertEqual(item("Viewport mode").value as? String, "Readable")
         item("More controls").tap()
@@ -1066,7 +1084,7 @@ extension CompanionControls {
         tap("Command")
         tap("Copy")
         tap("Type / Dictate")
-        let editor = app.textViews["Text for the Mac"].firstMatch
+        let editor = app.textViews["Text for the computer"].firstMatch
         XCTAssertTrue(editor.wait(for: \.isHittable, toEqual: true, timeout: 4))
         editor.typeText("near\nview")
         tap("Expand draft")

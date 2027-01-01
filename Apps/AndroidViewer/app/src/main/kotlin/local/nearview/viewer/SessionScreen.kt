@@ -439,7 +439,7 @@ internal class SessionScreen(
         openMenu(null)
         if (!connected || editing || quality == null || id == 1 && !canSharpen) return
         if (quality?.preset?.toInt() != id && input?.selectQuality(id) != true) {
-            explain("Video quality unavailable. Check sharing on the Mac.")
+            explain("Video quality unavailable. Check sharing on the host.")
         }
     }
 
@@ -447,7 +447,7 @@ internal class SessionScreen(
         openMenu(null)
         if (!connected || editing || item !in inventory) return
         if (!item.isActive && input?.select(item.displayId) != true) {
-            explain("Display unavailable. Check sharing on the Mac.")
+            explain("Display unavailable. Check sharing on the host.")
         }
     }
 
@@ -471,7 +471,7 @@ internal class SessionScreen(
         val ok = input?.action() == true
         if (!ok) {
             if (input?.interactive != true) renderAccess()
-            explain("Check Mac approval and release conflicting modifiers before typing.")
+            explain("Check host approval and release conflicting modifiers before typing.")
         }
         updateKeys()
         return ok

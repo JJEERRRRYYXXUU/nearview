@@ -114,6 +114,7 @@ impl Device {
 
 #[derive(uniffi::Record)]
 pub struct InvitationPreview {
+    pub host_platform: String,
     pub addresses: Vec<String>,
     pub port: u16,
     pub fingerprint: String,
@@ -137,6 +138,11 @@ impl Enrollment {
             addresses: offer.addresses().to_vec(),
             port: offer.port(),
             fingerprint: offer.host().display(),
+            host_platform: offer
+                .host_platform
+                .unwrap_or(nearview_core::pairing::HostPlatform::Macos)
+                .name()
+                .to_owned(),
             expires: offer.expires(),
         }
     }

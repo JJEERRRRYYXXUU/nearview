@@ -418,7 +418,7 @@ final class TypingDock: UIView, UITextViewDelegate {
         editor.smartInsertDeleteType = composing ? .default : .no
         editor.inlinePredictionType = composing ? .default : .no
         editor.autocapitalizationType = composing ? .sentences : .none
-        editor.accessibilityLabel = composing ? "Text for the Mac" : "Live typing"
+        editor.accessibilityLabel = composing ? "Text for the computer" : "Live typing"
         editor.isAccessibilityElement = composing
         editor.textColor = composing ? .white : .clear
         editor.tintColor = composing ? UIColor(NearviewStyle.action) : .clear

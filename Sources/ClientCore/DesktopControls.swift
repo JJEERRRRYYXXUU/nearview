@@ -203,8 +203,11 @@ public struct DesktopSheet<Content: View>: View {
     private let title: String, symbol: String
     private let content: Content
     private let stop: (() -> Void)?
+    private let height: CGFloat
     @Environment(\.dismiss) private var dismiss
-    public init(_ title: String, symbol: String, stop: (() -> Void)? = nil, @ViewBuilder content: () -> Content) {
+    public init(_ title: String, symbol: String, stop: (() -> Void)? = nil,
+                height: CGFloat = 390, @ViewBuilder content: () -> Content) {
+        self.height = height
         self.title = title
         self.symbol = symbol
         self.stop = stop
@@ -227,7 +230,7 @@ public struct DesktopSheet<Content: View>: View {
                     .frame(maxWidth: .infinity, alignment: .leading).padding(18)
             }
         }
-        .frame(width: 574, height: 390)
+        .frame(width: 574, height: height)
         .background(NearviewStyle.studioCanvas)
     }
 }
@@ -258,7 +261,7 @@ public struct DesktopDevice: View {
         if let pin = pairing.saved {
             DesktopCard {
                 VStack(alignment: .leading, spacing: 12) {
-                    VerificationID(label: pairing.role == .host ? "Paired device" : "Host Mac", code: pin.display)
+                    VerificationID(label: pairing.role == .host ? "Paired device" : pairing.savedPlatform.title, code: pin.display)
                     VerificationID(label: "This Mac", code: pairing.code)
                     Text("Compare every group with the other device. Remove the pairing if any group differs.")
                         .font(.callout).foregroundStyle(NearviewStyle.studioDetail)
@@ -278,7 +281,7 @@ public struct DesktopDevice: View {
             }
             .onAppear { draft = pairing.savedName }
             if failed { Text("Unlock the Keychain and try again.").font(.callout) }
-            Button(role: .destructive) { confirm = true } label: {
+            Button { confirm = true } label: {
                 Label("Remove", systemImage: "trash")
             }.alert("Remove this pairing?", isPresented: $confirm) {
                 Button("Cancel", role: .cancel) {}
@@ -294,7 +297,9 @@ public struct DesktopRelaySettings: View {
     @ObservedObject private var pairing: Pairing
     @State private var editing = false
     let heading: Bool
-    public init(_ pairing: Pairing, heading: Bool = true) {
+    private let edit: (() -> Void)?
+    public init(_ pairing: Pairing, heading: Bool = true, edit: (() -> Void)? = nil) {
+        self.edit = edit
         self.pairing = pairing
         self.heading = heading
     }
@@ -314,11 +319,16 @@ public struct DesktopRelaySettings: View {
                          : "Connect directly over a reachable private network. No public lookup or relay.")
                 case .custom:
                     hint("Only approved relays are used. Testing contacts each address in the list.")
-                    Button { editing = true } label: { Label("Edit Relays", systemImage: "pencil") }
+                    if let edit {
+                        Button(action: edit) { Label("Edit Relays", systemImage: "pencil") }
+                    } else {
+                        Button { editing = true } label: { Label("Edit Relays", systemImage: "pencil") }
+                            .sheet(isPresented: $editing) { RelayEditor(pairing) }
+                    }
                     if !pairing.customRelay.isEmpty { DesktopRelayCheck(model: pairing) }
                 }
             }
-        }.sheet(isPresented: $editing) { RelayEditor(pairing) }
+        }
     }
     private func hint(_ text: String) -> some View {
         Text(text).font(.callout).foregroundStyle(NearviewStyle.studioDetail).fixedSize(horizontal: false, vertical: true)

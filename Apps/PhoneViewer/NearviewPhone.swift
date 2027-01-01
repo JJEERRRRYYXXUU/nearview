@@ -78,7 +78,7 @@ struct PhoneScene: View {
     @Published var record = false
     @Published var interactive = false
     @Published private(set) var canToggleInput = false
-    var inputLabel: String { interactive ? "Control" : canToggleInput ? "View Only" : "View Only (Approve on Mac)" }
+    var inputLabel: String { interactive ? "Control" : canToggleInput ? "View Only" : "View Only (Approve on Host)" }
     func reflect(_ remote: RemoteController) {
         controller = remote
         canToggleInput = remote.canToggle
@@ -106,10 +106,7 @@ struct PhoneScene: View {
     private var batteryWasEnabled = false
     private var shield = [UIView]()
     private var policy = MobilePolicy()
-    @Published private(set) var searching = false
-    @Published private(set) var suggestions = [String]()
-    @Published private(set) var searchNote = ""
-    private var browser: NWBrowser?
+    let nearby = ComputerSearch()
     func prepareRenderer() async {
         guard !rendererReady, metalState != .preparing else { return }
         metalState = .preparing
@@ -120,56 +117,7 @@ struct PhoneScene: View {
             metalState = .failed
         }
     }
-    func findHosts() {
-        guard receiver == nil, !veiled, browser == nil else { return }
-        searchNote = ""
-        suggestions.removeAll()
-        let parameters = NWParameters.udp
-        parameters.includePeerToPeer = false
-        parameters.requiredInterfaceType = .wifi
-        parameters.prohibitedInterfaceTypes = [.cellular, .other]
-        let search = NWBrowser(
-            for: .bonjourWithTXTRecord(type: Discovery.type, domain: Discovery.domain), using: parameters)
-        search.browseResultsChangedHandler = { [weak self, weak search] results, _ in
-            DispatchQueue.main.async {
-                guard let self, let search, self.browser === search, !self.veiled, self.receiver == nil else { return }
-                let addresses: [String] = results.compactMap { result in
-                    guard case .bonjour(let record) = result.metadata, let ip = Discovery.address(in: record),
-                        LAN.route(to: ip)?.loopback == false
-                    else { return nil }
-                    return ip
-                }
-                self.suggestions = Array(Set(addresses).sorted().prefix(8))
-            }
-        }
-        search.stateUpdateHandler = { [weak self, weak search] state in
-            switch state {
-            case .failed, .waiting:
-                DispatchQueue.main.async {
-                    guard let self, let search, self.browser === search else { return }
-                    self.endSearch()
-                    self.searchNote = "Check Wi-Fi and Local Network access, or enter the Mac’s address."
-                }
-            default: break
-            }
-        }
-        browser = search
-        searching = true
-        search.start(queue: .main)
-        DispatchQueue.main.asyncAfter(deadline: .now() + 8) { [weak self, weak search] in
-            guard let self, let search, self.browser === search else { return }
-            self.endSearch(keepResults: true)
-            if self.suggestions.isEmpty { self.searchNote = "No hosts found. Check sharing or enter the address." }
-        }
-    }
-    func endSearch(keepResults: Bool = false) {
-        let old = browser
-        browser = nil
-        old?.cancel()
-        searching = false
-        searchNote = ""
-        if !keepResults { suggestions.removeAll() }
-    }
+    func endSearch() { nearby.endSearch() }
     private var returning = ViewerReturn()
     private weak var activePairing: Pairing?
     private var retryTask: Task<Void, Never>?
@@ -286,13 +234,13 @@ struct PhoneScene: View {
         case .localNetworkDenied:
             message = "Allow Local Network for Nearview in Settings, then connect again."
         case .hostStopped:
-            message = "Sharing ended on the Mac."
+            message = "Sharing ended on the host."
         case .closed: message = "The host ended the session."
         case .hardware: message = "Video decoding is unavailable. Try H.264 RealTime on the host."
         default:
             message =
                 direct
-                ? "Check sharing on the Mac and the relay policy, then reconnect."
+                ? "Check sharing on the host and the relay policy, then reconnect."
                 : "Check the host, Wi-Fi or VPN, then reconnect."
         }
     }
@@ -559,7 +507,7 @@ private struct ReconnectingPhone: View {
                 }
                 Text("Reconnecting…").font(.headline)
             }
-            Text("The Mac will confirm your access.").font(.subheadline).foregroundStyle(.secondary)
+            Text("The host will confirm your access.").font(.subheadline).foregroundStyle(.secondary)
                 .multilineTextAlignment(.center)
             Button("Disconnect", action: model.disconnect)
                 .controlSize(.large).buttonStyle(.bordered)
@@ -604,7 +552,7 @@ struct ConnectPhone: View {
     private func select(_ pin: Fingerprint, direct: Bool) -> Bool {
         choose(direct)
         guard !connecting, !pairing.busy, pairing.direct == direct, pairing.saved == pin else {
-            model.message = "Open Settings to check this Mac’s pairing."
+            model.message = "Open Settings to check this computer’s pairing."
             return false
         }
         return true
@@ -646,8 +594,9 @@ struct ConnectPhone: View {
                         in: RoundedRectangle(cornerRadius: size * 0.28, style: .continuous))
             .accessibilityHidden(true)
     }
-    private func savedMac(_ pin: Fingerprint, _ name: String, _ route: TransportRoute?, direct: Bool) -> some View {
-        let label = name.isEmpty ? (direct ? "My Mac" : "Nearby Mac") : name
+    private func savedComputer(_ pin: Fingerprint, _ name: String, _ route: TransportRoute?,
+                               platform: HostPlatform, direct: Bool) -> some View {
+        let label = name.isEmpty ? platform.title : name
         let network = route ?? (direct ? .direct : .lan)
         let routeName = network == .lan ? "Wi-Fi" : network == .relay ? "Relay" : network.rawValue
         let color = network == .direct ? NearviewStyle.studioLive : NearviewStyle.studioDetail
@@ -656,11 +605,12 @@ struct ConnectPhone: View {
         return card {
             layout {
                 HStack(spacing: 14) {
-                    if !typeSize.isAccessibilitySize { emblem("desktopcomputer", size: 56) }
+                    if !typeSize.isAccessibilitySize { emblem(platform.symbol, size: 56) }
                     VStack(alignment: .leading, spacing: 7) {
                         Text(label).font(.title3.weight(.semibold))
                             .fixedSize(horizontal: false, vertical: true).accessibilityAddTraits(.isHeader)
-                        Label(routeName, systemImage: network == .lan ? "wifi" :
+                        Label(label == platform.title ? routeName : platform.title + " · " + routeName,
+                              systemImage: network == .lan ? "wifi" :
                                 network == .direct ? "point.3.connected.trianglepath.dotted" : "network")
                             .font(.footnote.weight(.semibold)).foregroundStyle(color)
                             .padding(.horizontal, 10).padding(.vertical, 5)
@@ -712,13 +662,13 @@ struct ConnectPhone: View {
                     emblem("macbook.and.iphone", size: 76)
                 }
                 if verticalSize != .compact || !typeSize.isAccessibilitySize {
-                    Text("Pair your Mac").font(.title.bold()).accessibilityAddTraits(.isHeader)
+                    Text("Pair your computer").font(.title.bold()).accessibilityAddTraits(.isHeader)
                 }
-                Text("Choose Pair Device on your Mac.")
+                Text("Choose Pair Device on your Mac or PC.")
                     .font(.body).foregroundStyle(NearviewStyle.studioDetail)
                     .fixedSize(horizontal: false, vertical: true)
             } else {
-                Text("Pair another").font(.headline).accessibilityAddTraits(.isHeader)
+                Text("Pair Computer").font(.headline).accessibilityAddTraits(.isHeader)
             }
             PhoneInvitation(pairing, setEndpoint: model.setEndpoint)
         }
@@ -787,37 +737,16 @@ struct ConnectPhone: View {
                             .autocorrectionDisabled()
                             .focused($editing).disabled(model.receiver != nil || model.resolving)
                         if model.receiver == nil && !model.resolving {
-                            if model.searching {
-                                HStack {
-                                    ProgressView()
-                                    Text("Looking on Wi-Fi…")
-                                    Spacer()
-                                    Button("Cancel") { model.endSearch() }.frame(minHeight: 44)
-                                }
-                            } else {
-                                Button("Find nearby hosts") {
-                                    editing = false
-                                    model.findHosts()
-                                }.frame(minHeight: 44)
-                            }
-                            ForEach(model.suggestions, id: \.self) { address in
-                                Button {
-                                    model.address = address
-                                    model.endSearch()
-                                } label: {
-                                    Label(address, systemImage: "desktopcomputer").fontDesign(.monospaced).frame(minHeight: 44)
-                                }.accessibilityHint(
-                                    "Fills in the address. Check it against the host before connecting.")
-                            }
-                            if !model.searchNote.isEmpty {
-                                Text(model.searchNote).font(.footnote).foregroundStyle(.secondary)
+                            NearbyComputers(model.nearby, title: "Find computers on Wi-Fi") { address in
+                                editing = false
+                                model.address = address
                             }
                         }
                     } header: {
-                        Text("Local Wi-Fi")
+                        Text("Nearby Computers")
                     } footer: {
                         Text(
-                            "Enter a private address, scan a code or find a nearby Mac on Wi-Fi."
+                            "Enter a private address, scan a code or find a computer on Wi-Fi."
                         )
                     }
                 }
@@ -842,7 +771,7 @@ struct ConnectPhone: View {
             .pairingScrollEdges()
             .scrollContentBackground(.hidden).background(NearviewStyle.studioCanvas)
             .pairingKeyboardDone(when: editing || manualFocus, action: endEditing)
-            .alert("Remove this Mac?", isPresented: $removing) {
+            .alert("Remove this computer?", isPresented: $removing) {
                 Button("Cancel", role: .cancel) {}
                 Button("Remove device", role: .destructive, action: removeDevice)
             } message: { Text("This clears the selected pairing on this iPhone. You can pair again with a new code.") }
@@ -862,16 +791,26 @@ struct ConnectPhone: View {
                 VStack(alignment: .leading, spacing: 18) {
                     feedback
                     if !firstRun {
-                        Text("Saved Macs").font(.title2.bold()).accessibilityAddTraits(.isHeader)
+                        Text("Saved Computers").font(.title2.bold()).accessibilityAddTraits(.isHeader)
                         if let saved = pairing.saved {
-                            savedMac(saved, pairing.savedName, pairing.lastRoute, direct: pairing.direct)
+                            savedComputer(saved, pairing.savedName, pairing.lastRoute,
+                                          platform: pairing.savedPlatform, direct: pairing.direct)
                         }
                         if let other {
-                            savedMac(other.pin, other.card.name, other.card.route, direct: other.direct)
+                            savedComputer(other.pin, other.card.name, other.card.route,
+                                          platform: other.card.platform, direct: other.direct)
                         }
                     }
                     if !connecting && !pairing.removalFailed {
                         invitation
+                        if !firstRun && !settings && !verifying {
+                            NearbyComputers(model.nearby) { address in
+                                choose(false)
+                                model.setEndpoint(address, QUICLink.port)
+                                settings = true
+                            }
+                            .disabled(pairing.busy)
+                        }
                     }
                 }
                 .frame(maxWidth: 540, alignment: .leading)
@@ -918,7 +857,7 @@ private struct PhoneIdentitySheet: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            SetupSheetHeader(renaming ? "Rename Mac" : "Verify ID",
+            SetupSheetHeader(renaming ? "Rename Computer" : "Verify ID",
                              symbol: renaming ? "pencil" : "checkmark.shield", closeLabel: "Close verification") {
                 dismiss()
             }
@@ -928,20 +867,20 @@ private struct PhoneIdentitySheet: View {
                         renameEditor
                     } else {
                         if let saved = pairing.saved {
-                            let mac = pairing.savedName.isEmpty ? "Mac" : pairing.savedName
+                            let computer = pairing.savedName.isEmpty ? pairing.savedPlatform.title : pairing.savedName
                             if typeSize.isAccessibilitySize {
                                 // Show complete groups side by side. On the SE two stacked
                                 // AX5 cards would leave a partial row under the fixed header.
                                 HStack(alignment: .top, spacing: 12) {
-                                    identity("Mac", saved.display, id: "mac", columns: 1)
+                                    identity(pairing.savedPlatform.title, saved.display, id: "mac", columns: 1)
                                     identity("iPhone", pairing.code, id: "phone", columns: 1)
                                 }
                             } else {
-                                identity(mac, saved.display, id: "mac", columns: 4)
+                                identity(computer, saved.display, id: "mac", columns: 4)
                                 identity("This iPhone", pairing.code, id: "phone", columns: 4)
                             }
                         }
-                        let target = pairing.savedName.isEmpty ? "your Mac" : pairing.savedName
+                        let target = pairing.savedName.isEmpty ? "your computer" : pairing.savedName
                         Text("Check both IDs on \(target).")
                             .font(.footnote).dynamicTypeSize(...DynamicTypeSize.accessibility1)
                             .foregroundStyle(NearviewStyle.studioDetail).fixedSize(horizontal: false, vertical: true)
@@ -970,15 +909,15 @@ private struct PhoneIdentitySheet: View {
             }
         }
         .background(NearviewStyle.studioCanvas)
-        .alert("Remove this Mac?", isPresented: $removing) {
+        .alert("Remove this computer?", isPresented: $removing) {
             Button("Cancel", role: .cancel) {}
             Button("Remove device", role: .destructive, action: removeDevice)
         } message: { Text("This clears the pairing on this iPhone. You can pair again with a new code.") }
     }
 
     @ViewBuilder private var renameEditor: some View {
-        Text("Mac name").font(.headline).accessibilityAddTraits(.isHeader)
-        TextField("Mac name", text: $nickname, prompt: Text("Mac name").foregroundColor(NearviewStyle.studioDetail))
+        Text("Computer name").font(.headline).accessibilityAddTraits(.isHeader)
+        TextField("Name", text: $nickname, prompt: Text("Name").foregroundColor(NearviewStyle.studioDetail))
             .focused($editing).submitLabel(.done).autocorrectionDisabled().textFieldStyle(.plain)
             .padding(.horizontal, 12).padding(.vertical, 8).frame(minHeight: 48)
             .background(NearviewStyle.studioCard, in: RoundedRectangle(cornerRadius: 12))
@@ -1293,7 +1232,7 @@ struct RemoteScreen: View {
             .accessibilityLabel(input.keyboardOpen ? "Switch to View" : model.inputLabel)
             .accessibilityHint(allowed
                 ? (model.interactive ? "Pause control and release held input" : "Resume control")
-                : "Approve control on the Mac first.")
+                : "Approve control on the host first.")
             .disabled(!allowed)
             Button {
                 input.releaseLocal()
@@ -1373,7 +1312,7 @@ struct RemoteScreen: View {
             if let list = model.displays, list.displays.count > 1 {
                 DisplaySwitcher(list) { input.releaseLocal(); selectDisplay($0) }
             } else {
-                Menu { Text("The Mac is sharing one source.") } label: {
+                Menu { Text("The host is sharing one source.") } label: {
                     MobileToolLabel("Display", "display.2")
                 }
                 .accessibilityLabel("Switch display")
@@ -1382,7 +1321,7 @@ struct RemoteScreen: View {
             if let status = model.quality {
                 QualitySwitcher(status) { input.releaseLocal(); selectQuality($0) }
             } else {
-                Menu { Text("The Mac manages quality.") } label: {
+                Menu { Text("The host manages quality.") } label: {
                     MobileToolLabel("Quality", "slider.horizontal.3")
                 }
                 .accessibilityLabel("Video quality")
@@ -1401,7 +1340,7 @@ struct RemoteScreen: View {
             Button(action: model.disconnect) {
                 MobileToolLabel("Disconnect", "xmark.circle", tint: NearviewStyle.exit)
             }
-            .accessibilityLabel("Disconnect from Mac")
+            .accessibilityLabel("Disconnect from computer")
             .accessibilityIdentifier("end-from-more")
         }
     }

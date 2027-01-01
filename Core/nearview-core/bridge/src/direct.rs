@@ -65,6 +65,7 @@ fn record(d: &Destination) -> Peer {
 
 #[derive(uniffi::Record)]
 pub struct PeerPreview {
+    pub host_platform: String,
     pub fingerprint: String,
     pub expires: u64,
     pub lan: bool,
@@ -75,6 +76,11 @@ impl From<&Invite> for PeerPreview {
     fn from(t: &Invite) -> Self {
         Self {
             fingerprint: t.target().fingerprint().display(),
+            host_platform: t
+                .host_platform
+                .unwrap_or(nearview_core::pairing::HostPlatform::Macos)
+                .name()
+                .to_owned(),
             expires: t.expires(),
             lan: t.target().has_lan(),
             relay: t.target().has_relay(),
@@ -151,6 +157,16 @@ impl PeerKey {
     pub fn enrollment(&self, policy: String) -> Result<Arc<PeerNode>, ViewerError> {
         self.bind(policy, Role::Enrollment, PORT)
     }
+    pub fn local_host(
+        &self,
+        allowed: String,
+        address: String,
+        prefix: u8,
+    ) -> Result<Arc<PeerNode>, ViewerError> {
+        let peer = Destination::restore(&allowed)?;
+        let inner = runtime()?.block_on(Node::local_host(&self.inner, peer, &address, prefix))?;
+        Ok(Arc::new(PeerNode { inner }))
+    }
     pub fn host(&self, policy: String, allowed: String) -> Result<Arc<PeerNode>, ViewerError> {
         self.bind(policy, Role::Host(Destination::restore(&allowed)?), PORT)
     }
@@ -169,6 +185,18 @@ pub struct PeerNode {
 }
 #[uniffi::export]
 impl PeerNode {
+    pub fn set_viewers(&self, records: Vec<String>) -> Result<(), ViewerError> {
+        let viewers = records
+            .iter()
+            .map(|v| Destination::restore(v))
+            .collect::<Result<Vec<_>, _>>()?;
+        Ok(self.inner.set_viewers(&viewers)?)
+    }
+    pub fn live_enrollment(&self) -> Result<Arc<PeerNode>, ViewerError> {
+        Ok(Arc::new(PeerNode {
+            inner: self.inner.live_enrollment()?,
+        }))
+    }
     pub fn issue(&self) -> Result<String, ViewerError> {
         Ok(runtime()?.block_on(self.inner.issue())?.to_string())
     }
@@ -277,6 +305,9 @@ pub struct PeerConnection {
 }
 #[uniffi::export]
 impl PeerConnection {
+    pub fn authenticated_peer(&self) -> Peer {
+        record(&self.io.authenticated_peer())
+    }
     pub fn pointer_supported(&self) -> bool {
         self.io.pointer_supported()
     }

@@ -128,7 +128,45 @@ pub fn canonical(address: &str) -> Result<String> {
     Ok(name)
 }
 
+/// A display hint, never an input to address selection, trust or approval.
+/// A missing field is the original Mac host format, byte for byte.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum HostPlatform {
+    Macos,
+    Windows,
+    Linux,
+    Unknown,
+}
+impl HostPlatform {
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Macos => "macos",
+            Self::Windows => "windows",
+            Self::Linux => "linux",
+            Self::Unknown => "unknown",
+        }
+    }
+    pub(crate) fn split(text: &str) -> Result<(&str, Option<Self>)> {
+        let Some((base, query)) = text.split_once('?') else {
+            return Ok((text, None));
+        };
+        let platform = match query {
+            "host_platform=macos" => Self::Macos,
+            "host_platform=windows" => Self::Windows,
+            "host_platform=linux" => Self::Linux,
+            "host_platform=unknown" => Self::Unknown,
+            _ => return Err(Error::Malformed),
+        };
+        Ok((base, Some(platform)))
+    }
+    pub(crate) fn append(self, output: &mut String) {
+        output.push_str("?host_platform=");
+        output.push_str(self.name());
+    }
+}
+
 pub struct Invitation {
+    pub host_platform: Option<HostPlatform>,
     addresses: Vec<String>,
     port: u16,
     host: Pin,
@@ -176,6 +214,7 @@ impl Invitation {
             unique.push(value);
         }
         let offer = Self {
+            host_platform: None,
             addresses,
             port,
             host,
@@ -203,7 +242,8 @@ impl Invitation {
         if text.len() > 2800 || !text.is_ascii() {
             return Err(Error::Malformed);
         }
-        let encoded = text.strip_prefix(PREFIX).ok_or(Error::Malformed)?;
+        let (payload, host_platform) = HostPlatform::split(text)?;
+        let encoded = payload.strip_prefix(PREFIX).ok_or(Error::Malformed)?;
         let bytes = Zeroizing::new(
             URL_SAFE_NO_PAD
                 .decode(encoded)
@@ -231,7 +271,8 @@ impl Invitation {
             );
         }
         r.finish()?;
-        let offer = Self::checked(names, port, host, expires, token, now)?;
+        let mut offer = Self::checked(names, port, host, expires, token, now)?;
+        offer.host_platform = host_platform;
         if offer.compact().as_str() != text {
             return Err(Error::Malformed);
         }
@@ -252,6 +293,9 @@ impl Invitation {
         let mut output = Zeroizing::new(String::with_capacity(2800));
         output.push_str(PREFIX);
         URL_SAFE_NO_PAD.encode_string(&*data, &mut output);
+        if let Some(platform) = self.host_platform {
+            platform.append(&mut output);
+        }
         output
     }
     fn mac(&self, viewer: Pin, now: u64) -> Result<Hmac<Sha256>> {

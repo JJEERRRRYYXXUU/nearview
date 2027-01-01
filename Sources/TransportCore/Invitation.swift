@@ -12,12 +12,16 @@ public struct Invitation: Equatable, CustomStringConvertible, CustomDebugStringC
     private static let prefix = "nearview://pair/"
     public let addresses: [String], port: UInt16, host: Fingerprint, expires: UInt64
     let token: Data
+    public private(set) var hostPlatform: HostPlatform?
     static var now: UInt64 { UInt64(Date().timeIntervalSince1970) }
 
-    public static func issue(addresses: [String], port: UInt16, host: Fingerprint) throws -> Self {
+    public static func issue(addresses: [String], port: UInt16, host: Fingerprint,
+                             hostPlatform: HostPlatform? = nil) throws -> Self {
         var key = [UInt8](repeating: 0, count: 24)
         guard SecRandomCopyBytes(kSecRandomDefault, key.count, &key) == errSecSuccess else { throw Fault.hardware }
-        return try Self(addresses: addresses, port: port, host: host, expires: now + lifetime, token: Data(key))
+        var invitation = try Self(addresses: addresses, port: port, host: host, expires: now + lifetime, token: Data(key))
+        invitation.hostPlatform = hostPlatform
+        return invitation
     }
     init(addresses: [String], port: UInt16, host: Fingerprint, expires: UInt64, token: Data) throws {
         guard (1...8).contains(addresses.count), addresses.allSatisfy(LAN.validCandidate),
@@ -48,6 +52,7 @@ public struct Invitation: Equatable, CustomStringConvertible, CustomDebugStringC
             + bytes.data.base64EncodedString()
             .replacingOccurrences(of: "+", with: "-").replacingOccurrences(of: "/", with: "_")
             .replacingOccurrences(of: "=", with: "")
+            + (hostPlatform.map { "?host_platform=" + $0.rawValue } ?? "")
     }
     public init(_ compact: String) throws {
         try self.init(compact, at: Self.now)
@@ -55,7 +60,10 @@ public struct Invitation: Equatable, CustomStringConvertible, CustomDebugStringC
     /// A fixed clock for the cross-language conformance tests.
     init(_ compact: String, at now: UInt64) throws {
         guard compact.utf8.count <= 2800, compact.hasPrefix(Self.prefix) else { throw Fault.format }
-        var base64 = compact.dropFirst(Self.prefix.count).replacingOccurrences(of: "-", with: "+")
+        let fields = compact.components(separatedBy: "?host_platform=")
+        let platform = fields.count == 2 ? HostPlatform(rawValue: fields[1]) : nil
+        guard fields.count == 1 || platform != nil else { throw Fault.format }
+        var base64 = fields[0].dropFirst(Self.prefix.count).replacingOccurrences(of: "-", with: "+")
             .replacingOccurrences(of: "_", with: "/")
         base64 += String(repeating: "=", count: (4 - base64.utf8.count % 4) % 4)
         guard let data = Data(base64Encoded: base64) else { throw Fault.format }
@@ -75,7 +83,9 @@ public struct Invitation: Equatable, CustomStringConvertible, CustomDebugStringC
         }
         try reader.end()
         try self.init(addresses: addresses, port: port, host: host, expires: expires, token: token)
-        guard valid(at: now), self.compact == compact else { throw Fault.stale }
+        hostPlatform = platform
+        guard self.compact == compact else { throw Fault.format }
+        guard valid(at: now) else { throw Fault.stale }
     }
 }
 

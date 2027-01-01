@@ -47,7 +47,18 @@ internal object SealedRecord {
 
 /** The label and last measured path belong to the same encrypted peer
  * record as the pin. They are presentation data, never connection inputs. */
-internal data class SavedMac(val label: String = "My Mac", val lastRoute: PeerRoute? = null) {
+internal enum class HostPlatform(val field: String, val title: String) {
+    MACOS("macos", "Mac"), WINDOWS("windows", "Windows PC"), LINUX("linux", "Linux PC"), UNKNOWN("unknown", "Computer");
+
+    companion object {
+        fun from(field: String?) = if (field == null) MACOS else entries.firstOrNull { it.field == field } ?: UNKNOWN
+    }
+}
+
+internal data class SavedComputer(
+    val label: String = HostPlatform.MACOS.title, val lastRoute: PeerRoute? = null,
+    val platform: HostPlatform = HostPlatform.MACOS,
+) {
     init { require(validLabel(label)) }
     companion object {
         fun validLabel(value: String) = value.isNotBlank() && value.codePointCount(0, value.length) <= 42 &&
@@ -171,21 +182,32 @@ internal class Vault(private val context: Context) {
         return fields.optString("policy", "auto").also { require(validPeerPolicy(it)) }
     }
 
-    @Synchronized fun presentation(): SavedMac {
-        val fields = read(PEER)?.let { JSONObject(it.decodeToString()) } ?: return SavedMac()
-        val label = fields.optString("label", "My Mac")
+    @Synchronized fun presentation(): SavedComputer {
+        val fields = read(PEER)?.let { JSONObject(it.decodeToString()) } ?: return SavedComputer()
+        val platform = HostPlatform.from(if (fields.has("host_platform")) fields.optString("host_platform") else null)
+        val label = fields.optString("label", platform.title)
         val path = fields.optString("lastRoute")
-        return SavedMac(label, PeerRoute.entries.firstOrNull { it.name == path })
+        return SavedComputer(label, PeerRoute.entries.firstOrNull { it.name == path }, platform)
     }
 
-    @Synchronized fun updatePresentation(peer: Peer, info: SavedMac) {
+    @Synchronized fun updatePresentation(peer: Peer, info: SavedComputer) {
         check(peer() == peer)
         writePeer(validate(peer), policy(), info)
     }
 
-    @Synchronized fun remember(peer: Peer, policy: String = "auto") {
-        check(peer() == null)
-        writePeer(validate(peer), policy)
+    // Replace only the exact enrollment the user reviewed. The previous
+    // record survives a cancelled scan, a refused request or a failed write.
+    @Synchronized fun remember(
+        peer: Peer, policy: String = "auto", platform: HostPlatform = HostPlatform.MACOS, expected: Peer? = null,
+    ): SavedComputer {
+        check(peer() == expected)
+        val previous = if (expected != null && expected.direct == peer.direct && expected.fingerprint == peer.fingerprint) {
+            presentation()
+        } else null
+        val name = previous?.label?.takeUnless { it == previous.platform.title } ?: platform.title
+        val info = SavedComputer(name, previous?.lastRoute, platform)
+        writePeer(validate(peer), policy, info)
+        return info
     }
 
     @Synchronized fun updatePolicy(peer: Peer, policy: String) {
@@ -193,12 +215,12 @@ internal class Vault(private val context: Context) {
         writePeer(peer, policy, presentation())
     }
 
-    private fun writePeer(validated: Peer, policy: String, info: SavedMac = SavedMac()) {
+    private fun writePeer(validated: Peer, policy: String, info: SavedComputer = SavedComputer()) {
         require(validPeerPolicy(policy))
         if (validated.direct) check(file(ENDPOINT).baseFile.exists())
         val fields = JSONObject().put("address", validated.address)
             .put("port", validated.port.toInt()).put("pin", validated.fingerprint)
-        fields.put("label", info.label)
+        fields.put("label", info.label).put("host_platform", info.platform.field)
         info.lastRoute?.let { fields.put("lastRoute", it.name) }
         if (validated.direct) fields.put("policy", policy)
         save(PEER, fields.toString().toByteArray())

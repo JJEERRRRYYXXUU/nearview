@@ -126,6 +126,15 @@ public enum ReadinessChecks {
                 "FloatingDock(dock:input.dock", ".allowsHitTesting(!dim)", ".opacity(dim?0.2:1)",
                 "MobileToolLabel(\"More\"", "showVideoHUD.toggle()", "PhoneDockLayout(",
             ])
+        try expect("Apps/PhoneViewer/NearviewPhone.swift", ["NearbyComputers", "SavedComputers",
+            "ApproveonHost", "platform.symbol", "pairing.savedPlatform"])
+        try expect("Sources/ClientCore/QR.swift", [
+            "AVCaptureSession()", "AVCaptureMetadataOutput()", "output.metadataObjectTypes=[.qr]",
+            "setMetadataObjectsDelegate(self,queue:queue)", "session.startRunning()", "session.stopRunning()",
+            "requestAccess(for:.video)", "UIApplication.openSettingsURLString", "notificationOccurred(.success)",
+        ])
+        try expect("Apps/Host/NearviewHost.swift", ["Nodevicespaired", "requestRemoval(viewer)",
+            "pairing.removeViewer(record)", "arm.setViewers(", "listener.peer", "excluding:"])
         try expect("Apps/PhoneViewer/TypingDock.swift", [
             "editor.inputAccessoryView=accessory", "pad.keyboardLayoutGuide.topAnchor", "session.releaseModifiers()",
             "session.sendDraft(", "editor.markedTextRange==nil", "session.close()", "timer?.invalidate()",
@@ -150,7 +159,7 @@ public enum ReadinessChecks {
         try expect("Apps/MacViewer/NearviewMac.swift", ["TelemetryHUD(", "ReportButton(", "DisplaySyncPreference("])
         try expect("Apps/MacViewer/SessionHUD.swift", ["ReportMenuItem(", "CommandMenu(", "latency(.source)"])
         try expect("Apps/Host/NearviewHost.swift", ["ReportButton(", "reports.finish("])
-        try expect("Apps/Host/Application.swift", ["ReportMenuItem(", "defaultSize(width:700,height:470)"])
+        try expect("Apps/Host/Application.swift", ["ReportMenuItem(", "defaultSize(width:806,height:632)", "owner.dashboardAppeared()"])
         try expect("Apps/MacViewer/Application.swift", ["defaultSize(width:700,height:470)"])
         try expect("Apps/MacViewer/MacCard.swift", ["MacEmblem(", "VerifyID", "Connect", "desktop.label"])
         try expect("Sources/HostCore/SourcePreview.swift", [
@@ -170,7 +179,7 @@ public enum ReadinessChecks {
         try expect("Apps/MacViewer/NearviewMac.swift", [
             "pairing.preparePeer()", "direct:channel", "coded:dimensions", "MacInputSurface(",
             "DesktopChrome.idleMS", "accessibilityReduceMotion", "actions?.invalidate()", "SavedDesktopCard(",
-            "shouldReveal(atTopDistance:", "DesktopToolLabel(", "PairMac", "Stats", "Disconnect",
+            "shouldReveal(atTopDistance:", "DesktopToolLabel(", "PairComputer", "SavedComputers", "Stats", "Disconnect",
         ])
         try expect("Apps/MacViewer/MacInputSurface.swift", [
             "NSWindow.didResignKeyNotification", "input.release()", "window?.firstResponder===self",

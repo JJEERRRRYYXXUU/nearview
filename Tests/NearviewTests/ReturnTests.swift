@@ -50,9 +50,8 @@ struct PairedSockets: Sendable {
     let host, viewer: any PeerSecret
     let allowed, destination: PeerTarget
 
-    static func make() async throws -> Self {
+    static func make(mac: Enrollment = .inMemory()) async throws -> Self {
         guard let engine = NativePeers.engine else { throw Fault.missing }
-        let mac = Enrollment.inMemory()
         let phone = Enrollment.inMemory()
         let a = try mac.peerKey(using: engine)
         let b = try phone.peerKey(using: engine)
@@ -217,6 +216,202 @@ extension VerificationTests {
         approval.finish()
         #expect(!approval.permits(13, peer: a))
         #expect(!approval.remember(13, peer: a))
+    }
+
+    /// Real authenticated LAN streams, in-memory trust and a synthetic display.
+    /// Pair a second device *during* the first viewer's approved session. Neither
+    /// the enrollment stream nor an early media attempt may displace that viewer.
+    @Test @MainActor func livePairingAndViewerIsolation() async throws {
+        let store = Enrollment.inMemory()
+        let identity = try store.identity()
+        let phone = try DeviceIdentity.ephemeral(), android = try DeviceIdentity.ephemeral()
+        let laptop = try DeviceIdentity.ephemeral()
+        try store.pair(phone.pin)
+        let pairing = Pairing(.host, vault: store)
+        pairing.load()
+        let first = try #require(pairing.viewers.first)
+        let host = try ArmedHost(lan: .loopbackOnly, port: 0, identity: identity, peer: phone.pin)
+        defer { host.stop() }
+        let control = Locked<HostControl?>(nil), sink = PanelSink()
+        let spec = try VideoSpec(width: 960, height: 540)
+        host.start { arm in
+            let trace = try Trace()
+            let pub = try Publisher(source: TestPanels(), spec: spec, lan: .loopbackOnly, identity: identity,
+                                    peer: arm.peer, trace: trace, sharing: arm)
+            let bridge = HostControl(publisher: pub, display: 1, trace: trace,
+                environment: .init(local: { true }, console: { true }, capture: { true }, permitted: { true },
+                                   make: { _, _ in sink }))
+            control.withLock { $0 = bridge }
+            pub.onStop = { _ in bridge.shutdown(.disconnect) }
+            return pub
+        }
+        try await until("live listener") { host.port != nil }
+        let port = try #require(host.port)
+        let listener = try #require(host.endpoint(direct: false))
+        func join(_ device: DeviceIdentity) async throws -> (Receiver, RemoteController, HostControl, Trace) {
+            let rx = try Trace()
+            let viewer = try Receiver(host: LAN.loopbackOnly.address, port: port, identity: device, peer: identity.pin,
+                                      trace: rx, offersInput: true, viaOverlay: true, deviceAudio: false)
+            let remote = RemoteController(session: viewer.session, trace: rx) { [weak viewer] packet in
+                viewer?.send(packet.kind, id: packet.id, body: packet.body) ?? false
+            }
+            viewer.onStop = { _ in remote.invalidate() }
+            viewer.onView = { remote.setGeometry($0.generation) }
+            viewer.onControl = { try remote.receive($0) }
+            viewer.start()
+            try await until("admitted viewer") { host.viewer?.controlDisplay == 1 && rx.total(.decoded) > 0 }
+            let bridge = try #require(control.snapshot)
+            #expect(host.peer == device.pin && !host.keepsInteractive && !bridge.hostInteractiveAuthorized)
+            #expect(!remote.interactive && !remote.hostInteractiveAuthorized && !remote.setInputEnabled(true))
+            return (viewer, remote, bridge, rx)
+        }
+        let (a, remote, bridge, rx) = try await join(phone)
+        defer { a.stop() }
+        try bridge.enableFromLocalAction()
+        try await until("phone approved") { host.keepsInteractive && remote.interactive }
+        let frames = rx.total(.decoded)
+        let offer = try Invitation.issue(addresses: ["10.0.0.2"], port: port, host: identity.pin)
+        let server = try InvitationExchange.listening(offer, route: .loopbackOnly, identity: identity,
+                                                       port: port, live: listener)
+        let client = try InvitationExchange.connecting(offer, identity: android, address: LAN.loopbackOnly.address,
+                                                       port: port)
+        defer { client.cancel(); server.cancel() }
+        var pending: Fingerprint?, hostResult: Fingerprint?, clientResult: Fingerprint?
+        server.onCandidate = { pending = $0 }
+        server.onFinish = { hostResult = try? $0.get() }
+        client.onFinish = { clientResult = try? $0.get() }
+        server.start()
+        client.start()
+        try await until("distinct enrollment ALPN") { pending == android.pin }
+        #expect(!listener.permits(android.pin) && host.peer == phone.pin)
+        // A person comparing the two fingerprints can exceed the ordinary
+        // media socket's six-second quiet period without exceeding the QR TTL.
+        try await Task.sleep(for: .seconds(7))
+        server.approve(android.pin)
+        try await until("mutual confirmation") { hostResult == android.pin && clientResult == identity.pin }
+        _ = try store.addViewer(android.pin, target: nil, kind: .android, using: nil)
+        _ = try store.addViewer(laptop.pin, target: nil, kind: .computer, using: nil)
+        pairing.refreshViewers()
+        try host.setViewers(pairing.confirmedViewers())
+        #expect(pairing.viewers.count == 3 && listener.permits(laptop.pin))
+        let challenger = try Receiver(host: LAN.loopbackOnly.address, port: port, identity: android, peer: identity.pin,
+                                      trace: Trace(), offersInput: true, viaOverlay: true, deviceAudio: false)
+        let denied = Locked(false)
+        challenger.onStop = { _ in denied.withLock { $0 = true } }
+        challenger.start()
+        defer { challenger.stop() }
+        try await until("second viewer rejected") { denied.snapshot && rx.total(.decoded) > frames }
+        #expect(host.peer == phone.pin && host.keepsInteractive && remote.interactive)
+        a.stop()
+        try await until("phone drained") { host.phase == .waiting }
+        #expect(host.keepsInteractive)
+        let (b, next, _, _) = try await join(android)
+        defer { b.stop() }
+        #expect(!next.submit(.key(4, true)))
+        b.stop()
+        try await until("android drained") { host.phase == .waiting }
+        let (again, fresh, approved, _) = try await join(phone)
+        defer { again.stop() }
+        try approved.enableFromLocalAction()
+        try await until("new local approval") { fresh.interactive }
+        sink.events.withLock { $0 = [] }
+        try #require(fresh.submit(.key(4, true)))
+        try await until("held key") { sink.events.snapshot == [.key(4, true)] }
+        try #require(pairing.removeViewer(first))
+        try host.setViewers(pairing.confirmedViewers())
+        #expect(host.phase == .stopped && !host.keepsInteractive && !approved.interactive)
+        #expect(sink.events.snapshot == [.key(4, true), .key(4, false)])
+        #expect(!listener.permits(phone.pin) && host.viewer == nil)
+        let restored = Pairing(.host, vault: store)
+        restored.load()
+        #expect(restored.viewers.map(\.pin) == [android.pin, laptop.pin])
+        #expect(try store.savedPeer() == nil)
+    }
+
+    @Test(.enabled(if: NativePeers.engine != nil)) @MainActor
+    func directAndCertificateViewersShareOneGate() async throws {
+        let engine = try #require(NativePeers.engine)
+        let credentials = Enrollment.inMemory()
+        let local = try credentials.identity()
+        let phone = try DeviceIdentity.ephemeral(), laptop = try DeviceIdentity.ephemeral()
+        let peer = try await PairedSockets.make(mac: credentials)
+        try credentials.rememberPolicy("direct_only")
+        try credentials.pair(phone.pin)
+        let records = try credentials.addViewer(laptop.pin, target: nil, kind: .computer, using: engine)
+        try #require(records.count == 3)
+        let host = try ArmedHost(lan: .loopbackOnly, port: 0, identity: local, peer: phone.pin)
+        defer { host.stop() }
+        let source = Pairing(.host, vault: credentials, engine: engine)
+        source.selectDirect(false)
+        source.load()
+        #expect(throws: Fault.self) { try source.prepareHostPeer() }
+        #expect(throws: Fault.self) { try source.prepareHostPeer(on: .loopbackOnly) }
+        let route = try #require(LAN.pairingRoute(in: LAN.interfaces()))
+        let endpoint = try await QUICHost(direct: source.prepareHostPeer(on: route).listen())
+        try host.include(endpoint)
+        try host.setViewers(records)
+        let control = Locked<HostControl?>(nil), sink = PanelSink()
+        let spec = try VideoSpec(width: 960, height: 540)
+        var publications = 0
+        host.start { arm in
+            publications += 1
+            let trace = try Trace()
+            let pub = try Publisher(source: TestPanels(), spec: spec, lan: arm.lan,
+                                    identity: arm.lan == nil ? nil : local, peer: arm.peer,
+                                    trace: trace, sharing: arm)
+            let bridge = HostControl(publisher: pub, display: 1, trace: trace,
+                environment: .init(local: { true }, console: { true }, capture: { true }, permitted: { true },
+                                   make: { _, _ in sink }))
+            control.withLock { $0 = bridge }
+            pub.onStop = { _ in bridge.shutdown(.disconnect) }
+            return pub
+        }
+        try await until("primary LAN port") { host.port != nil }
+        let port = try #require(host.port)
+        func open(direct: Bool) async throws -> (Receiver, RemoteController, Trace) {
+            let rx = try Trace()
+            let channel = direct ? try await peer.connect() : nil
+            let viewer = try Receiver(host: direct ? "p2p" : LAN.loopbackOnly.address,
+                                      port: direct ? 49515 : port, identity: direct ? nil : phone,
+                                      peer: direct ? peer.host.pin : local.pin, trace: rx, direct: channel,
+                                      offersInput: true, viaOverlay: !direct, deviceAudio: false)
+            let remote = RemoteController(session: viewer.session, trace: rx) { [weak viewer] packet in
+                viewer?.send(packet.kind, id: packet.id, body: packet.body) ?? false
+            }
+            viewer.onStop = { _ in remote.invalidate() }
+            viewer.onView = { remote.setGeometry($0.generation) }
+            viewer.onControl = { try remote.receive($0) }
+            viewer.start()
+            return (viewer, remote, rx)
+        }
+        let (a, remote, rx) = try await open(direct: true)
+        defer { a.stop() }
+        try await until("direct display") { rx.total(.decoded) > 0 && host.viewer?.controlDisplay == 1 }
+        #expect(host.peer == peer.viewer.pin && host.lan == nil && !remote.interactive)
+        try #require(control.snapshot).enableFromLocalAction()
+        try await until("direct approval") { remote.interactive && host.keepsInteractive }
+        let inactive = try #require(records.first { $0.pin == laptop.pin })
+        let remaining = try credentials.removeViewer(inactive, using: engine)
+        try host.setViewers(remaining)
+        let baseline = rx.total(.decoded)
+        let other = try Receiver(host: LAN.loopbackOnly.address, port: port, identity: phone, peer: local.pin,
+                                 trace: Trace(), offersInput: true, viaOverlay: true, deviceAudio: false)
+        let rejected = Locked(false)
+        other.onStop = { _ in rejected.withLock { $0 = true } }
+        other.start()
+        defer { other.stop() }
+        try await until("busy across families") { rejected.snapshot && rx.total(.decoded) > baseline }
+        #expect(remote.interactive && host.keepsInteractive && publications == 1)
+        a.stop()
+        try await until("direct drain") { host.phase == .waiting }
+        try #require(host.keepsInteractive)
+        let (b, next, output) = try await open(direct: false)
+        defer { b.stop() }
+        try await until("LAN display") { output.total(.decoded) > 0 && host.viewer?.controlDisplay == 1 }
+        #expect(host.peer == phone.pin && host.lan == .loopbackOnly && publications == 2)
+        #expect(!host.keepsInteractive && !next.hostInteractiveAuthorized && !next.setInputEnabled(true))
+        #expect(!next.submit(.key(4, true)) && sink.events.snapshot.isEmpty)
+        #expect(try credentials.hostViewers(using: engine) == remaining)
     }
 
     @Test @MainActor func fiveApprovedLANReturns() async throws {

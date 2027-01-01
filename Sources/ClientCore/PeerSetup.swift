@@ -36,11 +36,16 @@ public struct PreparedPeer: Sendable {
     let key: any PeerSecret
     public let target: PeerTarget
     let policy: String
+    let localRoute: LAN?
     public func listen() async throws -> any DirectListener {
-        try await peerWork { try key.listen(for: target, policy: policy) }
+        try await peerWork {
+            if let localRoute { return try key.listen(for: target, on: localRoute) }
+            return try key.listen(for: target, policy: policy)
+        }
     }
     public func dial() async throws -> any DirectTransport {
-        try await peerWork { try key.connect(to: target, policy: policy) }
+        guard localRoute == nil else { throw Fault.state }
+        return try await peerWork { try key.connect(to: target, policy: policy) }
     }
 }
 

@@ -32,7 +32,14 @@ python3 -B Scripts/audit-core-licenses.py
     cargo test --locked --workspace --no-fail-fast
 )
 if [ "$(uname -s)" = Darwin ]; then
+    if [ "$#" = 1 ]; then
+        mkdir -p .build
+        NEARVIEW_TEST_QR=$(mktemp "$PWD/.build/qr-test.XXXXXXXX")
+        export NEARVIEW_TEST_QR
+        trap 'rm -f "$NEARVIEW_TEST_QR"' EXIT
+    fi
     bash Scripts/swift-local.sh test -c debug --filter shared
+    if [ "$#" = 1 ]; then test -s "$NEARVIEW_TEST_QR"; fi
     bash Scripts/check-swift-bindings.sh
 else
     bash Scripts/generate-uniffi-bindings.sh

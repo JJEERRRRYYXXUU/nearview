@@ -14,6 +14,9 @@ import androidx.compose.ui.unit.dp
 /** Original line symbols on the Material 24 dp grid. The adjacent text
  * names the action for both touch and TalkBack. No assets are downloaded. */
 internal enum class Glyph(private val path: String) {
+    PC("M4 5 L20 3 V21 L4 19 Z M12 4 V20 M4 12 H20"),
+    TERMINAL("M3 5 H21 V19 H3 Z M7 9 L10 12 L7 15 M13 15 H17"),
+    COMPUTER("M4 5 H20 V17 H4 Z M2 20 H22"),
     MAC("M5 4 H19 Q22 4 22 7 V15 Q22 18 19 18 H5 Q2 18 2 15 V7 Q2 4 5 4 Z M8 21 H16 M12 18 V21"),
     SCAN("M3 8 V4 Q3 3 4 3 H8 M16 3 H20 Q21 3 21 4 V8 M21 16 V20 Q21 21 20 21 H16 M8 21 H4 Q3 21 3 20 V16" +
         "M7 7 H10 V10 H7 Z M14 7 H17 V10 H14 Z M7 14 H10 V17 H7 Z M14 14 H17 V17 M14 17 H14.1"),

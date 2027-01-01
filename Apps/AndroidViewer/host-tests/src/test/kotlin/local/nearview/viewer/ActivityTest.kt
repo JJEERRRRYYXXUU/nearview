@@ -37,7 +37,7 @@ class ActivityTest {
         tap("Enter Manually")
         val code = text().single { it.contentDescription?.startsWith("This viewer,") == true }.text.toString()
         text().filterIsInstance<android.widget.Button>().first { it.contentDescription == "Back" }.performClick()
-        awaitPage("Pair a Mac")
+        awaitPage("Pair Computer")
         return code
     }
 
@@ -47,11 +47,42 @@ class ActivityTest {
         val now = corpus.getLong("now").toULong()
         val expires = corpus.getLong("expires").toULong()
         val cases = corpus.getJSONArray("valid")
+        // Darwin's shared suite hands the actual dark SwiftUI rendering to
+        // the production luminance decoder. Its payload is an expired test vector.
+        System.getProperty("nearview.hostQR")?.let { file ->
+            java.io.DataInputStream(File(file).inputStream()).use { input ->
+                val width = input.readInt()
+                val height = input.readInt()
+                check(width in 440..2048 && height in 440..2048)
+                val luma = ByteArray(width * height)
+                input.readFully(luma)
+                assertEquals(-1, input.read())
+                val decoded = checkNotNull(readInvitation(luma, width, height))
+                assertEquals(cases.getJSONObject(0).getString("valid") + "?host_platform=windows", decoded)
+                val parsed = peerPreviewAt(decoded, now)
+                assertEquals(corpus.getString("fingerprint"), parsed.fingerprint)
+                assertEquals("windows", parsed.hostPlatform)
+            }
+        }
         for (i in 0 until cases.length()) {
             val item = cases.getJSONObject(i)
             val uri = item.getString("valid")
             val preview = peerPreviewAt(uri, now)
             assertEquals(corpus.getString("fingerprint"), preview.fingerprint)
+            assertEquals("macos", preview.hostPlatform)
+            for (platform in HostPlatform.entries) {
+                val wire = uri + "?host_platform=" + platform.field
+                val qr = com.google.zxing.qrcode.QRCodeWriter().encode(wire, com.google.zxing.BarcodeFormat.QR_CODE, 480, 480)
+                val pixels = ByteArray(qr.width * qr.height) { n ->
+                    if (qr[n % qr.width, n / qr.width]) 0 else 0xff.toByte()
+                }
+                val decoded = checkNotNull(readInvitation(pixels, qr.width, qr.height))
+                assertEquals(wire, decoded)
+                val intake = peerPreviewAt(decoded, now)
+                assertEquals(preview.fingerprint, intake.fingerprint)
+                assertEquals(platform.field, intake.hostPlatform)
+                assertEquals(preview.expires, intake.expires)
+            }
             assertEquals(expires, preview.expires)
             assertEquals(item.getString("lan").isNotEmpty(), preview.lan)
             assertEquals(item.getString("relay").isNotEmpty(), preview.relay)
@@ -87,7 +118,7 @@ class ActivityTest {
         repeat(200) {
             shadowOf(Looper.getMainLooper()).idle()
             if (text().any { it.text.toString() == label }) return
-            if (label == "Pair a Mac" || label == "Saved Macs") {
+            if (label == "Pair Computer" || label == "Saved Computers") {
                 if (compose.onAllNodesWithText(label).fetchSemanticsNodes(atLeastOneRootRequired = false).isNotEmpty()) return
             }
             Thread.sleep(10)
@@ -136,7 +167,7 @@ class ActivityTest {
     fun manualReviewAndProtectedRestoreNeverAuthorizeConnections() = TestKeyStore.duringTest {
         Robolectric.buildActivity(MainActivity::class.java).setup().use { controller ->
             val app = controller.get()
-            app.awaitPage("Pair a Mac")
+            app.awaitPage("Pair Computer")
             val viewer = app.viewerCode()
             shadowOf(app.packageManager).setSystemFeature(android.content.pm.PackageManager.FEATURE_CAMERA_ANY, false)
             app.tap("Scan QR")
@@ -165,7 +196,7 @@ class ActivityTest {
             assertTrue(app.text().any { it.text.toString() == "UDP port 49514" })
             assertTrue(app.text().any { it.text.toString() == "Codes match · Request pairing" })
             app.tap("Cancel")
-            app.awaitPage("Pair a Mac")
+            app.awaitPage("Pair Computer")
             assertFalse(java.io.File(app.noBackupFilesDir, "peer.v1").exists())
             app.tap("Enter Manually")
             val fields = app.text().filterIsInstance<android.widget.EditText>()
@@ -179,8 +210,8 @@ class ActivityTest {
             app.awaitPage("Compare fingerprints")
             val peerFile = java.io.File(app.noBackupFilesDir, "peer.v1")
             assertFalse(peerFile.exists())
-            app.tap("Codes match · Save Mac")
-            app.awaitPage("Saved Macs")
+            app.tap("Codes match · Save Computer")
+            app.awaitPage("Saved Computers")
             compose.onNodeWithContentDescription("Preferred route, Wi-Fi").assertExists()
             val saved = Vault(app)
             val selected = checkNotNull(saved.peer())
@@ -188,15 +219,24 @@ class ActivityTest {
             app.tap("Scan QR")
             compose.onNodeWithText("Camera unavailable.", substring = true).assertIsDisplayed()
             assertEquals(selected, saved.peer())
-            shadowOf(app.packageManager).setSystemFeature(android.content.pm.PackageManager.FEATURE_CAMERA_ANY, true)
-            for (action in listOf("Scan QR", "Paste Code")) {
-                app.tap(action)
-                app.awaitPage("Forget this Mac?")
-                app.tap("Cancel")
-                app.awaitPage("Saved Macs")
-                assertEquals(selected, saved.peer())
-            }
-            saved.updatePresentation(selected, SavedMac("Studio", local.nearview.core.PeerRoute.LAN))
+            app.tap("Paste Code")
+            val offerField = app.text().filterIsInstance<android.widget.EditText>().single()
+            offerField.setText("nearview://pair/invalid")
+            app.tap("Review pairing")
+            assertEquals(selected, saved.peer())
+            offerField.setText("  nearview://pair/" + encoded + "?host_platform=linux  ")
+            app.tap("Review pairing")
+            app.awaitPage("Compare fingerprints")
+            assertTrue(app.text().any { it.contentDescription?.startsWith("Linux PC,") == true })
+            app.tap("Codes match · Request pairing")
+            app.awaitPage("Replace saved computer?")
+            app.tap("Cancel")
+            app.awaitPage("Saved Computers")
+            assertEquals(selected, saved.peer())
+            assertThrows(IllegalStateException::class.java) { saved.remember(selected) }
+            assertEquals(selected, saved.peer())
+            saved.updatePresentation(selected, SavedComputer("Studio", local.nearview.core.PeerRoute.LAN, HostPlatform.WINDOWS))
+            assertEquals(HostPlatform.WINDOWS, saved.presentation().platform)
             val encrypted = peerFile.readBytes()
             assertFalse(encrypted.decodeToString().contains("desk.local"))
             assertFalse(encrypted.decodeToString().contains("Studio"))
@@ -204,18 +244,19 @@ class ActivityTest {
             controller.pause().stop()
             assertTrue(app.text().isEmpty())
             controller.restart().start().resume().visible()
-            app.awaitPage("Saved Macs")
+            app.awaitPage("Saved Computers")
             compose.onNodeWithText("Connect").assertExists()
             compose.onNodeWithText("Studio").assertExists()
+            compose.onNodeWithText("Windows PC").assertExists()
             compose.onNodeWithContentDescription("Last connection, Wi-Fi").assertExists()
             settings()
-            app.tap("Forget Mac")
+            app.tap("Forget Computer")
             app.tap("Cancel")
             assertTrue(peerFile.exists())
             settings()
-            app.tap("Forget Mac")
-            app.tap("Forget Mac")
-            app.awaitPage("Pair a Mac")
+            app.tap("Forget Computer")
+            app.tap("Forget Computer")
+            app.awaitPage("Pair Computer")
             assertFalse(peerFile.exists())
             val after = app.viewerCode()
             assertEquals(viewer.toString(), after.toString())
@@ -230,7 +271,7 @@ class ActivityTest {
             assertArrayEquals(broken, identity.readBytes())
             app.tap("Reset options")
             app.tap("Reset viewer")
-            app.awaitPage("Pair a Mac")
+            app.awaitPage("Pair Computer")
             val replacement = app.viewerCode()
             assertNotEquals(viewer.toString(), replacement.toString())
         }
@@ -242,8 +283,8 @@ class ActivityTest {
         tap("Review pairing")
         awaitPage("Compare fingerprints")
         tap("Direct only")
-        tap("Mac matches · Request pairing")
-        awaitPage("Approve on your Mac")
+        tap("Codes match · Request pairing")
+        awaitPage("Approve on Host")
     }
 
     @Test fun nativeEnrollmentRequiresApprovalAndRestoresOnlyTheSealedDestination() = TestKeyStore.duringTest {
@@ -251,7 +292,7 @@ class ActivityTest {
         host.use {
             Robolectric.buildActivity(MainActivity::class.java).setup().use { controller ->
                 val app = controller.get()
-                app.awaitPage("Pair a Mac")
+                app.awaitPage("Pair Computer")
                 val vault = Vault(app)
                 val viewer = vault.endpointKey().use { key -> key.fingerprint() }
                 val peerFile = java.io.File(app.noBackupFilesDir, "peer.v1")
@@ -260,11 +301,11 @@ class ActivityTest {
                 app.tap("Review pairing")
                 assertTrue(app.text().any { it.text.startsWith("This code is invalid") })
                 app.text().filterIsInstance<android.widget.Button>().first { it.contentDescription == "Back" }.performClick()
-                app.awaitPage("Pair a Mac")
+                app.awaitPage("Pair Computer")
                 repeat(2) { attempt ->
                     host.enrollment("direct_only").use { server ->
                         try {
-                            val code = server.issue()
+                            val code = server.issue() + "?host_platform=windows"
                             val request = java.util.concurrent.CompletableFuture.supplyAsync { server.request() }
                             app.reviewDirect(code)
                             request.get(8, java.util.concurrent.TimeUnit.SECONDS).use { pending ->
@@ -274,11 +315,14 @@ class ActivityTest {
                                 if (attempt == 0) {
                                     app.tap("Cancel")
                                     pending.deny()
-                                    app.awaitPage("Pair a Mac")
+                                    app.awaitPage("Pair Computer")
                                     assertFalse(peerFile.exists())
                                 } else {
                                     pending.approve()
-                                    app.awaitPage("Saved Macs")
+                                    app.awaitPage("Saved Computers")
+                                    assertEquals(HostPlatform.WINDOWS, vault.presentation().platform)
+                                    compose.onNodeWithText("Windows PC").assertExists()
+                                    compose.onNodeWithText("Connect").assertExists()
                                     val peer = checkNotNull(vault.peer())
                                     assertTrue(peer.direct && peer.fingerprint == host.fingerprint())
                                     val raw = peerFile.readBytes().decodeToString()
@@ -301,17 +345,17 @@ class ActivityTest {
                 assertEquals("direct_only", vault.policy())
                 input.setText("https://relay.invalid")
                 app.tap("Save")
-                app.awaitPage("Saved Macs")
+                app.awaitPage("Saved Computers")
                 assertEquals("https://relay.invalid", vault.policy())
                 controller.pause().stop().restart().start().resume().visible()
-                app.awaitPage("Saved Macs")
+                app.awaitPage("Saved Computers")
                 settings()
                 compose.onNodeWithText("Relay Settings · Custom Relays").assertExists()
                 assertTrue(viewer == vault.endpointKey().use { key -> key.fingerprint() })
                 assertFalse(app.text().any { it.text.contains("relay.invalid") })
-                app.tap("Forget Mac")
-                app.tap("Forget Mac")
-                app.awaitPage("Pair a Mac")
+                app.tap("Forget Computer")
+                app.tap("Forget Computer")
+                app.awaitPage("Pair Computer")
                 assertFalse(peerFile.exists())
                 assertEquals("auto", vault.policy())
                 assertTrue(viewer == vault.endpointKey().use { key -> key.fingerprint() })

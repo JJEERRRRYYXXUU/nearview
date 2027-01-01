@@ -45,6 +45,24 @@ Build the [native Apple library](Scripts/build-apple-core.sh) with `bash Scripts
 - `irohArmedViewerCycles` runs the [armed-host suite](Tests/NearviewTests/ReturnTests.swift) over v3. The [native viewer test](Tests/NearviewTests/NativeViewerTests.swift) exercises the Android-facing bridge from Swift on macOS. Both use synthetic media and an input recorder. A green run leaves real OS input, carrier routing and physical sound open for the [device checks](HUMAN_CHECKPOINTS.md#v03-cellular-with-vpn-off).
 - Use `python3 -B Scripts/simulator_controls.py --p2p` for the pairing form. Repeat with `--dark --accessibility-type --reduce-motion` for AX5. These runs use a disposable in-memory identity and never enroll a phone.
 
+## Multi-device pairing and computer discovery
+
+The [host regressions](Tests/NearviewTests/DesktopExperienceTests.swift) check empty, migrated, connected and removed records, one sheet coordinator, platform copy and initial preview selection. The [live tests](Tests/NearviewTests/ReturnTests.swift) exercise a second enrollment during playback, a seven-second human approval delay, a blocked concurrent session, a View Only handoff and held-input release. [Peer pairing](Tests/NearviewTests/PeerPairingTests.swift) renders the real dark-mode host card at 1× and 2×, compares Core Image output with a private test pasteboard and enrolls three viewers through the production phone and desktop model.
+
+On macOS, `bash Scripts/check-shared.sh --apk` also sends an expired [golden vector](Tests/Fixtures/CoreParity.json) rendered by SwiftUI to Android’s production luminance decoder. The [Android activity tests](Apps/AndroidViewer/host-tests/src/test/kotlin/local/nearview/viewer/ActivityTest.kt) check its exact bytes, fingerprint and platform at the vector’s reference time. The ignored temporary frame is removed on exit. No camera is required. See the [attended checks](HUMAN_CHECKPOINTS.md#one-scan-and-three-viewers) for optical focus, haptics and the physical handoff.
+
+A local ARM64 AOSP 35 run used the assembled dual-ABI APK. An image-backed camera delivered the dark SwiftUI card through [Camera2](Apps/AndroidViewer/app/src/main/kotlin/local/nearview/viewer/PairCamera.kt). **Scan QR** enrolled Mac and Windows PC profiles. **Paste Code** enrolled Linux PC and Computer profiles. All four were synthetic identities on a loopback Swift host. Both IDs matched before each approval, and each card survived relaunch. The same run exercised camera denial, **Open Settings** and invalid entry. Replay, expiry and cancelling a replacement preserved the saved pairing. After **Forget Computer**, the list stayed empty on relaunch.
+
+A separate Release XCUITest ran the shipping iPhone entry point in a disposable Simulator. After checking the camera-unavailable message, it entered the decoded dark-mode QR text in **Paste Code**. Both displayed IDs matched before a direct-only test host approved the request. The sheet closed and **Connect** appeared. The saved card and both IDs survived relaunch. Removing the test host left the list empty after a second relaunch.
+
+Build the native fixtures and run them one at a time on a logged-in Mac. Each uses generated content and disposable pairing records. The host fixture clicks the dashboard controls and checks cancellation, removal and reload. The menu opens the pairing sheet in Ready and Live. The desktop viewer checks the two saved computers and keyboard dismissal.
+
+    python3 -B Scripts/build-local.py --fixtures NearviewHost NearviewMac
+    .build/fixtures/NearviewHost --fixture --studio --ready --verify-layout --device-actions --pair
+    .build/fixtures/NearviewHost --fixture --studio --session --viewing --multi --verify-layout --pair
+    .build/fixtures/NearviewHost --fixture --studio --ready --multi --large --pair --approval
+    .build/fixtures/NearviewMac --fixture --studio --ready --verify-layout --sheets
+
 ## v0.2 companion checks
 
 The Swift suite negotiates each wire revision, round-trips QR data, verifies a one-use enrollment proof and exercises approval, refusal, expiry and route switches. It tests native planar and packed PCM assembly, multi-block capture bursts, stereo Opus, a bounded jitter buffer, independent 120 ms media stalls, silence beyond the QUIC idle timeout and AVAudioEngine offline rendering. The quiet-screen test requests one recovery IDR without a new capture. Clipboard cases use two uniquely named, disposable AppKit boards or in-memory channels. No test needs the general pasteboard.

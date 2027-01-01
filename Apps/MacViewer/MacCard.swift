@@ -52,10 +52,11 @@ struct SavedDesktop: Identifiable {
     let pin: Fingerprint
     let direct: Bool
     let name: String
+    let platform: HostPlatform
     let route: TransportRoute?
     let address: String
     var id: String { (direct ? "direct" : "local") + pin.display }
-    var title: String { name.isEmpty ? (direct ? "Paired Mac" : "Local Mac") : name }
+    var title: String { name.isEmpty ? platform.title : name }
     var label: String { route?.desktopLabel ?? (direct ? "Anywhere" : address == LAN.loopbackOnly.address ? "This Mac" : "Wi-Fi") }
 }
 
@@ -72,13 +73,18 @@ struct SavedDesktopCard: View {
                 MacEmblem(direct: desktop.direct)
                     .padding(.vertical, 8).frame(maxWidth: .infinity, minHeight: 98, maxHeight: .infinity)
                     .background(NearviewStyle.studioCanvas, in: RoundedRectangle(cornerRadius: 10))
+                    .overlay(alignment: .bottomLeading) {
+                        Label(desktop.platform.title, systemImage: desktop.platform.symbol)
+                            .font(.caption.weight(.medium)).padding(.horizontal, 8).padding(.vertical, 4)
+                            .background(.regularMaterial, in: Capsule()).padding(8)
+                    }
                 HStack {
                     Text(desktop.title).font(.system(size: 18, weight: .semibold))
                         .lineLimit(1).truncationMode(.middle).help(desktop.title)
                     Spacer(minLength: 4)
                     Button(action: manage) { Label("Verify ID", systemImage: "checkmark.shield") }
                         .buttonStyle(DesktopAction(.link)).fixedSize()
-                        .help("Verify, rename or remove this Mac")
+                        .help("Verify, rename or remove this computer")
                 }
                 HStack {
                     DesktopBadge(desktop.label, symbol: desktop.direct ? "globe" : "wifi",
@@ -93,7 +99,7 @@ struct SavedDesktopCard: View {
                 .frame(height: 28)
                 if desktop.direct || LAN.validCandidate(desktop.address) {
                     Toggle("Request control", isOn: $control)
-                        .help("Allow keyboard and trackpad input only after approval on the Mac.")
+                        .help("Allow keyboard and trackpad input only after approval on the host.")
                 } else {
                     Text("View only").foregroundStyle(NearviewStyle.studioDetail)
                 }

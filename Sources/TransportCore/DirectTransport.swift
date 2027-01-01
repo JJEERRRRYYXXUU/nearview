@@ -25,8 +25,17 @@ public extension DirectTransport {
 public protocol DirectListener: AnyObject, Sendable {
     var peer: Fingerprint { get }
     func accept() throws -> any DirectTransport
+    func setViewers(_ targets: [PeerTarget]) throws
+    func liveEnrollment() throws -> any PairingEndpoint
     func stopAdmission()
     func shutdown()
+}
+
+public extension DirectListener {
+    func setViewers(_ targets: [PeerTarget]) throws {
+        guard targets.count == 1, targets.first?.pin == peer else { throw Fault.unsupported }
+    }
+    func liveEnrollment() throws -> any PairingEndpoint { throw Fault.unsupported }
 }
 
 enum StreamLane: UInt8 {

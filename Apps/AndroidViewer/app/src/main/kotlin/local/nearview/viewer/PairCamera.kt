@@ -23,6 +23,7 @@ import android.util.Size
 import android.view.Surface
 import android.view.TextureView
 import com.google.zxing.BinaryBitmap
+import com.google.zxing.DecodeHintType
 import com.google.zxing.PlanarYUVLuminanceSource
 import com.google.zxing.ReaderException
 import com.google.zxing.common.HybridBinarizer
@@ -50,6 +51,7 @@ internal class PairCamera(
     private var reader: ImageReader? = null
     private var lastScan = 0L
     private var size: Size? = null
+    private var autoFocus: Int? = null
 
     fun start() {
         preview.surfaceTextureListener = this
@@ -70,8 +72,11 @@ internal class PairCamera(
                 cameras.getCameraCharacteristics(it)[CameraCharacteristics.LENS_FACING] ==
                     CameraCharacteristics.LENS_FACING_BACK
             } ?: cameras.cameraIdList.first()
-            val sizes = checkNotNull(cameras.getCameraCharacteristics(id)
-                [CameraCharacteristics.SCALER_STREAM_CONFIGURATION_MAP])
+            val characteristics = cameras.getCameraCharacteristics(id)
+            val modes = characteristics[CameraCharacteristics.CONTROL_AF_AVAILABLE_MODES] ?: intArrayOf()
+            autoFocus = listOf(CaptureRequest.CONTROL_AF_MODE_CONTINUOUS_PICTURE,
+                CaptureRequest.CONTROL_AF_MODE_CONTINUOUS_VIDEO).firstOrNull { it in modes }
+            val sizes = checkNotNull(characteristics[CameraCharacteristics.SCALER_STREAM_CONFIGURATION_MAP])
             val supported = sizes.getOutputSizes(SurfaceTexture::class.java).toSet()
             val resolution = checkNotNull(sizes.getOutputSizes(ImageFormat.YUV_420_888)
                 .filter { it in supported && it.width <= 1920 && it.height <= 1080 }
@@ -110,7 +115,7 @@ internal class PairCamera(
                     val request = opened.createCaptureRequest(CameraDevice.TEMPLATE_PREVIEW).apply {
                         addTarget(view)
                         addTarget(frames)
-                        set(CaptureRequest.CONTROL_AF_MODE, CaptureRequest.CONTROL_AF_MODE_CONTINUOUS_PICTURE)
+                        autoFocus?.let { set(CaptureRequest.CONTROL_AF_MODE, it) }
                     }
                     active.setRepeatingRequest(request.build(), null, camera)
                 } catch (_: Exception) { finish(null) }
@@ -194,7 +199,7 @@ internal class PairCamera(
 internal fun readInvitation(luma: ByteArray, width: Int, height: Int): String? {
     val source = PlanarYUVLuminanceSource(luma, width, height, 0, 0, width, height, false)
     return try {
-        QRCodeReader().decode(BinaryBitmap(HybridBinarizer(source))).text
+        QRCodeReader().decode(BinaryBitmap(HybridBinarizer(source)), mapOf(DecodeHintType.TRY_HARDER to true)).text
             ?.takeIf { it.length <= 2800 && it.startsWith("nearview://pair/") }
     } catch (_: ReaderException) { null }
 }

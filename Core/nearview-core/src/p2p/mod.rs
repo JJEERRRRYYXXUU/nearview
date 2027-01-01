@@ -19,6 +19,7 @@ use std::{
 use tokio::time::{timeout, Instant};
 use zeroize::Zeroizing;
 mod address;
+mod admission;
 mod failover;
 mod probe;
 pub use probe::{probe_relays, Probe};
@@ -70,13 +71,14 @@ pub enum Role {
     Host(Destination),
 }
 
-/// A host is armed for exactly one explicitly selected, previously enrolled ID.
+/// A host admits only previously enrolled full endpoint identities.
 /// Shutdown interrupts any pending operation, including waiting for approval.
 pub struct Node {
     id: EndpointId,
     ep: std::sync::Mutex<Option<Endpoint>>,
     policy: Policy,
     role: Role,
+    admission: admission::Admission,
     invite: OnceLock<Invite>,
     consumed: AtomicBool,
     closing: AtomicBool,
@@ -93,6 +95,37 @@ impl Node {
         policy: Policy,
         role: Role,
         port: u16,
+        configure: impl Fn(iroh::endpoint::Builder) -> iroh::endpoint::Builder,
+    ) -> Result<Arc<Self>> {
+        Self::bind_endpoint(key, policy, role, port, None, configure).await
+    }
+
+    /// Local Wi-Fi's optional second listener. No wildcard socket, relay,
+    /// default route, directory publication or invitation on this endpoint.
+    pub async fn local_host(
+        key: &Key,
+        peer: Destination,
+        address: &str,
+        prefix: u8,
+    ) -> Result<Arc<Self>> {
+        let local = admission::LocalSubnet::new(address, prefix)?;
+        Self::bind_endpoint(
+            key,
+            Policy::DirectOnly,
+            Role::Host(peer),
+            PORT,
+            Some(local),
+            |b| b,
+        )
+        .await
+    }
+
+    async fn bind_endpoint(
+        key: &Key,
+        policy: Policy,
+        role: Role,
+        port: u16,
+        local: Option<admission::LocalSubnet>,
         configure: impl Fn(iroh::endpoint::Builder) -> iroh::endpoint::Builder,
     ) -> Result<Arc<Self>> {
         let protocols = match &role {
@@ -151,7 +184,18 @@ impl Node {
                     .clear_address_lookup()
                     .relay_mode(RelayMode::Custom(urls.map())),
             };
-            if port != 0 {
+            if let Some(subnet) = local {
+                builder = builder
+                    .clear_ip_transports()
+                    .bind_addr_with_opts(
+                        std::net::SocketAddrV4::new(subnet.address, port),
+                        iroh::endpoint::BindOpts::default()
+                            .set_prefix_len(subnet.prefix)
+                            .set_is_default_route(false)
+                            .set_is_required(true),
+                    )
+                    .map_err(|_| Error::Endpoint)?;
+            } else if port != 0 {
                 builder = builder
                     .clear_ip_transports()
                     .bind_addr(std::net::SocketAddrV4::new(
@@ -192,11 +236,13 @@ impl Node {
             id: ep.id(),
             ep: std::sync::Mutex::new(Some(ep)),
             policy,
+            admission: admission::Admission::new(&role, local),
             role,
             invite: OnceLock::new(),
             consumed: AtomicBool::new(false),
             closing: AtomicBool::new(false),
         });
+        node.dispatch()?;
         failover::watch(&node);
         Ok(node)
     }
@@ -219,6 +265,10 @@ impl Node {
     }
     pub fn stop_admission(&self) {
         self.closing.store(true, SeqCst);
+        self.close_routes();
+        if self.admission.shared() {
+            return;
+        }
         if let Ok(ep) = self.endpoint() {
             ep.set_alpns(vec![]);
         }
@@ -228,7 +278,7 @@ impl Node {
         // iroh retains the UDP socket until the last Endpoint handle drops.
         // A stopped Swift model or wrapper can outlive the next Start.
         let endpoint = self.ep.lock().ok().and_then(|mut e| e.take());
-        if let Some(ep) = endpoint {
+        if let Some(ep) = endpoint.filter(|_| !self.admission.shared()) {
             ep.close().await;
         }
     }
@@ -336,6 +386,9 @@ impl Node {
         Ok(c)
     }
     async fn incoming(&self, protocol: &[u8]) -> Result<Connection> {
+        if self.admission.shared() || matches!(self.role, Role::Host(_)) {
+            return self.routed().await;
+        }
         loop {
             if self.closing.load(SeqCst) {
                 return Err(Error::Stopped);
@@ -431,14 +484,14 @@ impl Node {
         .map_err(|_| Error::Expired)?
     }
     pub async fn accept(self: &Arc<Self>) -> Result<Arc<Pipes>> {
-        let Role::Host(allowed) = &self.role else {
+        let Role::Host(_) = &self.role else {
             return Err(Error::State);
         };
         loop {
             let c = self.incoming(SESSION_ALPN).await?;
             // Both IDs come from completed authenticated handshakes. Do not
             // accept a stream or launch a publisher for an unknown endpoint.
-            if c.remote_id() != allowed.id {
+            if !self.admission.permits(&c) {
                 reject(&c);
                 continue;
             }
@@ -448,7 +501,9 @@ impl Node {
             )
             .await
             {
-                Ok(Ok(io)) if !self.closing.load(SeqCst) => return Ok(io),
+                Ok(Ok(io)) if !self.closing.load(SeqCst) && self.admission.permits(&c) => {
+                    return Ok(io)
+                }
                 _ => reject(&c),
             }
         }
@@ -479,7 +534,7 @@ impl Request {
         self.c.close_reason().is_none() && unix_time().is_ok_and(|now| now < self.expires)
     }
     /// Called only after the operator compares the authenticated fingerprint
-    /// and saves the peer in platform protected storage.
+    /// and approves this candidate. Persist trust only on mutual confirmation.
     pub async fn approve(mut self) -> Result<()> {
         if !self.current() {
             return Err(Error::Expired);

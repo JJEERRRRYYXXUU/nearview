@@ -141,6 +141,9 @@ pub struct Pipes {
     newest: Mutex<crate::pipeline::Newest>,
 }
 impl Pipes {
+    pub fn authenticated_peer(&self) -> super::Destination {
+        super::Destination::pin_only(self.c.remote_id())
+    }
     pub(super) async fn open(node: Arc<Node>, c: Connection, server: bool) -> Result<Arc<Self>> {
         let mut lanes = Vec::with_capacity(ORDER.len());
         for lane in ORDER {

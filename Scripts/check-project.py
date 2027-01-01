@@ -77,19 +77,16 @@ for tid in project["targets"]:
             s["SDKROOT"] == ("iphoneos" if ios else "macosx") and s["GENERATE_INFOPLIST_FILE"] == "YES", name
         )
         check(s.get("MARKETING_VERSION") == "0.4.0", "Unexpected version " + name)
-        if host or ios:
-            plist = root / "Info.plist"
-            check(
-                plist in files.values() and P(s["INFOPLIST_FILE"]) == plist,
-                "Missing linked property list " + name,
-            )
-            info = plistlib.loads(plist.read_bytes())
-            check(
-                info["NSLocalNetworkUsageDescription"].strip() and info["NSBonjourServices"] == [service],
-                name,
-            )
-        else:
-            check(s["INFOPLIST_KEY_NSLocalNetworkUsageDescription"].strip(), name)
+        plist = root / "Info.plist"
+        check(
+            plist in files.values() and P(s["INFOPLIST_FILE"]) == plist,
+            "Missing linked property list " + name,
+        )
+        info = plistlib.loads(plist.read_bytes())
+        check(
+            info["NSLocalNetworkUsageDescription"].strip() and info["NSBonjourServices"] == [service],
+            name,
+        )
         if ios:
             signing = root / "Signing.xcconfig"
             check(

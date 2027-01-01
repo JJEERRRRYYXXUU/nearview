@@ -30,6 +30,7 @@ def product(name, platform, *, mac_dir=Path('.build/apps'), native=False):
             info["CFBundleSupportedPlatforms"] == ["iPhoneOS"] and info["UIDeviceFamily"] == [1]
             and info["MinimumOSVersion"] == "17.4" and info["CFBundleShortVersionString"] == "0.4.0"
             and info["NSLocalNetworkUsageDescription"].strip() and info["NSCameraUsageDescription"].strip()
+            and info["NSBonjourServices"] == ["_nearview._udp"]
             and not info.get("UIBackgroundModes") and "NSMicrophoneUsageDescription" not in info
             and not (app / "embedded.mobileprovision").exists() and not (app / "_CodeSignature").exists(),
             "Unexpected iPhoneOS build, permission or signing metadata",
@@ -46,8 +47,7 @@ def product(name, platform, *, mac_dir=Path('.build/apps'), native=False):
             and info["CFBundleShortVersionString"] == "0.4.0",
             name + " bundle metadata",
         )
-        if name == "NearviewHost":
-            check(info["NSBonjourServices"] == ["_nearview._udp"], "Missing matching host service")
+        check(info["NSBonjourServices"] == ["_nearview._udp"], name + " missing matching discovery service")
         check(
             "com.apple.security.app-sandbox"
             not in output("codesign", "-d", "--entitlements", "-", "--xml", str(app)),
@@ -101,7 +101,8 @@ def product(name, platform, *, mac_dir=Path('.build/apps'), native=False):
             name + " viewer unexpectedly owns capture or input posting",
         )
     if platform == "iPhoneOS":
-        required.extend(["DataScannerViewController", "_OBJC_CLASS_$_AVCaptureDevice"])
+        required.extend(["_OBJC_CLASS_$_AVCaptureDevice", "_OBJC_CLASS_$_AVCaptureSession",
+                         "_OBJC_CLASS_$_AVCaptureMetadataOutput", "_OBJC_CLASS_$_AVCaptureVideoPreviewLayer"])
     if platform == "macOS":
         required.extend(["_CGPreflightScreenCaptureAccess", "_AXIsProcessTrusted"])
     for marker in required:

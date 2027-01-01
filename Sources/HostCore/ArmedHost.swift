@@ -18,9 +18,29 @@ import TransportCore
     nonisolated let approval = InteractiveApproval()
     public var keepsInteractive: Bool { approval.permits(generation, peer: peer.display) }
     public func forgetInteractive() { approval.forget() }
-    nonisolated let listener: QUICHost
-    nonisolated let lan: LAN?
-    nonisolated let peer: Fingerprint
+    private let listeners: Locked<[QUICHost]>
+    private let admitted: Locked<(QUICHost, Fingerprint)>
+    nonisolated var listener: QUICHost { admitted.snapshot.0 }
+    public nonisolated var lan: LAN? { listener.lan }
+    public nonisolated var peer: Fingerprint { admitted.snapshot.1 }
+
+    /// A fallback transport shares this generation and its single admission
+    /// gate. It never owns an independent publisher or control lease.
+    public func include(_ other: QUICHost) throws {
+        guard phase == .idle, endpoint(direct: other.isDirect) == nil else { throw Fault.state }
+        listeners.withLock { $0.append(other) }
+    }
+    public func endpoint(direct: Bool) -> QUICHost? {
+        listeners.snapshot.first { $0.isDirect == direct }
+    }
+    public func setViewers(_ viewers: [HostViewer]) throws {
+        guard phase != .stopped else { throw Fault.closed }
+        for endpoint in listeners.snapshot { try endpoint.setViewers(viewers) }
+        if !listener.permits(peer) {
+            approval.forget()
+            if phase == .attached { stop() }
+        }
+    }
     private var activity: NSObjectProtocol?
     private var prepare: ((ArmedHost) throws -> Publisher)?
 
@@ -28,14 +48,14 @@ import TransportCore
         lan: LAN, port: UInt16 = QUICLink.port, identity: DeviceIdentity,
         peer: Fingerprint, advertise: Bool = false
     ) throws {
-        self.lan = lan
-        self.peer = peer
-        listener = try QUICHost(lan: lan, port: port, identity: identity, peer: peer, advertise: advertise)
+        let primary = try QUICHost(lan: lan, port: port, identity: identity, peer: peer, advertise: advertise)
+        listeners = Locked([primary])
+        admitted = Locked((primary, peer))
     }
     public init(direct: any DirectListener) {
-        self.lan = nil
-        self.peer = direct.peer
-        self.listener = QUICHost(direct: direct)
+        let primary = QUICHost(direct: direct)
+        listeners = Locked([primary])
+        admitted = Locked((primary, direct.peer))
     }
     public func start(prepare: @escaping (ArmedHost) throws -> Publisher) {
         guard phase == .idle else { return }
@@ -44,9 +64,16 @@ import TransportCore
         activity = ProcessInfo.processInfo.beginActivity(
             options: [.userInitiated, .idleSystemSleepDisabled],
             reason: "Keep the paired viewer listener available during attended sharing")
-        listener.onReady = { [weak self] port in
+        for endpoint in listeners.snapshot { start(endpoint) }
+    }
+
+    private func start(_ listener: QUICHost) {
+        listener.onReady = { [weak self, weak listener] port in
             DispatchQueue.main.async {
-                guard let self, self.phase != .stopped else { return }
+                // A secondary transport must never replace the primary
+                // listener’s port or announce a second waiting transition.
+                guard let self, let listener, self.phase != .stopped,
+                      self.listeners.snapshot.first === listener else { return }
                 self.port = port
                 if self.phase == .waiting { self.onWaiting?() }
             }
@@ -54,12 +81,16 @@ import TransportCore
         listener.onFailure = { [weak self] fault in
             DispatchQueue.main.async { self?.fail(fault) }
         }
-        listener.onAccept = { [weak self] link in
+        listener.onAccept = { [weak self, weak listener] link in
             DispatchQueue.main.async {
-                guard let self, self.phase == .waiting, let prepare = self.prepare else {
+                guard let self, let listener, self.phase == .waiting, let prepare = self.prepare,
+                      listener.permits(link.pinnedPeer), !link.isClosed else {
                     link.close()
+                    listener?.retire(link) {}
                     return
                 }
+                if self.listener !== listener || self.peer != link.pinnedPeer { self.approval.forget() }
+                self.admitted.withLock { $0 = (listener, link.pinnedPeer) }
                 do {
                     let next = try prepare(self)
                     guard next.sharingGeneration == self.generation else { throw Fault.state }
@@ -90,7 +121,7 @@ import TransportCore
         let old = viewer
         viewer = nil
         old?.endSharing()
-        listener.stop()
+        listeners.snapshot.forEach { $0.stop() }
         if let activity { ProcessInfo.processInfo.endActivity(activity) }
         activity = nil
     }
@@ -101,7 +132,7 @@ import TransportCore
     }
     deinit {
         approval.finish()
-        listener.stop()
+        listeners.snapshot.forEach { $0.stop() }
         if let activity { ProcessInfo.processInfo.endActivity(activity) }
     }
 }

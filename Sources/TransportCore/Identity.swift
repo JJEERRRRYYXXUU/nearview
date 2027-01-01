@@ -79,6 +79,7 @@ public struct DeviceIdentity {
         if let record = try vault.read("identity.v1") {
             return try restore(record)
         }
+        guard try !vault.hasViewers(direct: false) else { throw Fault.unauthorized }
         let key = try makeKey()
         let der = try Certificate.issue(key: key)
         let identity = try Self(key: key, der: der)
@@ -139,7 +140,7 @@ private struct KeychainRecords: EnrollmentStore {
 
 public struct Enrollment {
     public enum Role: String { case host, mac, phone }
-    private let store: any EnrollmentStore
+    let store: any EnrollmentStore
     public init(_ role: Role) {
         store = KeychainRecords(service: "local.nearview.v1." + role.rawValue)
     }
@@ -153,7 +154,7 @@ public struct Enrollment {
         let creating = seed.isEmpty
         if creating {
             // A partial Keychain restore must never rotate a trusted endpoint.
-            guard try read("peer.v3") == nil, try read("identity.v3") == nil else { throw Fault.unauthorized }
+            guard try read("peer.v3") == nil, try read("identity.v3") == nil, try !hasViewers(direct: true) else { throw Fault.unauthorized }
             seed = engine.generate()
         }
         defer { seed.resetBytes(in: 0..<seed.count) }
@@ -169,6 +170,13 @@ public struct Enrollment {
     public func pair(_ peer: PeerTarget, using engine: any PeerEngine) throws {
         guard try engine.target(peer.record) == peer else { throw Fault.unauthorized }
         try save(Data(peer.record.utf8), to: "peer.v3")
+    }
+    /// A new invitation from the same computer may refresh its routing
+    /// hints. A different pinned identity still requires explicit removal.
+    public func refreshTarget(_ peer: PeerTarget, replacing old: PeerTarget, using engine: any PeerEngine) throws {
+        guard old.pin == peer.pin, try savedTarget(using: engine) == old,
+              try engine.target(peer.record) == peer else { throw Fault.unauthorized }
+        if old != peer { try store.update(Data(peer.record.utf8), at: "peer.v3") }
     }
     public func forgetTarget() throws {
         try delete("peer.v3")

@@ -19,10 +19,32 @@ public enum PairingQR {
         qr.message = Data(code.utf8)
         qr.correctionLevel = "M"
         guard let output = qr.outputImage else { return nil }
-        let padded = output.extent.insetBy(dx: -4, dy: -4)
-        let image = output.composited(over: CIImage(color: .white).cropped(to: padded))
-            .transformed(by: CGAffineTransform(scaleX: 6, y: 6))
-        return CIContext(options: [.cacheIntermediates: false]).createCGImage(image, from: image.extent)
+        let extent = output.extent.integral
+        let context = CIContext(options: [.cacheIntermediates: false])
+        guard let grid = context.createCGImage(output, from: extent), grid.width == grid.height else { return nil }
+        // Never scale the CI filter with a reconstruction kernel. Paint the
+        // modules into a single-channel opaque bitmap, then duplicate pixels.
+        let white = 6
+        let size = grid.width + 2 * white
+        let gray = CGColorSpaceCreateDeviceGray()
+        guard let matrix = CGContext(data: nil, width: size, height: size, bitsPerComponent: 8,
+                                     bytesPerRow: size, space: gray, bitmapInfo: CGImageAlphaInfo.none.rawValue),
+              let bits = matrix.data?.assumingMemoryBound(to: UInt8.self) else { return nil }
+        matrix.setFillColor(gray: 1, alpha: 1)
+        matrix.fill(CGRect(x: 0, y: 0, width: size, height: size))
+        matrix.interpolationQuality = .none
+        matrix.draw(grid, in: CGRect(x: white, y: white, width: grid.width, height: grid.height))
+        let side = size * 6
+        guard let raster = CGContext(data: nil, width: side, height: side, bitsPerComponent: 8,
+                                     bytesPerRow: side, space: gray, bitmapInfo: CGImageAlphaInfo.none.rawValue),
+              let pixels = raster.data?.assumingMemoryBound(to: UInt8.self) else { return nil }
+        for y in 0..<side {
+            for x in 0..<size {
+                let value: UInt8 = bits[(y / 6) * size + x] < 128 ? 0 : 255
+                (pixels + y * side + x * 6).update(repeating: value, count: 6)
+            }
+        }
+        return raster.makeImage()
     }
     public static func read(_ image: CIImage) -> String? {
         guard image.extent.width > 0, image.extent.height > 0, image.extent.width <= 8192,
@@ -43,41 +65,37 @@ struct DirectInvitationSymbol: View {
     let code: String
     var body: some View {
         if let image = PairingQR.image(forCode: code) {
-            // Keep dense multi-origin codes on whole module boundaries,
-            // including when the Mac is on a non-Retina external display.
             let modules = image.width / 6
-            let side = CGFloat(modules * max(3, (216 + modules - 1) / modules))
+            let side = CGFloat(modules * max(3, (220 + modules - 1) / modules))
             Image(decorative: image, scale: 1).interpolation(.none).resizable()
-                .frame(width: side, height: side).accessibilityHidden(true)
+                .frame(width: side, height: side)
+                .padding(6)
+                .background(Color(.sRGB, white: 1, opacity: 1))
+                .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
+                .accessibilityElement().accessibilityLabel("Single-use pairing QR code")
         } else {
-            Label("QR unavailable. Copy the pairing URI below.", systemImage: "exclamationmark.triangle")
+            Label("QR unavailable. Use Copy Code.", systemImage: "exclamationmark.triangle")
         }
     }
 }
 
 struct InvitationSymbol: View {
     let offer: Invitation
-    var body: some View {
-        if let image = PairingQR.image(for: offer) {
-            Image(decorative: image, scale: 1).interpolation(.none).resizable()
-                .frame(width: 164, height: 164).accessibilityHidden(true)
-        } else {
-            Label("QR unavailable. Copy the pairing URI below.", systemImage: "exclamationmark.triangle")
-        }
-    }
+    var body: some View { DirectInvitationSymbol(code: offer.compact) }
 }
 
 extension Pairing {
-    func copyInvitation() {
+    @discardableResult func copyInvitation(to board: NSPasteboard = .general) -> Bool {
         let raw = directOffer.flatMap { $0.valid ? $0.code : nil } ?? invite.flatMap { $0.valid ? $0.compact : nil }
-        guard let raw else { return }
-        let board = NSPasteboard.general
+        guard let raw else { return false }
         let item = NSPasteboardItem()
         item.setString(raw, forType: .string)
         item.setData(Data(), forType: .init("org.nspasteboard.ConcealedType"))
         item.setData(Data(), forType: .init("org.nspasteboard.TransientType"))
         board.prepareForNewContents(with: .currentHostOnly)
-        notice = board.writeObjects([item]) ? "Copied locally. Keep this code private." : "Copy failed. Scan the code."
+        let copied = board.writeObjects([item])
+        notice = copied ? "Copied locally. Keep this code private." : "Copy failed. Scan the code."
+        return copied
     }
     func chooseQRImage() {
         let dialog = NSOpenPanel()
@@ -95,6 +113,8 @@ extension Pairing {
 #endif
 
 #if os(iOS)
+import UIKit
+
 /// Review is separate from connection. A scanned relay policy stays visible
 /// until the owner accepts or cancels, including on a first launch.
 public struct PhoneInvitation: View {
@@ -115,7 +135,7 @@ public struct PhoneInvitation: View {
         model.notice = ""
         model.invitationText = ""
         #if !targetEnvironment(simulator) && !targetEnvironment(macCatalyst)
-        scanning = scan && PairScanner.supported
+        scanning = scan
         #else
         scanning = false
         #endif
@@ -144,6 +164,7 @@ public struct PhoneInvitation: View {
             Button { open(scan: false) } label: { label("Paste Code", "doc.on.clipboard", primary: false) }
         }
         .buttonStyle(.plain)
+        .disabled(model.busy && !showing)
         .sheet(isPresented: $showing, onDismiss: {
             scanning = false
             model.invitationText = ""
@@ -189,6 +210,8 @@ private struct PhoneInvitationSheet: View {
     @Binding var showing: Bool
     @Binding var scanning: Bool
     @Binding var cameraUnavailable: Bool
+    @State private var denied = false
+    @Environment(\.scenePhase) private var scene
     @Environment(\.displayScale) private var density
     @FocusState private var entry: Bool
 
@@ -203,11 +226,26 @@ private struct PhoneInvitationSheet: View {
             Group {
                 #if !targetEnvironment(simulator) && !targetEnvironment(macCatalyst)
                 if scanning {
-                    PairScanner { value in
-                        guard showing, scanning else { return }
-                        scanning = false
-                        if let value { model.review(value) } else { cameraUnavailable = true }
-                    }
+                    VStack(spacing: 12) {
+                        if scene == .active {
+                            PairScanner { result in
+                                guard showing, scanning else { return }
+                                scanning = false
+                                switch result {
+                                case .code(let raw):
+                                    cameraUnavailable = false
+                                    model.review(raw)
+                                    if model.invite != nil || model.directOffer != nil {
+                                        UINotificationFeedbackGenerator().notificationOccurred(.success)
+                                    }
+                                case .denied: denied = true
+                                case .unavailable: cameraUnavailable = true
+                                }
+                            }.clipShape(RoundedRectangle(cornerRadius: 20))
+                        } else { ProgressView().frame(maxHeight: .infinity) }
+                        Text("Point the camera at the pairing code on your computer.").font(.subheadline)
+                        Button("Paste Code") { scanning = false }.frame(minHeight: 48)
+                    }.padding(.horizontal, 16).padding(.bottom, 10)
                 } else { review }
                 #else
                 review
@@ -215,10 +253,20 @@ private struct PhoneInvitationSheet: View {
             }
             .pairingKeyboardDone(when: entry) { entry = false }
             .interactiveDismissDisabled(model.busy)
-            .onChange(of: model.busy) { before, busy in
-                entry = false
-                if before && !busy && model.saved != nil { showing = false }
+            .onChange(of: model.busy) { _, _ in entry = false }
+            .onChange(of: model.enrollments) { _, _ in
+                guard model.saved != nil else { return }
+                UINotificationFeedbackGenerator().notificationOccurred(.success)
+                showing = false
             }
+            #if !targetEnvironment(simulator) && !targetEnvironment(macCatalyst)
+            .onChange(of: scene) { _, phase in
+                if phase == .active, showing, denied, AVCaptureDevice.authorizationStatus(for: .video) == .authorized {
+                    denied = false
+                    scanning = true
+                }
+            }
+            #endif
         }
         .tint(NearviewStyle.studioAction)
     }
@@ -227,16 +275,34 @@ private struct PhoneInvitationSheet: View {
             ScrollView {
                 VStack(alignment: .leading, spacing: 18) {
                     if !model.busy {
-                        if !model.invitationError {
+                        if denied {
+                            Text("Camera access is off. Allow Camera in Settings or paste the code below.")
+                                .fixedSize(horizontal: false, vertical: true)
+                            Button {
+                                if let url = URL(string: UIApplication.openSettingsURLString) {
+                                    UIApplication.shared.open(url)
+                                }
+                            } label: { Label("Open Settings", systemImage: "gearshape") }
+                                .buttonStyle(.borderedProminent).controlSize(.large)
+                        } else if !model.invitationError {
                             Text(cameraUnavailable
                                  ? "Camera unavailable. Paste the code instead."
-                                 : "On your Mac, choose Pair Device, then Copy Code.")
+                                 : "On your computer, choose Pair Device, then Copy Code.")
                                 .font(.body).fixedSize(horizontal: false, vertical: true)
                         }
                     } else if model.directOffer != nil && !model.waiting {
                         RelayPicker(model: model)
                     }
                     InvitationPanel(model: model, route: nil, setEndpoint: setEndpoint, entry: $entry)
+                    #if !targetEnvironment(simulator) && !targetEnvironment(macCatalyst)
+                    if !denied && (model.invitationError || cameraUnavailable) && !model.busy {
+                        Button("Scan Again") {
+                            model.notice = ""
+                            cameraUnavailable = false
+                            scanning = true
+                        }.frame(minHeight: 44)
+                    }
+                    #endif
                     if !model.notice.isEmpty {
                         Text(model.notice)
                             .foregroundStyle(model.invitationError ? Color.nearviewDisconnect : NearviewStyle.studioDetail)
@@ -283,7 +349,7 @@ struct InvitationPanel: View {
                 Text(candidate.display).font(.system(.body, design: .monospaced))
                 Button("Approve viewer", action: model.approveCandidate).buttonStyle(.borderedProminent)
             } else if model.waiting {
-                Label(model.role == .host ? "Finishing pairing…" : "Waiting for Mac approval", systemImage: "clock")
+                Label(model.role == .host ? "Finishing pairing…" : "Waiting for host approval", systemImage: "clock")
             } else if model.role == .host {
                 #if os(macOS)
                 VStack(alignment: .leading, spacing: 12) {
@@ -293,12 +359,12 @@ struct InvitationPanel: View {
                         Text("Single use. Expires in two minutes.").foregroundStyle(.secondary)
                         Text(offer.pin.display).font(.system(.body, design: .monospaced))
                             .fixedSize(horizontal: false, vertical: true)
-                        Button(action: model.copyInvitation) { Label("Copy pairing URI", systemImage: "doc.on.doc") }
+                        Button { _ = model.copyInvitation() } label: { Label("Copy pairing URI", systemImage: "doc.on.doc") }
                     }
                 }
                 #endif
             } else {
-                Text("Compare this code with the Mac.").font(.callout)
+                Text("Compare this code with the host.").font(.callout)
                 Text(offer.pin.display).font(.system(.body, design: .monospaced)).fixedSize(
                     horizontal: false, vertical: true)
                 Button("Request pairing", action: model.joinDirect)
@@ -318,7 +384,7 @@ struct InvitationPanel: View {
                         Text("Scan on the viewer").font(.headline)
                         Text("Single use. Expires in two minutes.").foregroundStyle(.secondary)
                         Text(offer.addresses.joined(separator: ", ")).fontDesign(.monospaced).textSelection(.enabled)
-                        Button(action: model.copyInvitation) { Label("Copy pairing URI", systemImage: "doc.on.doc") }
+                        Button { _ = model.copyInvitation() } label: { Label("Copy pairing URI", systemImage: "doc.on.doc") }
                     }
                 }
                 Text(offer.host.display).font(.system(.body, design: .monospaced))
@@ -329,7 +395,7 @@ struct InvitationPanel: View {
                 Text(offer.host.display).font(.system(.body, design: .monospaced)).fixedSize(
                     horizontal: false, vertical: true)
                 if model.waiting {
-                    Label("Waiting for approval on the Mac", systemImage: "clock")
+                    Label("Waiting for approval on the host", systemImage: "clock")
                 } else {
                     Button("Request pairing") { model.requestPairing(setEndpoint: setEndpoint) }
                         .buttonStyle(.borderedProminent).controlSize(.large)
@@ -339,7 +405,7 @@ struct InvitationPanel: View {
         } else if model.waiting {
             Button("Cancel pairing", role: .cancel, action: model.cancelInvitation)
         } else if model.direct && model.role == .host {
-            Button(action: model.startDirectPairing) {
+            Button { model.startDirectPairing() } label: {
                 Label("Create pairing code", systemImage: "qrcode")
             }.buttonStyle(.borderedProminent).controlSize(.large).disabled(!model.validPolicy || model.loadFailed)
         } else if let route, !route.loopback {
@@ -401,61 +467,122 @@ struct InvitationPanel: View {
     }
 }
 
-#if os(iOS) && !targetEnvironment(simulator) && !targetEnvironment(macCatalyst)
-import AVFoundation
-import VisionKit
+#if os(iOS) && !targetEnvironment(macCatalyst)
+@preconcurrency import AVFoundation
 
-private struct PairScanner: UIViewControllerRepresentable {
-    static var supported: Bool { DataScannerViewController.isSupported }
-    let result: (String?) -> Void
-    func makeCoordinator() -> Coordinator { Coordinator(result) }
-    func makeUIViewController(context: Context) -> DataScannerViewController {
-        let controller = DataScannerViewController(
-            recognizedDataTypes: [.barcode(symbologies: [.qr])],
-            qualityLevel: .balanced, recognizesMultipleItems: false, isHighFrameRateTrackingEnabled: false,
-            isPinchToZoomEnabled: true, isGuidanceEnabled: true, isHighlightingEnabled: true)
-        controller.delegate = context.coordinator
-        Task { @MainActor [weak controller, weak coordinator = context.coordinator] in
-            let allowed = await AVCaptureDevice.requestAccess(for: .video)
-            guard let controller, let coordinator else { return }
-            guard allowed, DataScannerViewController.isAvailable else {
-                coordinator.complete(nil)
-                return
+/// Preview installation and delivery are main-thread work. A single serial
+/// queue owns configuration, blocking start/stop and the metadata output.
+/// Each presentation gets a new reader, so late callbacks cannot take over
+/// the next sheet after dismissal or a move to the background.
+private struct PairScanner: UIViewRepresentable {
+    enum Outcome { case code(String), denied, unavailable }
+    let result: (Outcome) -> Void
+
+    final class Preview: UIView {
+        override class var layerClass: AnyClass { AVCaptureVideoPreviewLayer.self }
+        var camera: AVCaptureVideoPreviewLayer { layer as! AVCaptureVideoPreviewLayer }
+        var rotation: AVCaptureDevice.RotationCoordinator?
+        override func layoutSubviews() {
+            super.layoutSubviews()
+            if let degrees = rotation?.videoRotationAngleForHorizonLevelPreview,
+               let connection = camera.connection, connection.isVideoRotationAngleSupported(degrees) {
+                connection.videoRotationAngle = degrees
             }
-            do { try controller.startScanning() } catch { coordinator.complete(nil) }
         }
-        return controller
     }
-    func updateUIViewController(_ controller: DataScannerViewController, context: Context) {}
-    static func dismantleUIViewController(_ controller: DataScannerViewController, coordinator: Coordinator) {
-        coordinator.result = nil
-        controller.stopScanning()
+
+    func makeCoordinator() -> Reader { Reader(result) }
+    func makeUIView(context: Context) -> Preview {
+        let view = Preview()
+        view.camera.videoGravity = .resizeAspectFill
+        view.camera.session = context.coordinator.session
+        context.coordinator.start(view)
+        return view
     }
-    @MainActor final class Coordinator: NSObject, DataScannerViewControllerDelegate {
-        var result: ((String?) -> Void)?
-        init(_ result: @escaping (String?) -> Void) { self.result = result }
-        func complete(_ text: String?) {
-            let callback = result
-            result = nil
-            callback?(text)
-        }
-        func dataScanner(
-            _ scanner: DataScannerViewController, didAdd items: [RecognizedItem],
-            allItems: [RecognizedItem]
-        ) {
-            for case .barcode(let code) in items {
-                if let value = code.payloadStringValue {
-                    scanner.stopScanning()
-                    complete(value)
-                    return
+    func updateUIView(_ view: Preview, context: Context) {}
+    static func dismantleUIView(_ view: Preview, coordinator: Reader) {
+        coordinator.stop()
+        view.rotation = nil
+        view.camera.session = nil
+    }
+
+    final class Reader: NSObject, AVCaptureMetadataOutputObjectsDelegate, @unchecked Sendable {
+        let session = AVCaptureSession()
+        private let queue = DispatchQueue(label: "nearview.scan", qos: .userInitiated)
+        private let output = AVCaptureMetadataOutput()
+        private var result: ((Outcome) -> Void)?
+        private var failure: NSObjectProtocol?
+        private var interruption: NSObjectProtocol?
+
+        init(_ result: @escaping (Outcome) -> Void) { self.result = result }
+
+        @MainActor func start(_ view: Preview) {
+            Task { @MainActor [weak self, weak view] in
+                let granted: Bool
+                switch AVCaptureDevice.authorizationStatus(for: .video) {
+                case .authorized: granted = true
+                case .notDetermined: granted = await AVCaptureDevice.requestAccess(for: .video)
+                default: granted = false
+                }
+                guard let self, let view, self.result != nil else { return }
+                guard granted else { self.finish(.denied); return }
+                guard let device = AVCaptureDevice.default(.builtInWideAngleCamera, for: .video, position: .back)
+                        ?? AVCaptureDevice.default(for: .video)
+                else { self.finish(.unavailable); return }
+                view.rotation = AVCaptureDevice.RotationCoordinator(device: device, previewLayer: view.camera)
+                let center = NotificationCenter.default
+                failure = center.addObserver(forName: AVCaptureSession.runtimeErrorNotification, object: session,
+                                               queue: .main) { [weak self] _ in self?.finish(.unavailable) }
+                interruption = center.addObserver(forName: AVCaptureSession.wasInterruptedNotification, object: session,
+                                                    queue: .main) { [weak self] _ in self?.finish(.unavailable) }
+                queue.async { [weak self, weak view] in
+                    guard let self else { return }
+                    guard self.configure(device) else { self.finish(.unavailable); return }
+                    self.session.startRunning()
+                    if !self.session.isRunning { self.finish(.unavailable) }
+                    DispatchQueue.main.async { [weak view] in view?.setNeedsLayout() }
                 }
             }
         }
-        func dataScanner(
-            _ scanner: DataScannerViewController,
-            becameUnavailableWithError error: DataScannerViewController.ScanningUnavailable
-        ) {
-            complete(nil)
+
+        private func configure(_ device: AVCaptureDevice) -> Bool {
+            session.beginConfiguration()
+            defer { session.commitConfiguration() }
+            if session.canSetSessionPreset(.hd1280x720) { session.sessionPreset = .hd1280x720 }
+            guard let input = try? AVCaptureDeviceInput(device: device), session.canAddInput(input) else { return false }
+            session.addInput(input)
+            guard session.canAddOutput(output) else { return false }
+            session.addOutput(output)
+            guard output.availableMetadataObjectTypes.contains(.qr) else { return false }
+            output.setMetadataObjectsDelegate(self, queue: queue)
+            output.metadataObjectTypes = [.qr]
+            return true
+        }
+
+        func metadataOutput(_ output: AVCaptureMetadataOutput, didOutput objects: [AVMetadataObject],
+                            from connection: AVCaptureConnection) {
+            let codes = objects.compactMap { ($0 as? AVMetadataMachineReadableCodeObject)?.stringValue }
+            guard codes.count == 1, let value = codes.first else { return }
+            finish(.code(value))
+        }
+
+        private func finish(_ outcome: Outcome) {
+            DispatchQueue.main.async { [weak self] in
+                guard let self, let complete = self.result else { return }
+                self.stop()
+                complete(outcome)
+            }
+        }
+
+        @MainActor func stop() {
+            guard result != nil else { return }
+            result = nil
+            if let failure { NotificationCenter.default.removeObserver(failure) }
+            if let interruption { NotificationCenter.default.removeObserver(interruption) }
+            queue.async { [self] in
+                output.setMetadataObjectsDelegate(nil, queue: nil)
+                if session.isRunning { session.stopRunning() }
+            }
         }
     }
 }

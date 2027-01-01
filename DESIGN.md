@@ -2,7 +2,7 @@
 
 ## Identity and task
 
-Nearview is an attended desktop link. The owner chooses a source and a paired viewer, then decides whether to allow control. The viewer needs a legible desktop, quick access to typing and a clear way to pause input. The owner must be able to stop sharing immediately, even behind another window.
+Nearview is an attended desktop link. The owner chooses what to share. One paired viewer can connect at a time, and the owner decides whether to grant that viewer control. The viewer needs a legible desktop, quick access to typing and a clear way to pause input. The owner must be able to stop sharing immediately, even behind another window.
 
 Keep the blue display mark and the paired screen outline. Show both fingerprints in the same monospaced groups on both devices. Use native text, symbols, menus, focus rings and sheets. Save the strongest emphasis for the next safe action. Keep video free of decorative elements.
 
@@ -22,10 +22,13 @@ Target at least 4.5 to 1 text contrast, including secondary text and text on pri
 
 ### Home, pairing and sharing
 
-- **[Host](Apps/Host/NearviewHost.swift)** uses a two-column dashboard with a 700 × 470 pt minimum window. The titlebar contains Report and Settings. The left card shows the selected source, a resolution badge, Display or Window, the full picker and display switching. The preview is an explicit, bounded refresh of the selected source. Clear stale results on source or permission changes. Never persist an image. The right stack shows Ready or Live, access, Start Sharing or Stop, pairing, network and compact permission status. Keep Stop available in front of other windows and through the menu bar.
-- **Pair Device** opens the invitation sheet. Choose Anywhere or a private route first if the Mac is still local-only. Keep the QR quiet zone white, show Copy Code and ask the owner to compare both device IDs before approval. An occupied pairing needs an explicit decision. Keep relay origins and timing probes in Relay Settings and detailed timing in Report.
-- **[Mac viewer](Apps/MacViewer/NearviewMac.swift)** has two columns of named cards with a desktop emblem, a transport badge and Connect. Keep Pair Mac and Settings in reach. During a session put Control or View, Display, Quality, Audio, Stats and Disconnect in a floating top strip. Keep native full screen, shortcuts and local menus separate from remote input.
-- **[iPhone](Apps/PhoneViewer/NearviewPhone.swift) and [Android](Apps/AndroidViewer/app/src/main/kotlin/local/nearview/viewer/ViewerHome.kt)** show saved Macs with a friendly name and full-width Connect. The badge describes the last known route, or the enrollment family before the first connection. Put Scan QR beside Paste Code and keep Settings visible. Keep raw keys, addresses and discovery details out of the saved cards. Show fingerprints on review and under Verify ID. Keep errors beside the corrective action.
+- **[Host](Apps/Host/NearviewHost.swift)** uses a two-column dashboard with a 700 × 470 pt minimum window. The titlebar contains Report and Settings. The left card shows the selected source, a resolution badge, Display or Window, the full picker and display switching. With permission, take one still on foreground appearance and after a selection changes. Refresh repeats the capture. Clear stale results on permission loss, a source change or leaving the foreground. Never persist an image. The right stack shows Ready or Live, access, Start Sharing or Stop, pairing, network and compact permission status. Keep Stop available in front of other windows and through the menu bar.
+- **Paired Devices** starts with “No devices paired” and a blue **+ Pair Device** action. A compact 38 pt row shows the local name and device symbol, Verify ID and Remove. Put the connected viewer first, with a green Connected badge. Bound a long list with a scroll area so Stop stays visible. Show a storage error distinctly from an empty list. Keep Remove as an ordinary labeled trigger and use the red destructive action only inside the confirmation.
+- **Pair Device** opens the same [sheet](Sources/ClientCore/DesktopPairing.swift) from the dashboard and menu bar in Ready, Armed and Live. Pick a private interface automatically when possible. Center the QR above the two scan steps, Copy Code, New Code and a monospaced countdown. Keep the opaque white card in both appearances, a 16 pt radius, six blank modules, at least 220 pt per side and integer, unfiltered black and white pixels. Use a stable width for “Copied!”. Show both IDs for approval. On success replace the code with a green check, “Paired!” and the local name for 1.4 seconds, then dismiss. Keep Stop available throughout.
+- **[Mac viewer](Apps/MacViewer/NearviewMac.swift)** has two columns of named cards with a desktop emblem, a transport badge and Connect. Keep Pair Computer and Settings in reach. During a session put Control or View, Display, Quality, Audio, Stats and Disconnect in a floating top strip. Keep native full screen, shortcuts and local menus separate from remote input.
+- **[iPhone](Apps/PhoneViewer/NearviewPhone.swift) and [Android](Apps/AndroidViewer/app/src/main/kotlin/local/nearview/viewer/ViewerHome.kt)** show Saved Computers with a friendly name and full-width Connect. The badge describes the last known route, or the enrollment family before the first connection. Put Scan QR beside Paste Code and keep Settings visible. Keep raw keys, addresses and discovery details out of the saved cards. Show fingerprints on review and under Verify ID. Keep errors beside the corrective action.
+
+Use **Nearby Computers** for an explicit, time-limited address search. Use **Saved Computers** for verified destinations. Show a desktop, PC, terminal or neutral display symbol with a readable Mac, Windows PC, Linux PC or Computer label. The route badge and Connect button have separate meanings. A nearby suggestion can only fill an address. Keep **View Only** and **Approve on Host** consistent across viewers.
 
 On iPhone, pin Settings above the scrolling cards. Use the same solid [setup header](Sources/ClientCore/QR.swift) on every pairing sheet. At large text sizes, stack the two pairing actions in portrait and keep them side by side in short landscape windows. When a scan fails, keep code entry and Review together. Replace the instructions with a single recovery message if the code fails review.
 
@@ -77,7 +80,17 @@ The anchor is the native video surface. Only the projected desktop moves during 
 - Check light and dark forms, compact windows, AX5, enlarged Android labels, keyboard navigation, motion reduction, focus return, failed pairing and recovery. Confirm Stop is reachable with the host window obscured.
 - Compare idle and active presentation intervals on the same device. Budget 16.67 ms at 60 Hz and 8.33 ms at 120 Hz for the whole frame. Report measured cadence separately from these targets. Keep physical input, dictation and panel checks in [human checkpoints](HUMAN_CHECKPOINTS.md).
 
+### Pairing preview results
+
+At `7b3dec47` clicks on the trash icon and Remove label never reached the action. Pair Device and Verify ID still responded. Removing the destructive role from the button that opens confirmation restored the action at all three tested positions. The current menu also passed View Only and Stop Sharing checks while three devices were paired.
+
+The [native click test](Tests/Fixtures/Host/Application.swift) exercised the trash icon, Cancel and confirmed removal in the minimum window. A fresh model showed no paired devices after the last removal. With three devices, Stop remained reachable from both the floating panel and the dashboard. The [pairing tests](Tests/NearviewTests/PeerPairingTests.swift) decoded the dark card at 1× and 2× and used the recovered text for enrollment. The [Android reader](Apps/AndroidViewer/host-tests/src/test/kotlin/local/nearview/viewer/ActivityTest.kt) also read a SwiftUI card with a Windows PC hint.
+
+The phone setup checks covered the camera fallback, invalid paste recovery, saved Windows and Linux cards and nearby search at maximum text size. Camera focus, permission prompts, haptics and attended handoff remain [physical checks](HUMAN_CHECKPOINTS.md#one-scan-and-three-viewers).
+
 ### Studio preview results
+
+The following measurements describe the studio baseline before multi-device pairing.
 
 **Mac host.** The [native dashboard fixture](Tests/Fixtures/Host/Application.swift) measured a 700 × 470 pt window and a 700 × 418 pt content area. Light and dark snapshots showed the source picker between the selector and its next control, including during a share. Test states covered display and window choices, missing permissions, an unavailable preview, waiting, viewing, control and return. The Stop panel opened fully on screen. Separate checks invoked Stop from the dashboard, panel and menu. Session Report remained available during sharing.
 
@@ -309,7 +322,7 @@ In the local iPhone 17e follow-up, the landscape key rows started at 210 pt. Res
 
 ## Android viewer development
 
-Use the same blue device mark, plain role names and persistent red exit control as the Apple viewers. Pairing starts with **Pair a Mac**, a primary camera action and separate code and manual alternatives. Show fingerprints as eight groups of four monospaced hexadecimal characters. Wrap only between groups. Show every offered Mac address as a separate radio choice with at least 48 dp of height. Confirm both pins before enrollment. Keep Connect separate from pairing and keep Mac audio off by default.
+Use the same blue device mark, plain role names and persistent red exit control as the Apple viewers. Start with **Pair Computer**. Put **Scan QR** first and keep **Paste Code** and manual entry available without camera permission. Show fingerprints as eight groups of four monospaced hexadecimal characters. Wrap only between groups. Show every offered host address as a separate radio choice with at least 48 dp of height. Confirm both pins before enrollment. Keep Connect separate from pairing and start with host audio off.
 
 ### Android layout and accessibility
 

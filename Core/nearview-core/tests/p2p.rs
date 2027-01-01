@@ -299,3 +299,137 @@ async fn immediate_restart_keeps_the_same_port_and_fails_closed_if_busy() {
     assert!(matches!(blocked, Err(Error::Transport)));
     drop(busy);
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 3)]
+async fn live_pairing_preserves_first_session_removal_and_view_only_handoff() {
+    use nearview_core::approval::InteractiveLease;
+    use nearview_core::pairing::{HostPlatform, Invitation};
+    timeout(Duration::from_secs(32), async {
+        let host_key = Key::generate();
+        let a = Key::generate();
+        let b = Key::generate();
+        let c = Key::generate();
+        let initial = local(&host_key, Role::Enrollment).await;
+        let phone = local(&a, Role::Viewer).await;
+        let code = initial.issue().await.unwrap();
+        let ticket = Invite::parse(&code).unwrap();
+        assert!(ticket.host_platform.is_none());
+        let legacy = Invitation::issue(
+            vec!["10.0.0.2".into()],
+            49514,
+            host_key.fingerprint(),
+            unix_time().unwrap(),
+        )
+        .unwrap();
+        for kind in [
+            HostPlatform::Macos,
+            HostPlatform::Windows,
+            HostPlatform::Linux,
+            HostPlatform::Unknown,
+        ] {
+            let suffix = format!("?host_platform={}", kind.name());
+            let mut tagged = code.to_string();
+            tagged.push_str(&suffix);
+            let parsed = Invite::parse(&tagged).unwrap();
+            assert_eq!(parsed.host_platform, Some(kind));
+            assert_eq!(parsed.target().id(), ticket.target().id());
+            assert_eq!(parsed.code().as_str(), tagged);
+            let mut v1 = legacy.compact().to_string();
+            v1.push_str(&suffix);
+            let parsed = Invitation::parse(&v1, unix_time().unwrap()).unwrap();
+            assert_eq!(parsed.host_platform, Some(kind));
+            assert_eq!(parsed.host(), host_key.fingerprint());
+            assert_eq!(parsed.compact().as_str(), v1);
+        }
+        for suffix in [
+            "?host_platform=linux&extra=1",
+            "?host_platform=",
+            "?host_platform=other",
+            "?foo=macos",
+        ] {
+            assert!(Invite::parse(&(code.to_string() + suffix)).is_err());
+        }
+        let (first, enrolled) = tokio::join!(
+            async {
+                let pending = initial.request().await.unwrap();
+                let saved = pending.peer().saved();
+                pending.approve().await.unwrap();
+                Destination::restore(&saved).unwrap()
+            },
+            phone.enroll(&ticket, host_key.fingerprint())
+        );
+        enrolled.unwrap();
+        tokio::join!(initial.shutdown(), phone.shutdown());
+
+        // Start from one old saved record. Add two more while A is in Control.
+        let host = local(&host_key, Role::Host(first.clone())).await;
+        let address = host.destination().await.unwrap();
+        let phone = local(&a, Role::Viewer).await;
+        let (incoming, client) = tokio::join!(host.accept(), phone.dial(&address));
+        let incoming = incoming.unwrap();
+        let client = client.unwrap();
+        let mut approval = InteractiveLease::default();
+        assert!(approval.remember(5, incoming.authenticated_peer().fingerprint()));
+        let mut saved = vec![first];
+        for other in [&b, &c] {
+            let invitation = host.live_enrollment().unwrap();
+            assert!(host.live_enrollment().is_err());
+            let ticket = Invite::parse(&invitation.issue().await.unwrap()).unwrap();
+            let viewer = local(other, Role::Viewer).await;
+            let (next, paired) = tokio::join!(
+                async {
+                    let request = invitation.request().await.unwrap();
+                    let dest = Destination::restore(&request.peer().saved()).unwrap();
+                    request.approve().await.unwrap();
+                    dest
+                },
+                viewer.enroll(&ticket, host_key.fingerprint())
+            );
+            assert_eq!(paired.unwrap().id(), host_key.id());
+            assert_eq!(next.id(), other.id());
+            assert!(invitation.request().await.is_err());
+            saved.push(next);
+            host.set_viewers(&saved).unwrap();
+            tokio::join!(invitation.shutdown(), viewer.shutdown());
+            assert!(approval.permits(5, incoming.authenticated_peer().fingerprint()));
+        }
+        let hello = Packet::new(Kind::Hello, 1, 1, [0xff, 0xff]).unwrap();
+        client.send(&hello).await.unwrap();
+        assert_eq!(incoming.receive(Lane::Primary).await.unwrap(), hello);
+        let contender = local(&b, Role::Viewer).await;
+        assert!(contender.dial(&address).await.is_err());
+        contender.shutdown().await;
+        incoming.close();
+        phone.shutdown().await;
+        assert_eq!(saved.len(), 3);
+        host.set_viewers(&saved[1..]).unwrap();
+        let removed = local(&a, Role::Viewer).await;
+        let accepted = tokio::spawn({
+            let host = host.clone();
+            async move { host.accept().await }
+        });
+        assert!(removed.dial(&address).await.is_err());
+        assert!(!accepted.is_finished());
+        removed.shutdown().await;
+        let tablet = local(&b, Role::Viewer).await;
+        let connection = tablet.dial(&address).await.unwrap();
+        let second = accepted.await.unwrap().unwrap();
+        assert_eq!(second.authenticated_peer().id(), b.id());
+        assert!(!approval.permits(5, second.authenticated_peer().fingerprint()));
+        assert!(!approval.permits(5, a.fingerprint()));
+        connection.close();
+        second.close();
+        tablet.shutdown().await;
+        let laptop = local(&c, Role::Viewer).await;
+        let (third, receiver) = tokio::join!(host.accept(), laptop.dial(&address));
+        assert_eq!(third.unwrap().authenticated_peer().id(), c.id());
+        receiver.unwrap().close();
+        let child = host.live_enrollment().unwrap();
+        child.issue().await.unwrap();
+        let (stopped, ()) = tokio::join!(child.request(), host.shutdown());
+        assert!(stopped.is_err());
+        laptop.shutdown().await;
+    })
+    .await
+    .unwrap();
+}

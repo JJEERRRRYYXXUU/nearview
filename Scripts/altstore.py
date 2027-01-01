@@ -39,6 +39,17 @@ def permissions(info):
     return {"entitlements": [], "privacy": privacy}
 
 
+def release_permissions(version):
+    # The app-level feed describes its newest IPA. Freeze both shipped
+    # permission sets independently of the feed and of the development plist.
+    if version in ("0.2.0", "0.3.0"):
+        return permissions({
+            "NSCameraUsageDescription": "Scan the one-time Nearview pairing code displayed on your Mac.",
+            "NSLocalNetworkUsageDescription": "Discover Macs on Wi-Fi or connect to your paired Mac over a private network.",
+        })
+    return permissions(plistlib.loads(PLIST.read_bytes()))
+
+
 def unsigned_executable(data):
     # Thin arm64 Mach-O only. Reject malformed commands, LC_CODE_SIGNATURE,
     # __entitlements and __ents_der, even if the signature fails validation.
@@ -91,7 +102,7 @@ def read_ipa(ipa, tag):
                 and not info.get("UIBackgroundModes") and not info.get("DTTeamIdentifier"),
                 "Incorrect platform, version, team or lifecycle")
         expected = plistlib.loads(PLIST.read_bytes())
-        require(permissions(info) == permissions(expected), "Privacy usage description mismatch")
+        require(permissions(info) == release_permissions(tag[1:]), "Privacy usage description mismatch")
         require(info.get("NSBonjourServices") == expected["NSBonjourServices"], "Unexpected discovery service")
         (ROOT / ".build").mkdir(exist_ok=True)
         with tempfile.TemporaryDirectory(dir=ROOT / ".build") as directory:
@@ -143,7 +154,7 @@ def validate(source, ipa=None, tag=None):
     require(app["name"] == "Nearview" and app["bundleIdentifier"] == BUNDLE and app["versions"]
             and type(app["versions"]) is list and all(type(app[k]) is str and app[k].strip()
                 for k in ("developerName", "localizedDescription", "iconURL")), "Invalid app")
-    expected = permissions(plistlib.loads(PLIST.read_bytes()))
+    expected = release_permissions(app["versions"][0]["version"])
     require(app["appPermissions"] == expected, "Incorrect permissions")
     latest = "v" + app["versions"][0]["version"]
     require(app["iconURL"] == f"{RELEASES}/{latest}/Nearview.png", "Incorrect icon URL")
@@ -164,11 +175,12 @@ def validate(source, ipa=None, tag=None):
         entry = next((v for v in app["versions"] if "v" + v["version"] == tag), None)
         require(entry and entry["size"] == ipa.stat().st_size and entry["buildVersion"] == info["CFBundleVersion"]
                 and entry["minOSVersion"] == info["MinimumOSVersion"]
-                and app["appPermissions"] == permissions(info), "Feed differs from the packaged IPA")
+                and release_permissions(entry["version"]) == permissions(info), "Feed differs from the packaged IPA")
 
 
 def generate(prior, info, size, date, description):
     number = info["CFBundleShortVersionString"]
+    require(permissions(info) == release_permissions(number), "Privacy usage description mismatch")
     release = f"{RELEASES}/v{number}"
     entry = dict(version=number, buildVersion=info["CFBundleVersion"], date=date, localizedDescription=description,
                  downloadURL=f"{release}/NearviewPhone-v{number}-unsigned.ipa",
@@ -180,7 +192,7 @@ def generate(prior, info, size, date, description):
     icon = f"{RELEASES}/v{versions[0]['version']}/Nearview.png"
     app = dict(name="Nearview", bundleIdentifier=info["CFBundleIdentifier"], developerName="Nearview Contributors",
                localizedDescription="View one Mac window or display over Wi-Fi or cellular with encrypted QUIC and stereo audio. Control requires local approval.",
-               iconURL=icon, versions=versions, appPermissions=permissions(info))
+               iconURL=icon, versions=versions, appPermissions=release_permissions(versions[0]["version"]))
     source = dict(name="Nearview", identifier="local.nearview.source", sourceURL=SOURCE, apps=[app], news=[])
     validate(source)
     return source

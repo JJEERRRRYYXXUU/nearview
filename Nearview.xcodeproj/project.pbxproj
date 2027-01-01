@@ -252,12 +252,18 @@
 			isa = PBXBuildFile;
 			fileRef = F89194672F1EE6DF32A47225;
 		};
+		4FC28F4D232B8C619605AEB1 = {
+			isa = PBXFileReference;
+			lastKnownFileType = "text.plist.xml";
+			path = "Info.plist";
+			sourceTree = "<group>";
+		};
 		BB36BED26D499D9489DDF122 = {
 			isa = PBXGroup;
 			name = NearviewMac;
 			path = "Apps/MacViewer";
 			sourceTree = "<group>";
-			children = (82F050D8FA4C4BB35EB967AF, 8DF2E2E9C66B8F3F5ECB134D, CA70E3E4E369DD5F8EB046A3, 088962D1E69D6EE3659AF430, F89194672F1EE6DF32A47225, );
+			children = (82F050D8FA4C4BB35EB967AF, 8DF2E2E9C66B8F3F5ECB134D, CA70E3E4E369DD5F8EB046A3, 088962D1E69D6EE3659AF430, F89194672F1EE6DF32A47225, 4FC28F4D232B8C619605AEB1, );
 		};
 		AF6AA0DD4A0D45C77E7A59B2 = {
 			isa = PBXFileReference;
@@ -347,11 +353,11 @@
 				PRODUCT_BUNDLE_IDENTIFIER = "local.nearview.viewer";
 				GENERATE_INFOPLIST_FILE = YES;
 				INFOPLIST_KEY_CFBundleDisplayName = "Nearview Viewer";
-				INFOPLIST_KEY_NSLocalNetworkUsageDescription = "Connect to one paired device on your LAN or private VPN.";
 				MARKETING_VERSION = "0.4.0";
 				CURRENT_PROJECT_VERSION = 1;
 				CODE_SIGN_STYLE = Automatic;
 				ENABLE_PREVIEWS = YES;
+				INFOPLIST_FILE = "Apps/MacViewer/Info.plist";
 				SDKROOT = macosx;
 				SUPPORTED_PLATFORMS = macosx;
 				MACOSX_DEPLOYMENT_TARGET = "14.0";
@@ -369,11 +375,11 @@
 				PRODUCT_BUNDLE_IDENTIFIER = "local.nearview.viewer";
 				GENERATE_INFOPLIST_FILE = YES;
 				INFOPLIST_KEY_CFBundleDisplayName = "Nearview Viewer";
-				INFOPLIST_KEY_NSLocalNetworkUsageDescription = "Connect to one paired device on your LAN or private VPN.";
 				MARKETING_VERSION = "0.4.0";
 				CURRENT_PROJECT_VERSION = 1;
 				CODE_SIGN_STYLE = Automatic;
 				ENABLE_PREVIEWS = YES;
+				INFOPLIST_FILE = "Apps/MacViewer/Info.plist";
 				SDKROOT = macosx;
 				SUPPORTED_PLATFORMS = macosx;
 				MACOSX_DEPLOYMENT_TARGET = "14.0";

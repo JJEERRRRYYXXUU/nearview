@@ -57,7 +57,7 @@ import TransportCore
     @Published private(set) var canToggleInput = false
     var needsApproval: Bool { offerInput && !canToggleInput && !interactive }
     var inputLabel: String {
-        interactive ? "Control" : needsApproval ? "View (Approve on Mac)" : "View"
+        interactive ? "Control" : needsApproval ? "View Only (Approve on Host)" : "View"
     }
     func toggleInput() {
         guard canToggleInput, NSApp.isActive, !minimized, let actions else { return }
@@ -379,7 +379,7 @@ import TransportCore
 }
 
 private enum ViewerSheet: String, Identifiable {
-    case pair, settings, verify, address
+    case pair, settings, verify, address, nearby
     var id: String { rawValue }
 }
 
@@ -391,17 +391,18 @@ struct MacViewer: View {
     @State private var settingsSection = 0
     @State private var pendingControl = false
     @FocusState private var addressFocused: Bool
+    @StateObject private var nearby = ComputerSearch()
 
     private var busy: Bool { model.busy || pairing.busy }
     private var cards: [SavedDesktop] {
         var result: [SavedDesktop] = []
         if let pin = pairing.saved {
             result.append(SavedDesktop(pin: pin, direct: pairing.direct, name: pairing.savedName,
-                                       route: pairing.lastRoute, address: model.host))
+                                       platform: pairing.savedPlatform, route: pairing.lastRoute, address: model.host))
         }
         if let other {
             result.append(SavedDesktop(pin: other.pin, direct: other.direct, name: other.card.name,
-                                       route: other.card.route, address: other.card.address))
+                                       platform: other.card.platform, route: other.card.route, address: other.card.address))
         }
         return result.sorted { $0.direct && !$1.direct }
     }
@@ -413,9 +414,9 @@ struct MacViewer: View {
                 .toolbar {
                     ToolbarItem(placement: .primaryAction) {
                         Button(action: openPairing) {
-                            HStack(spacing: 6) { Image(systemName: "plus"); Text("Pair Mac") }.fixedSize()
+                            HStack(spacing: 6) { Image(systemName: "plus"); Text("Pair Computer") }.fixedSize()
                         }
-                        .disabled(busy).help("Pair Mac").keyboardShortcut("n", modifiers: [.shift, .command])
+                        .disabled(busy).help("Pair Computer").keyboardShortcut("n", modifiers: [.shift, .command])
                     }
                     ToolbarItem(placement: .primaryAction) {
                         Button { settingsSection = 0; sheet = .settings } label: {
@@ -428,7 +429,12 @@ struct MacViewer: View {
                 .onChange(of: pairing.saved) { _, _ in other = pairing.otherMac() }
                 .onChange(of: pairing.direct) { _, _ in
                     other = pairing.otherMac()
-                    model.restoreAddress(pairing)
+                    // A just-selected suggestion takes precedence over a
+                    // previous address while switching back to Local Wi-Fi.
+                    if pairing.direct || model.host.isEmpty { model.restoreAddress(pairing) }
+                }
+                .onChange(of: pairing.enrollments) { _, _ in
+                    if sheet == .pair { sheet = nil }
                 }
                 .onChange(of: sheet) { previous, current in
                     if previous == .pair && current != .pair { pairing.cancelInvitation() }
@@ -442,12 +448,20 @@ struct MacViewer: View {
     private var home: some View {
         VStack(alignment: .leading, spacing: 14) {
             HStack {
-                Text(cards.isEmpty ? "Connect to a Mac" : "Saved Macs")
+                Text(cards.isEmpty ? "Connect to a computer" : "Saved Computers")
                     .font(.system(size: 22, weight: .semibold)).accessibilityAddTraits(.isHeader)
                 Spacer()
                 if model.busy {
                     Text(model.status).foregroundStyle(NearviewStyle.studioDetail)
                     Button("Cancel", action: model.disconnect).keyboardShortcut(.cancelAction)
+                } else {
+                    Button {
+                        nearby.findHosts()
+                        sheet = .nearby
+                    } label: { Label("Nearby Computers", systemImage: "wifi") }
+                        .buttonStyle(DesktopAction(.secondary))
+                        .disabled(busy || pairing.removalFailed)
+                        .help("Look for computers on this local network for eight seconds")
                 }
             }
             if cards.isEmpty {
@@ -462,7 +476,7 @@ struct MacViewer: View {
                         }, defaultAction: sheet == nil && (cards.count == 1 || item.direct == pairing.direct))
                         .disabled(busy || pairing.removalFailed)
                     }
-                    if cards.count == 1 { additionalMac.disabled(busy) }
+                    if cards.count == 1 { additionalComputer.disabled(busy) }
                 }.frame(maxHeight: 374)
             }
             if !model.error.isEmpty {
@@ -482,23 +496,23 @@ struct MacViewer: View {
             HStack(spacing: 24) {
                 MacEmblem(direct: true).frame(minWidth: 170, maxWidth: 256, maxHeight: 230)
                 VStack(alignment: .leading, spacing: 16) {
-                    Text("Pair your first Mac").font(.system(size: 18, weight: .semibold))
-                    Label("Open Nearview Host on your Mac.", systemImage: "1.circle")
+                    Text("Pair your first computer").font(.system(size: 18, weight: .semibold))
+                    Label("Open Nearview Host on your Mac or PC.", systemImage: "1.circle")
                     Label("Choose Pair Device.", systemImage: "2.circle")
                     Label("Scan or paste the code here.", systemImage: "3.circle")
-                    Button(action: openPairing) { Label("Pair Mac", systemImage: "qrcode.viewfinder") }
+                    Button(action: openPairing) { Label("Pair Computer", systemImage: "qrcode.viewfinder") }
                         .buttonStyle(DesktopAction(.primary, wide: true))
                         .keyboardShortcut(sheet == nil ? .defaultAction : nil)
                 }.frame(maxWidth: .infinity, alignment: .leading)
             }.frame(maxWidth: .infinity, maxHeight: .infinity)
         }
     }
-    private var additionalMac: some View {
+    private var additionalComputer: some View {
         Button(action: openPairing) {
             VStack(spacing: 12) {
                 Image(systemName: "plus.circle").font(.system(size: 28, weight: .medium))
                     .foregroundStyle(NearviewStyle.studioAction)
-                Text("Pair Mac").font(.headline)
+                Text("Pair Computer").font(.headline)
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
             .contentShape(Rectangle())
@@ -523,7 +537,7 @@ struct MacViewer: View {
         guard !busy, !pairing.removalFailed else { return false }
         chooseRoute(item.direct)
         guard pairing.direct == item.direct, pairing.saved == item.pin else {
-            model.error = "Pairing changed. Verify this Mac before connecting."
+            model.error = "Pairing changed. Verify this computer before connecting."
             return false
         }
         return true
@@ -551,7 +565,7 @@ struct MacViewer: View {
     @ViewBuilder private func sheetContents(_ page: ViewerSheet) -> some View {
         switch page {
         case .pair:
-            DesktopSheet("Pair Mac", symbol: "qrcode.viewfinder") {
+            DesktopSheet("Pair Computer", symbol: "qrcode.viewfinder") {
                 if !pairing.busy { network }
                 DesktopPairing(pairing, setEndpoint: model.setEndpoint)
             }
@@ -559,8 +573,21 @@ struct MacViewer: View {
             DesktopSheet("Verify ID", symbol: "checkmark.shield") {
                 DesktopDevice(pairing, revoke: remove)
             }
+        case .nearby:
+            DesktopSheet("Nearby Computers", symbol: "wifi") {
+                Text("Choose an address on your network. Check the computer’s ID before connecting.")
+                    .foregroundStyle(NearviewStyle.studioDetail)
+                NearbyComputers(nearby, title: "Search Again") { address in
+                    guard !busy, !pairing.removalFailed else { return }
+                    chooseRoute(false)
+                    guard !pairing.direct else { return }
+                    model.setEndpoint(address, QUICLink.port)
+                    pendingControl = false
+                    sheet = pairing.saved == nil ? .pair : .address
+                }
+            }
         case .address:
-            DesktopSheet("Mac Address", symbol: "network") { addressEditor }
+            DesktopSheet("Computer Address", symbol: "network") { addressEditor }
         case .settings:
             DesktopSheet("Settings", symbol: "gearshape") {
                 DesktopSegments("Settings", selection: $settingsSection, choices: [
@@ -603,6 +630,7 @@ struct MacViewer: View {
                         .textFieldStyle(.roundedBorder).focused($addressFocused)
                     Button("This Mac") { model.host = LAN.loopbackOnly.address }
                 }
+                NearbyComputers(nearby) { model.host = $0; addressFocused = false }
                 if model.host == LAN.loopbackOnly.address {
                     Text("Same-Mac viewing keeps control off.").font(.callout)
                 } else if !model.host.isEmpty && !LAN.validCandidate(model.host) {
@@ -800,7 +828,7 @@ struct MacSession: View {
             roleLabel
                 .accessibilityElement(children: .ignore)
                 .accessibilityLabel(model.inputLabel)
-                .help(model.needsApproval ? "Approve control on the Mac" : "View only")
+                .help(model.needsApproval ? "Approve control on the host" : "View only")
         }
     }
     private var roleLabel: some View {

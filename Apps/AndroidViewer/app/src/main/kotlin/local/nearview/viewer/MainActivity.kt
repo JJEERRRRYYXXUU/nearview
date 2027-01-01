@@ -17,7 +17,10 @@ import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
 import android.content.pm.PackageManager
+import android.net.Uri
 import android.os.Build
+import android.provider.Settings
+import android.view.HapticFeedbackConstants
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
@@ -68,11 +71,11 @@ class MainActivity : ComponentActivity() {
     private var key: PeerKey? = null
     private var directJoin: DirectJoin? = null
     private var policy = "auto"
-    private var savedMac = SavedMac()
+    private var savedComputer = SavedComputer()
 
     private data class Storage(
         val device: Device, val key: PeerKey, val peer: Peer?, val policy: String, val macros: List<Macro>,
-        val info: SavedMac,
+        val info: SavedComputer,
     )
     private var macros = emptyList<Macro>()
     private var camera: PairCamera? = null
@@ -203,7 +206,7 @@ class MainActivity : ComponentActivity() {
         key = null
         policy = "auto"
         paired = null
-        savedMac = SavedMac()
+        savedComputer = SavedComputer()
         macros = emptyList()
         // A full opaque cover also protects split screen and app transitions.
         display(View(this).apply { setBackgroundColor(ui.colors.base) })
@@ -299,7 +302,7 @@ class MainActivity : ComponentActivity() {
             policy = option
             paired = target
             macros = saved
-            savedMac = info
+            savedComputer = info
             val share = target?.let(returning::resume)
             if (target != null && share != null) start(target, share) else home()
         }
@@ -309,7 +312,7 @@ class MainActivity : ComponentActivity() {
         returning.clear()
         fun reset() {
             display(pages.confirm("Reset this viewer?",
-                "This permanently removes this viewer’s identity, Mac pairing and saved macros. Pair both devices again.",
+                "This permanently removes this viewer’s identity, computer pairing and saved macros. Pair both devices again.",
                 "Reset viewer", ::storageError) {
                 display(pages.message("Nearview", "Resetting local storage…"))
                 background({ vault.reset() }) { if (it.isSuccess) openStorage() else storageError() }
@@ -337,39 +340,40 @@ class MainActivity : ComponentActivity() {
         val target = paired
         val request = permission
         permission = null
-        if (target == null && request == true && cameraPermitted()) {
+        if (request == true && cameraPermitted()) {
             scan()
             return
         }
-        val note = if (request == false) "Camera access is off. Use Paste Code instead." else message
-        display(ViewerHome(ui, id.fingerprint(), target, savedMac, policy, note, sound, hevc,
-            scan = ::offerScan, paste = { pairAgain { enter(false) } }, manual = { enter(true) },
+        val note = if (request == false) "Camera access is off. Allow Camera in Settings or use Paste Code." else message
+        display(ViewerHome(ui, id.fingerprint(), target, savedComputer, policy, note, sound, hevc,
+            scan = ::offerScan, paste = { enter(false) }, manual = { enter(true, it) },
             connect = { target?.let { start(it, null) } }, forget = { forget() },
-            relays = { target?.let { relayOptions(it) } }, save = ::saveSettings).view())
+            relays = { target?.let { relayOptions(it) } }, save = ::saveSettings,
+            cameraSettings = if (request == false) ::openCameraSettings else null).view())
     }
 
     private fun saveSettings(name: String, audio: Boolean, video: Boolean) {
         sound = audio
         hevc = video
         val target = paired
-        if (target == null || savedMac.label == name) {
+        if (target == null || savedComputer.label == name) {
             home()
             return
         }
-        val update = savedMac.copy(label = name)
-        display(pages.message("Nearview", "Saving the Mac name…"))
+        val update = savedComputer.copy(label = name)
+        display(pages.message("Nearview", "Saving the computer name…"))
         background({ vault.updatePresentation(target, update) }) { result ->
             if (result.isSuccess) {
-                savedMac = update
+                savedComputer = update
                 home()
             } else home("Couldn’t save the name. Check local storage and try again.")
         }
     }
 
     private fun rememberRoute(target: Peer, route: PeerRoute) {
-        if (savedMac.lastRoute == route) return
-        val update = savedMac.copy(lastRoute = route)
-        savedMac = update
+        if (savedComputer.lastRoute == route) return
+        val update = savedComputer.copy(lastRoute = route)
+        savedComputer = update
         // Serialize with all other protected writes. A failed cosmetic
         // update neither ends a live session nor replaces the paired pin.
         background({ vault.updatePresentation(target, update) }) { }
@@ -388,26 +392,32 @@ class MainActivity : ComponentActivity() {
         }) { home() }
     }
 
-    // The vault has one protected peer slot. Starting a new pairing never
-    // silently overwrites a saved pin or leaves a second trusted identity.
-    private fun pairAgain(begin: () -> Unit) {
-        if (paired == null) begin() else forget(begin)
+    // Validate first. A second scan of the same computer can restore its
+    // host-side approval. Replacing a different pin needs explicit consent,
+    // and the existing trust record stays in place until enrollment finishes.
+    private fun reviewReplacement(pin: String, direct: Boolean, begin: () -> Unit) {
+        val current = paired
+        if (current == null || (current.direct == direct && current.fingerprint == pin)) {
+            begin()
+            return
+        }
+        display(pages.confirm("Replace saved computer?",
+            "If pairing succeeds, this phone will replace the saved computer. Other viewers won’t change.",
+            "Replace and Pair", { home() }, action = begin)) { home() }
     }
 
-    private fun forget(thenPair: (() -> Unit)? = null) {
-        val note = if (thenPair == null) "" else "To pair another Mac, first remove this one. "
-        display(pages.confirm("Forget this Mac?",
-            note + "Connecting again will require pairing. The Mac keeps its own list of approved viewers.",
-            "Forget Mac", { home() }) {
+    private fun forget() {
+        display(pages.confirm("Forget this computer?",
+            "Connecting again will require pairing. The host keeps its own list of approved viewers.",
+            "Forget Computer", { home() }) {
             display(pages.message("Nearview", "Removing the saved pairing…"))
             background({ vault.forget() }) {
                 if (it.isSuccess) {
                     paired = null
-                    savedMac = SavedMac()
+                    savedComputer = SavedComputer()
                     policy = "auto"
                     sound = false
                     home()
-                    thenPair?.invoke()
                 } else storageError()
             }
         }) { home() }
@@ -415,15 +425,26 @@ class MainActivity : ComponentActivity() {
 
     private fun cameraPermitted() = checkSelfPermission(Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED
 
-    private val cameraRequest = registerForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
+    private fun cameraResult(granted: Boolean) {
         permission = granted && cameraPermitted()
-        if (active && device != null && paired == null) home()
+        if (active && device != null) home()
+    }
+
+    private val cameraRequest = registerForActivityResult(ActivityResultContracts.RequestPermission(), ::cameraResult)
+    private val cameraSettings = registerForActivityResult(ActivityResultContracts.StartActivityForResult()) {
+        cameraResult(cameraPermitted())
+    }
+
+    private fun openCameraSettings() {
+        val intent = Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.fromParts("package", packageName, null))
+        try { cameraSettings.launch(intent) }
+        catch (_: android.content.ActivityNotFoundException) { home("Open app settings to allow Camera or use Paste Code.") }
     }
 
     private fun offerScan() {
         if (!packageManager.hasSystemFeature(PackageManager.FEATURE_CAMERA_ANY)) {
             home("Camera unavailable. Use Paste Code instead.")
-        } else pairAgain(::scan)
+        } else scan()
     }
 
     private fun scan() {
@@ -435,30 +456,34 @@ class MainActivity : ComponentActivity() {
         display(ui.column().apply {
             add(ui.row().apply {
                 setPadding(ui.dp(12), ui.dp(6), ui.dp(8), ui.dp(6))
-                add(ui.label("Scan Mac QR code", 20, true), 0, WRAP, 1f)
+                add(ui.label("Scan QR", 20, true), 0, WRAP, 1f)
                 add(ui.button("Cancel", Style.PLAIN) { home() }, WRAP)
             })
             add(texture, MATCH, 0, 1f)
-            add(ui.button("Enter pairing code", Style.PLAIN) { closeReview(); enter(false) })
+            add(ui.button("Paste Code", Style.PLAIN) { closeReview(); enter(false) })
         }) { home() }
         camera = PairCamera(texture) { code ->
             closeReview()
             if (code == null) home("Camera unavailable. Use Paste Code instead.")
-            else if (!review(false, "", "", code)) home("Invalid or expired code. Request a new code on the Mac.")
+            else if (review(false, "", "", code)) confirmHaptic()
+            else home("Invalid or expired code. Request a new code on the host.")
         }.also { it.start() }
     }
 
-    private fun enter(manual: Boolean) {
-        display(pages.entry(manual, { home() }, device?.fingerprint()) { address, port, code -> review(manual, address, port, code) }) { home() }
+    private fun enter(manual: Boolean, suggestion: String = "") {
+        display(pages.entry(manual, { home() }, device?.fingerprint(), suggestion) { address, port, code ->
+            review(manual, address, port, code)
+        }) { home() }
     }
 
-    private fun review(manual: Boolean, address: String, port: String, code: String): Boolean {
+    private fun review(manual: Boolean, address: String, port: String, raw: String): Boolean {
         val id = device ?: return false
+        val code = raw.trim()
         if (!manual && (code.startsWith("nearview://pair/3/") || code.startsWith("nearview://pair/4/"))) return reviewDirect(code)
         val preview = try {
             if (manual) {
                 val target = reviewedPeer(address, port.toUShortOrNull() ?: return false, code)
-                InvitationPreview(listOf(target.address), target.port, target.fingerprint, 0u)
+                InvitationPreview("unknown", listOf(target.address), target.port, target.fingerprint, 0u)
             } else Enrollment.parse(code).also { offer = it }.preview()
         } catch (_: Exception) {
             closeReview()
@@ -468,14 +493,17 @@ class MainActivity : ComponentActivity() {
             closeReview()
             return false
         }
+        val platform = HostPlatform.from(preview.hostPlatform)
         display(pages.review(preview, id.fingerprint(), !manual, { home() }) { selected ->
-            val pending = offer
-            if (manual) savePeer(reviewedPeer(selected, preview.port, preview.fingerprint))
-            else if (pending != null) {
-                display(pages.waitForApproval(id.fingerprint()) { home() }) { home() }
-                background({ pending.enroll(id, selected, preview.fingerprint) }) { result ->
-                    result.fold({ savePeer(it) }) {
-                        home("Pairing didn’t finish. Check both devices and request a new code on the Mac.")
+            reviewReplacement(preview.fingerprint, direct = false) {
+                val pending = offer
+                if (manual) savePeer(reviewedPeer(selected, preview.port, preview.fingerprint), platform)
+                else if (pending != null) {
+                    display(pages.waitForApproval(id.fingerprint()) { home() }) { home() }
+                    background({ pending.enroll(id, selected, preview.fingerprint) }) { result ->
+                        result.fold({ savePeer(it, platform) }) {
+                            home("Pairing didn’t finish. Check both devices and request a new code on the host.")
+                        }
                     }
                 }
             }
@@ -487,17 +515,18 @@ class MainActivity : ComponentActivity() {
         val identity = key ?: return false
         val preview = runCatching { peerPreview(code) }.getOrNull() ?: return false
         val pin = identity.fingerprint()
-        if (preview.fingerprint == pin || paired != null) return false
-        display(pages.reviewDirect(preview.fingerprint, pin, { home() }, preview.customRelays) { chosen ->
+        if (preview.fingerprint == pin) return false
+        val platform = HostPlatform.from(preview.hostPlatform)
+        display(pages.reviewDirect(preview.fingerprint, pin, { home() }, preview.customRelays, platform) { chosen ->
             if (chosen == "direct_only" && !preview.lan) {
                 home("Connect both devices to the same Wi-Fi network, then create a new code.")
-            } else {
+            } else reviewReplacement(preview.fingerprint, direct = true) {
                 val task = DirectJoin()
                 directJoin = task
                 display(pages.waitForApproval(pin) { home() }) { home() }
                 background({ task.join(identity, chosen, code, preview.fingerprint) }) { result ->
-                    result.fold({ savePeer(it, chosen) }) {
-                        home("Check Relay Settings and create a new code on your Mac.")
+                    result.fold({ savePeer(it, platform, chosen) }) {
+                        home("Check Relay Settings and create a new code on your computer.")
                     }
                 }
             }
@@ -505,15 +534,22 @@ class MainActivity : ComponentActivity() {
         return true
     }
 
-    private fun savePeer(target: Peer, chosen: String = "auto") {
+    private fun confirmHaptic() {
+        frame.performHapticFeedback(if (Build.VERSION.SDK_INT >= 30) HapticFeedbackConstants.CONFIRM
+            else HapticFeedbackConstants.VIRTUAL_KEY)
+    }
+
+    private fun savePeer(target: Peer, platform: HostPlatform, chosen: String = "auto") {
         closeReview()
-        display(pages.message("Nearview", "Saving the verified Mac…"))
-        background({ vault.remember(target, chosen) }) {
-            if (it.isSuccess) {
-                paired = target
-                policy = chosen
-                home()
-            } else storageError()
+        val previous = paired
+        display(pages.message("Nearview", "Saving the verified computer…"))
+        background({ vault.remember(target, chosen, platform, expected = previous) }) { result ->
+            savedComputer = result.getOrElse { storageError(); return@background }
+            if (previous?.fingerprint != target.fingerprint || previous.direct != target.direct) sound = false
+            paired = target
+            policy = chosen
+            confirmHaptic()
+            home()
         }
     }
 

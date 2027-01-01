@@ -3,15 +3,26 @@ import Network
 import Security
 import SharedProtocol
 
+/// Membership may change while a listener is armed. Check it during TLS,
+/// when routing the authenticated group, and before creating a publisher.
+final class HostAccess: @unchecked Sendable {
+    let peers: Locked<[Fingerprint]>
+    let invitation = Locked<InvitationExchange?>(nil)
+    init(_ peer: Fingerprint) { peers = Locked([peer]) }
+    func permits(_ pin: Fingerprint) -> Bool { peers.snapshot.contains(pin) }
+}
+
 enum TLS {
     static let enrollmentALPN = "nearview/pair/1"
     enum Policy {
         case session(Fingerprint, [WireRevision])
+        case hosting(HostAccess, [WireRevision])
         case joining(Fingerprint)
         case inviting
         var protocols: [String] {
             switch self {
             case .session(_, let revisions): return revisions.map(\.rawValue)
+            case .hosting(_, let revisions): return revisions.map(\.rawValue) + [TLS.enrollmentALPN]
             case .joining, .inviting: return [TLS.enrollmentALPN]
             }
         }
@@ -29,7 +40,10 @@ enum TLS {
         quic.initialMaxData = 8 * 1024 * 1024
         quic.initialMaxStreamDataBidirectionalRemote = 8 * 1024 * 1024
         quic.initialMaxStreamDataBidirectionalLocal = 8 * 1024 * 1024
-        quic.idleTimeout = policy.protocols == [enrollmentALPN] ? 120000 : 6000
+        // A shared LAN listener must allow time for the person at the host
+        // to compare fingerprints. Media clients still negotiate six seconds
+        // (the lower of the two limits) and retain the session watchdog.
+        quic.idleTimeout = policy.protocols.contains(enrollmentALPN) ? 120_000 : 6_000
         let tls = quic.securityProtocolOptions
         sec_protocol_options_set_min_tls_protocol_version(tls, .TLSv13)
         sec_protocol_options_set_tls_resumption_enabled(tls, false)
@@ -40,7 +54,7 @@ enum TLS {
         sec_protocol_options_set_challenge_block(tls, { _, finish in finish(credential) }, queue)
         sec_protocol_options_set_verify_block(
             tls,
-            { _, request, finish in
+            { metadata, request, finish in
                 let trust = sec_trust_copy_ref(request).takeRetainedValue()
                 guard let chain = SecTrustCopyCertificateChain(trust) as? [SecCertificate], let leaf = chain.first
                 else {
@@ -49,6 +63,18 @@ enum TLS {
                 }
                 switch policy {
                 case .session(let peer, _), .joining(let peer): finish(peer.matches(leaf))
+                case .hosting(let access, let revisions):
+                    guard let negotiated = sec_protocol_metadata_get_negotiated_protocol(metadata) else {
+                        finish(false)
+                        return
+                    }
+                    let name = String(cString: negotiated)
+                    let pin = Fingerprint(certificate: leaf)
+                    if name == enrollmentALPN {
+                        finish(access.invitation.snapshot != nil && pin.matches(leaf))
+                    } else {
+                        finish(revisions.contains { $0.rawValue == name } && access.permits(pin) && pin.matches(leaf))
+                    }
                 case .inviting:
                     // This listener accepts only a proof of invitation. The TLS client
                     // certificate is a candidate until compared and approved locally.
@@ -73,6 +99,9 @@ enum TLS {
         guard let meta = link.metadata(definition: NWProtocolQUIC.definition) as? NWProtocolQUIC.Metadata,
             let name = meta.negotiatedALPN, protocols.contains(name)
         else { return nil }
+        return fingerprint(meta)
+    }
+    static func fingerprint(_ meta: NWProtocolQUIC.Metadata) -> Fingerprint? {
         let state = Locked<Fingerprint?>(nil)
         let available = sec_protocol_metadata_access_peer_certificate_chain(meta.securityProtocolMetadata) {
             certificate in
@@ -86,9 +115,47 @@ enum TLS {
     }
 }
 
+/// Start each incoming stream on its own delivery queue. Some peers send
+/// stream zero before Network.framework can supply group-level metadata.
+/// Only a ready stream supplies the authenticated leaf and ALPN. No reads
+/// or writes occur until its owner has checked those values and the path.
+final class QUICStream: @unchecked Sendable {
+    let connection: NWConnection
+    let queue = DispatchQueue(label: "nearview.stream", qos: .userInteractive)
+    private var state: (@Sendable (NWConnection.State) -> Void)?
+    private var path: (@Sendable (NWPath) -> Void)?
+    private var viability: (@Sendable (Bool) -> Void)?
+
+    init(_ connection: NWConnection) { self.connection = connection }
+    func cancel() { connection.cancel() }
+
+    /// The listener hands off its preflight observation to exactly one
+    /// consumer. Install Network.framework callbacks once, replay readiness
+    /// on the same serial queue, and fail closed if the stream has ended.
+    func observe(state: @escaping @Sendable (NWConnection.State) -> Void,
+                 path: @escaping @Sendable (NWPath) -> Void,
+                 viability: @escaping @Sendable (Bool) -> Void) {
+        queue.async { [self] in
+            let started = self.state != nil
+            self.state = state
+            self.path = path
+            self.viability = viability
+            if started {
+                if case .ready = connection.state { state(.ready) } else { state(.cancelled) }
+                return
+            }
+            connection.stateUpdateHandler = { [weak self] in self?.state?($0) }
+            connection.pathUpdateHandler = { [weak self] in self?.path?($0) }
+            connection.viabilityUpdateHandler = { [weak self] in self?.viability?($0) }
+            connection.start(queue: queue)
+        }
+    }
+}
+
 public final class QUICLink: @unchecked Sendable {
     public static let port: UInt16 = 49514
-    private let connection: NWConnection?
+    private let socket: QUICStream?
+    private var connection: NWConnection? { socket?.connection }
     private let direct: (any DirectTransport)?
     private let lane: StreamLane
     private let writer = DispatchQueue(label: "nearview.peer.write", qos: .userInitiated)
@@ -111,14 +178,14 @@ public final class QUICLink: @unchecked Sendable {
     public var isDirect: Bool { direct != nil }
     public func notifyNetworkChange() { direct?.notifyNetworkChange() }
     public var activePath: TransportSample? { direct?.sample() }
-    private let companionConnection: (() throws -> NWConnection)?
+    private let companionConnection: (() throws -> QUICStream)?
     private let lan: LAN?, peer: Fingerprint, server: Bool, audioOnly: Bool, feedbackOnly: Bool
     /// Session traffic is admitted only after TLS pin or full EndpointId validation.
     public var pinnedPeer: Fingerprint { peer }
     private var pacing = false
     public var overlay: Bool { lan?.overlay ?? false }
     public var feedbackReady: Bool { state.withLock { !$0.expectsFeedback || $0.joined } }
-    private let queue = DispatchQueue(label: "nearview.stream", qos: .userInteractive)
+    private let queue: DispatchQueue
     private var framer = Framer()
     private let quality = Locked((rtt: 0.0, loss: 0.0))
     public var qualitySample: (rtt: Double, loss: Double) {
@@ -175,13 +242,14 @@ public final class QUICLink: @unchecked Sendable {
     public var onAudioStream: ((QUICLink) -> Void)?
     private var onFeedbackStream: ((QUICLink) -> Void)?
     fileprivate init(
-        connection: NWConnection, lan: LAN, peer: Fingerprint, server: Bool, audioOnly: Bool = false,
+        connection: QUICStream, lan: LAN, peer: Fingerprint, server: Bool, audioOnly: Bool = false,
         feedbackOnly: Bool = false,
-        companionConnection: (() throws -> NWConnection)? = nil
+        companionConnection: (() throws -> QUICStream)? = nil
     ) {
         self.direct = nil
         self.lane = audioOnly ? .audio : (feedbackOnly ? .control : .primary)
-        self.connection = connection
+        self.socket = connection
+        self.queue = connection.queue
         self.companionConnection = companionConnection
         self.audioOnly = audioOnly
         self.feedbackOnly = feedbackOnly
@@ -193,7 +261,8 @@ public final class QUICLink: @unchecked Sendable {
     fileprivate init(direct: any DirectTransport, server: Bool, lane: StreamLane = .primary) {
         self.direct = direct
         self.lane = lane
-        self.connection = nil
+        self.socket = nil
+        self.queue = DispatchQueue(label: "nearview.stream", qos: .userInteractive)
         self.companionConnection = nil
         self.audioOnly = lane == .audio
         self.feedbackOnly = lane == .control
@@ -294,25 +363,25 @@ public final class QUICLink: @unchecked Sendable {
         let parameters = try TLS.parameters(lan: lan, port: .any, identity: identity, policy: .session(peer, revisions))
         let endpoint = NWEndpoint.hostPort(host: NWEndpoint.Host(host), port: remote)
         return QUICLink(
-            connection: NWConnection(to: endpoint, using: parameters), lan: lan, peer: peer,
+            connection: QUICStream(NWConnection(to: endpoint, using: parameters)), lan: lan, peer: peer,
             server: false
         ) {
             let audio = try TLS.parameters(lan: lan, port: .any, identity: identity, policy: .session(peer, [.current]))
             audio.serviceClass = .interactiveVoice
-            return NWConnection(to: endpoint, using: audio)
+            return QUICStream(NWConnection(to: endpoint, using: audio))
         }
     }
 
     /// The second stream has a separate serial delivery queue, framer and
     /// bounded outbox. It is never handed to the video or input parser.
-    private func child(_ channel: NWConnection?, lane: StreamLane) throws -> QUICLink {
+    private func child(_ channel: QUICStream?, lane: StreamLane) throws -> QUICLink {
         if let direct { return QUICLink(direct: direct, server: server, lane: lane) }
         guard let channel, let lan else { throw Fault.state }
         return QUICLink(
             connection: channel, lan: lan, peer: peer, server: server,
             audioOnly: lane == .audio, feedbackOnly: lane == .control)
     }
-    private func audioStream(_ connection: NWConnection?) throws -> QUICLink {
+    private func audioStream(_ connection: QUICStream?) throws -> QUICLink {
         let child = try child(connection, lane: .audio)
         let accepted = state.withLock { s in
             guard !audioOnly, !feedbackOnly, s.ready, !s.closed, !s.releasing, s.revision == .current, s.audio == nil
@@ -333,7 +402,7 @@ public final class QUICLink: @unchecked Sendable {
         guard !server, let companionConnection else { throw Fault.transport }
         return try audioStream(companionConnection())
     }
-    fileprivate func acceptAudio(_ connection: NWConnection?) {
+    fileprivate func acceptAudio(_ connection: QUICStream?) {
         guard let child = try? audioStream(connection) else {
             connection?.cancel()
             return
@@ -401,7 +470,7 @@ public final class QUICLink: @unchecked Sendable {
             self.close(.timeout)
         }
     }
-    private func feedbackStream(_ connection: NWConnection?) throws -> QUICLink {
+    private func feedbackStream(_ connection: QUICStream?) throws -> QUICLink {
         let child = try child(connection, lane: .control)
         try state.withLock { s in
             guard s.expectsFeedback, !s.closed, !s.releasing, s.feedback == nil else { throw Fault.unauthorized }
@@ -409,7 +478,7 @@ public final class QUICLink: @unchecked Sendable {
         }
         return child
     }
-    fileprivate func acceptFeedback(_ connection: NWConnection) {
+    fileprivate func acceptFeedback(_ connection: QUICStream) {
         queue.async { [weak self] in
             guard let self, let establish = self.onFeedbackStream, let child = try? self.feedbackStream(connection)
             else {
@@ -435,11 +504,11 @@ public final class QUICLink: @unchecked Sendable {
             startDirect(direct)
             return
         }
-        guard let connection, let lan else {
+        guard let socket, let connection, let lan else {
             close(.transport)
             return
         }
-        connection.stateUpdateHandler = { [weak self, weak connection] status in
+        socket.observe(state: { [weak self, weak connection] status in
             guard let self, let connection, !self.isClosed else { return }
             switch status {
             case .ready:
@@ -471,15 +540,12 @@ public final class QUICLink: @unchecked Sendable {
             case .cancelled: terminate(.transport)
             default: break
             }
-        }
-        connection.pathUpdateHandler = { [weak self, weak connection] path in
+        }, path: { [weak self, weak connection] path in
             guard let self, let connection, self.state.snapshot.ready else { return }
             if !lan.safe(path, peer: connection.endpoint) { self.close(.transport) }
-        }
-        connection.viabilityUpdateHandler = { [weak self] viable in
+        }, viability: { [weak self] viable in
             if !viable && self?.state.snapshot.ready == true { self?.close(.transport) }
-        }
-        connection.start(queue: queue)
+        })
     }
     // A cancelled transport can lose the suffix of a paced picture. Discard
     // the entire framer on either kind of termination. Only an orderly FIN
@@ -691,7 +757,12 @@ public final class QUICHost: @unchecked Sendable {
     private let direct: (any DirectListener)?
     public var isDirect: Bool { direct != nil }
     private let queue = DispatchQueue(label: "nearview.listener", qos: .userInteractive)
-    private let lan: LAN?, peer: Fingerprint
+    public let lan: LAN?
+    private let access: HostAccess
+    #if os(macOS)
+    private var legacyDiscovery: LegacyDiscovery?
+    #endif
+    private var handshakes = [(group: NWConnectionGroup, stream: QUICStream?)]()
     private let stopped = Locked(false)
     private let active = Locked<QUICLink?>(nil)
     private let admitted = Locked<NWConnectionGroup?>(nil)
@@ -726,9 +797,9 @@ public final class QUICHost: @unchecked Sendable {
     ) throws {
         self.direct = nil
         self.lan = lan
-        self.peer = peer
+        self.access = HostAccess(peer)
         guard port != 0 || lan.loopback, let local = NWEndpoint.Port(rawValue: port) else { throw Fault.bounds }
-        let params = try TLS.parameters(lan: lan, port: local, identity: identity, policy: .session(peer, revisions))
+        let params = try TLS.parameters(lan: lan, port: local, identity: identity, policy: .hosting(access, revisions))
         // TLS.parameters already binds both the LAN address and port.
         // Supplying a second nonzero port to NWListener fails with EINVAL.
         listener = try NWListener(using: params)
@@ -736,22 +807,51 @@ public final class QUICHost: @unchecked Sendable {
     }
     public init(direct: any DirectListener) {
         self.direct = direct
-        self.peer = direct.peer
+        self.access = HostAccess(direct.peer)
         self.listener = nil
         self.lan = nil
+    }
+    public func setViewers(_ viewers: [HostViewer]) throws {
+        guard !stopped.snapshot else { throw Fault.closed }
+        let selected = viewers.filter { $0.direct == isDirect }
+        let pins = selected.map(\.pin)
+        // Deny removals immediately, before extending the Rust allowlist.
+        access.peers.withLock { $0.removeAll { !pins.contains($0) } }
+        try direct?.setViewers(selected.compactMap(\.target))
+        access.peers.withLock { $0 = pins }
+    }
+    public func permits(_ pin: Fingerprint) -> Bool { !stopped.snapshot && access.permits(pin) }
+    public func liveEnrollment() throws -> any PairingEndpoint {
+        guard let direct, !stopped.snapshot else { throw Fault.closed }
+        return try direct.liveEnrollment()
+    }
+    @MainActor func register(_ invitation: InvitationExchange, on route: LAN) throws {
+        guard route == lan, !stopped.snapshot else { throw Fault.unauthorized }
+        try access.invitation.withLock { current in
+            guard current == nil else { throw Fault.state }
+            current = invitation
+        }
+    }
+    func unregister(_ invitation: InvitationExchange) {
+        access.invitation.withLock { if $0 === invitation { $0 = nil } }
     }
     private func acceptNext(_ direct: any DirectListener) {
         guard !stopped.snapshot else { return }
         DispatchQueue.global(qos: .userInitiated).async { [weak self] in
             do {
                 let channel = try direct.accept()
-                guard let self, !self.stopped.snapshot, channel.peer == self.peer else {
+                guard let self, !self.stopped.snapshot else {
                     channel.disconnect()
                     return
                 }
                 self.queue.async { [weak self] in
                     guard let self, !self.stopped.snapshot, self.active.snapshot == nil else {
                         channel.disconnect()
+                        return
+                    }
+                    guard self.permits(channel.peer) else {
+                        channel.disconnect()
+                        self.acceptNext(direct)
                         return
                     }
                     let link = QUICLink(direct: channel, server: true)
@@ -781,8 +881,22 @@ public final class QUICHost: @unchecked Sendable {
         listener.stateUpdateHandler = { [weak self, weak listener] status in
             guard let self, let listener, !self.stopped.snapshot else { return }
             switch status {
-            case .ready: if let port = listener.port { onReady?(port.rawValue) } else { onFailure?(.transport) }
-            case .waiting: break  // NWListener can become ready again on its original interface.
+            case .ready:
+                guard let port = listener.port else {
+                    onFailure?(.transport)
+                    return
+                }
+                #if os(macOS)
+                if listener.service != nil, legacyDiscovery == nil {
+                    legacyDiscovery = LegacyDiscovery(on: lan, port: port.rawValue)
+                }
+                #endif
+                onReady?(port.rawValue)
+            case .waiting:
+                #if os(macOS)
+                legacyDiscovery = nil
+                #endif
+                break  // NWListener can become ready again on its original interface.
             case .failed:
                 onFailure?(.transport)
                 stop()
@@ -790,101 +904,96 @@ public final class QUICHost: @unchecked Sendable {
             }
         }
         listener.newConnectionGroupHandler = { [weak self] group in
-            guard let self, !self.stopped.snapshot else {
+            guard let self, !self.stopped.snapshot, self.handshakes.count < 8 else {
                 group.cancel()
                 return
             }
-            let first = self.admitted.withLock { existing in
-                guard existing == nil else { return false }
-                existing = group
-                return true
-            }
-            if !first && self.allowFeedback.snapshot
-                && self.controlGroup.withLock({ groupSlot in
-                    guard groupSlot == nil else { return false }
-                    groupSlot = group
-                    return true
-                })
-            {
-                guard let main = self.active.snapshot, !main.isClosed, !self.stopped.snapshot else {
-                    group.cancel()
-                    return
-                }
-                group.newConnectionHandler = { [weak self, weak main] connection in
-                    guard let self, let main, self.active.snapshot === main, !main.isClosed, !self.stopped.snapshot,
-                        lan.accepts(connection.endpoint)
-                    else {
-                        connection.cancel()
-                        return
-                    }
-                    main.acceptFeedback(connection)
-                }
-                group.start(queue: self.queue)
-                return
-            }
-            if !first {
-                guard self.allowAudio.snapshot, let main = self.active.snapshot, !main.isClosed,
-                    self.companion.withLock({ audio in
-                        guard audio == nil else { return false }
-                        audio = group
-                        return true
-                    }), !self.stopped.snapshot
-                else {
-                    group.cancel()
-                    return
-                }
-                group.newConnectionHandler = { [weak self, weak main] connection in
-                    guard let self, let main, self.active.snapshot === main, !main.isClosed, !self.stopped.snapshot,
-                        lan.accepts(connection.endpoint)
-                    else {
-                        connection.cancel()
-                        return
-                    }
-                    main.acceptAudio(connection)
-                }
-                group.start(queue: self.queue)
-                return
-            }
-            guard !self.stopped.snapshot else {
-                group.cancel()
-                return
-            }
+            self.handshakes.append((group, nil))
             group.stateUpdateHandler = { [weak self, weak group] state in
                 guard let self, let group else { return }
                 switch state {
                 case .cancelled, .failed:
-                    // Late cancellation of a retired group must never close its successor.
+                    if let index = self.handshakes.firstIndex(where: { $0.group === group }) {
+                        self.handshakes.remove(at: index).stream?.cancel()
+                    }
                     guard self.admitted.snapshot === group else { return }
                     if let link = self.active.snapshot { link.close(.transport) } else { self.releaseGroups() }
                 default: break
                 }
             }
             group.newConnectionHandler = { [weak self, weak group] connection in
-                guard let self, let group, self.admitted.snapshot === group, !self.stopped.snapshot,
-                    lan.accepts(connection.endpoint)
-                else {
+                guard let self, let group, !self.stopped.snapshot,
+                      let index = self.handshakes.firstIndex(where: { $0.group === group }),
+                      self.handshakes[index].stream == nil else {
                     connection.cancel()
                     return
                 }
-                let link = QUICLink(connection: connection, lan: lan, peer: self.peer, server: true)
-                let accepted = self.active.withLock { current in
-                    guard current == nil else { return false }
-                    current = link
-                    return true
-                }
-                guard accepted, !self.stopped.snapshot else {
-                    link.close()
-                    return
-                }
-                self.onAccept?(link)
+                let stream = QUICStream(connection)
+                self.handshakes[index].stream = stream
+                stream.observe(state: { [weak self, weak group] status in
+                    guard let self, let group else { return }
+                    switch status {
+                    case .ready:
+                        self.queue.async { [weak self] in self?.admitIfReady(group, on: lan) }
+                    case .cancelled, .failed, .waiting: group.cancel()
+                    default: break
+                    }
+                }, path: { [weak connection] path in
+                    guard let connection, case .ready = connection.state else { return }
+                    if !lan.safe(path, peer: connection.endpoint) { connection.cancel() }
+                }, viability: { [weak connection] viable in
+                    if !viable, case .ready = connection?.state { connection?.cancel() }
+                })
             }
             group.start(queue: self.queue)
             self.queue.asyncAfter(deadline: .now() + 6) { [weak self, weak group] in
-                guard let self, let group, self.admitted.snapshot === group, self.active.snapshot == nil else { return }
-                self.releaseGroups()
+                guard let self, let group, let index = self.handshakes.firstIndex(where: { $0.group === group }) else { return }
+                self.handshakes.remove(at: index).stream?.cancel()
+                group.cancel()
             }
         }
         listener.start(queue: queue)
+    }
+
+    /// Never infer a peer from its address, list order or arrival time.
+    private func admitIfReady(_ group: NWConnectionGroup, on lan: LAN) {
+        guard !stopped.snapshot, let index = handshakes.firstIndex(where: { $0.group === group }),
+              let stream = handshakes[index].stream else { return }
+        handshakes.remove(at: index)
+        let connection = stream.connection
+        func reject() { connection.cancel(); group.cancel() }
+        guard case .ready = connection.state, let path = connection.currentPath,
+              lan.safe(path, peer: connection.endpoint),
+              let meta = connection.metadata(definition: NWProtocolQUIC.definition) as? NWProtocolQUIC.Metadata,
+              meta.streamIdentifier == 0, let name = meta.negotiatedALPN,
+              let pin = TLS.fingerprint(meta) else { return reject() }
+        if name == TLS.enrollmentALPN {
+            guard let receiver = access.invitation.snapshot else { return reject() }
+            DispatchQueue.main.async { [weak self, weak receiver] in
+                guard let self, let receiver, !self.stopped.snapshot, self.access.invitation.snapshot === receiver
+                else { connection.cancel(); group.cancel(); return }
+                receiver.admitLive(group, stream)
+            }
+            return
+        }
+        guard TLS.alpn.contains(name), permits(pin) else { return reject() }
+        if let main = active.snapshot {
+            guard !main.isClosed, main.pinnedPeer == pin else { return reject() }
+            if allowFeedback.snapshot && controlGroup.snapshot == nil {
+                controlGroup.withLock { $0 = group }
+                main.acceptFeedback(stream)
+            } else if allowAudio.snapshot && companion.snapshot == nil {
+                companion.withLock { $0 = group }
+                main.acceptAudio(stream)
+            } else { reject() }
+            return
+        }
+        guard admitted.snapshot == nil else { return reject() }
+        let link = QUICLink(connection: stream, lan: lan, peer: pin, server: true)
+        admitted.withLock { $0 = group }
+        active.withLock { $0 = link }
+        guard permits(pin) else { releaseGroups(); return }
+        onAccept?(link)
     }
     /// Only the listener queue can replace one generation of stream groups
     /// with the next. Keep the original bound socket and Bonjour registration.
@@ -923,6 +1032,23 @@ public final class QUICHost: @unchecked Sendable {
             })
         else { return }
         listener?.cancel()
+        if let invitation = access.invitation.withLock({ value in
+            defer { value = nil }
+            return value
+        }) {
+            DispatchQueue.main.async { invitation.cancel() }
+        }
+        queue.async { [weak self] in
+            guard let self else { return }
+            #if os(macOS)
+            legacyDiscovery = nil
+            #endif
+            handshakes.forEach {
+                $0.stream?.cancel()
+                $0.group.cancel()
+            }
+            handshakes.removeAll()
+        }
         direct?.stopAdmission()
         if let final, final.kind == .endSharing, let link = active.snapshot, link.send(final) {
             queue.asyncAfter(deadline: .now() + .milliseconds(300)) { [self] in releaseGroups() }

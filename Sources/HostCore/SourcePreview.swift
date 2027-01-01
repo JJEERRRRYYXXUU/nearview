@@ -16,6 +16,13 @@ import SharedProtocol
     private var request: Task<Void, Never>?
 
     public init() {}
+
+    /// A foreground transition may follow a privacy clear. A failed attempt
+    /// stays visible for manual retry and a ready image is never polled.
+    public func shouldLoad(screen: Bool, foreground: Bool, console: Bool,
+                           sharing: Bool, loading: Bool) -> Bool {
+        screen && foreground && console && !sharing && !loading && phase == .empty
+    }
     public func clear() {
         generation &+= 1
         request?.cancel()

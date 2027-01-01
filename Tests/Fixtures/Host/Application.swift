@@ -1,4 +1,5 @@
 import AppKit
+import CoreImage
 import ClientCore
 import HostCore
 import NativePeer
@@ -29,8 +30,63 @@ private let sampleRelays = "https://north.example.com\nhttps://south.example.com
 @main struct FixtureHost: App {
     @StateObject private var owner = HostModel(
         reports: Preview.reports(.host), permissions: HostPermissions(screen: !Preview.missing, accessibility: !Preview.missing,
-                                                                            posting: Preview.studio && !Preview.missing || Preview.session))
+                                                                            posting: Preview.studio && !Preview.missing || Preview.session),
+        interfaces: { [] })
     @StateObject private var pairing = try! previewPairing()
+    /// Drive real AppKit mouse events on this process's compact dark window.
+    /// No system-wide input, external stores, production listeners or live display.
+    @MainActor private func checkDeviceActions() async {
+        guard Preview.ready, !Preview.session, pairing.viewers.count == 1,
+              let window = NSApp.windows.first(where: { $0.contentView != nil && !$0.isSheet && $0.isVisible
+                  && $0.frame.width == 700 }), let viewer = pairing.viewers.first else { exit(75) }
+        NSApp.activate(ignoringOtherApps: true)
+        window.makeKeyAndOrderFront(nil)
+        try? await Task.sleep(for: .milliseconds(400))
+        func click(_ x: CGFloat, _ y: CGFloat) async {
+            await Preview.click(NSPoint(x: x, y: y), in: window)
+            try? await Task.sleep(for: .milliseconds(180))
+        }
+        func panel(_ sheet: ActiveHostSheet) -> NSWindow {
+            guard owner.presentation.sheet == sheet, let dialog = window.attachedSheet, dialog.isVisible else {
+                print("Expected native sheet", sheet.rawValue, "but saw", owner.presentation.sheet?.rawValue ?? "none")
+                exit(76)
+            }
+            return dialog
+        }
+        func dismiss() async {
+            owner.presentation.sheet = nil
+            try? await Task.sleep(for: .milliseconds(450))
+            guard window.attachedSheet == nil, !pairing.busy else { exit(77) }
+        }
+        await click(621, 220)
+        _ = panel(.pair)
+        guard pairing.busy else { exit(78) }
+        await dismiss()
+        await click(563, 181)
+        _ = panel(.verify)
+        guard owner.presentation.inspected == viewer else { exit(79) }
+        await dismiss()
+        await Preview.pressToolbar("Settings", in: window)
+        _ = panel(.settings)
+        await dismiss()
+        await click(612, 181)
+        let remove = panel(.confirm)
+        guard owner.presentation.confirmation == .remove(viewer), let view = remove.contentView else { exit(80) }
+        Preview.write(view, name: "remove-device")
+        await Preview.click(NSPoint(x: view.bounds.maxX - 145, y: 36), in: remove)
+        try? await Task.sleep(for: .milliseconds(180))
+        guard owner.presentation.sheet == nil, pairing.viewers == [viewer] else { exit(81) }
+        await click(651, 181)
+        let confirmed = panel(.confirm)
+        await Preview.click(NSPoint(x: confirmed.contentLayoutRect.maxX - 56, y: 36), in: confirmed)
+        try? await Task.sleep(for: .milliseconds(220))
+        guard pairing.viewers.isEmpty, pairing.saved == nil, owner.presentation.sheet == nil else { exit(82) }
+        pairing.refreshViewers()
+        guard pairing.viewers.isEmpty, !pairing.loadFailed, owner.preview.image != nil else { exit(83) }
+        if let view = window.contentView { Preview.write(view, name: "removed-device") }
+        print("Native click check passed for Pair Device, Verify ID, Settings, trash, Cancel and persistent Remove")
+    }
+
     var body: some Scene {
         Window("Nearview Host", id: "host") {
             ThemePreview {
@@ -165,36 +221,51 @@ private let sampleRelays = "https://north.example.com\nhttps://south.example.com
                                 guard owner.reports.phase == .saved && owner.active else { exit(22) }
                             }
                         }, afterSnapshots: {
+                            if Preview.studio && CommandLine.arguments.contains("--device-actions") {
+                                await checkDeviceActions()
+                            }
                             if Preview.studio && CommandLine.arguments.contains("--pair"), let bar = owner.statusItem {
                                 let saved = pairing.saved
                                 bar.menu.performActionForItem(at: bar.menu.indexOfItem(withTitle: "Pair Device"))
                                 try? await Task.sleep(for: .milliseconds(640))
-                                guard owner.sheet == .pair, saved == pairing.saved,
+                                guard owner.presentation.sheet == .pair, saved == pairing.saved,
                                     let panel = NSApp.windows.first(where: { $0.isSheet && $0.isVisible }),
                                     let view = panel.contentView else { exit(54) }
                                 if CommandLine.arguments.contains("--first-launch") {
                                     guard !pairing.busy, !pairing.direct, saved == nil else { exit(62) }
                                     Preview.write(view, name: "pair-network")
                                     pairing.selectDirect(true)
+                                    pairing.createPairingCode(on: .loopbackOnly)
                                     try? await Task.sleep(for: .milliseconds(550))
                                 }
                                 if saved == nil && !pairing.busy { exit(55) }
-                                Preview.write(view, name: "pair-device")
-                                owner.sheet = nil
+                                let confirming = CommandLine.arguments.contains("--approval")
+                                let picture = Preview.write(view, name: confirming ? "approve-device" : "pair-device")
+                                if confirming {
+                                    guard pairing.awaitingApproval else { exit(86) }
+                                } else {
+                                    // Verify the full presented sheet, including AppKit sizing,
+                                    // scrolling, current appearance and the native backing scale.
+                                    guard let picture,
+                                          PairingQR.read(CIImage(cgImage: picture)) == Preview.invitation else { exit(87) }
+                                    print("Decoded the complete native pairing sheet with the exact fixture code")
+                                }
+                                owner.presentation.sheet = nil
                                 try? await Task.sleep(for: .milliseconds(440))
                                 guard !pairing.busy, pairing.saved == saved else { exit(56) }
                                 print("Pair Device opened and cancelled without changing trust")
                             }
                             if Preview.studio && CommandLine.arguments.contains("--sheets") {
-                                for destination: HostSheet in [.verify, .settings, .relay] {
+                                for destination: ActiveHostSheet in [.verify, .settings, .relay] {
                                     if destination == .relay {
                                         pairing.relay = .custom
                                         pairing.customRelay = sampleRelays
                                     }
-                                    owner.sheet = destination
+                                    if destination == .verify { owner.presentation.verify(pairing.viewers.first) }
+                                    else { owner.presentation.sheet = destination }
                                     try? await Task.sleep(for: .milliseconds(520))
                                     guard let panel = NSApp.windows.first(where: { $0.isSheet && $0.isVisible }),
-                                          let view = panel.contentView, owner.sheet == destination else { exit(64) }
+                                          let view = panel.contentView, owner.presentation.sheet == destination else { exit(64) }
                                     if destination == .relay && CommandLine.arguments.contains("--probe") {
                                         guard Preview.relayProbes.snapshot == 0 else { exit(70) }
                                         await Preview.pressLocal("Test Relays", in: panel)
@@ -202,7 +273,7 @@ private let sampleRelays = "https://north.example.com\nhttps://south.example.com
                                         print("One explicit mock relay test, none on opening")
                                     }
                                     Preview.write(view, name: destination.rawValue)
-                                    owner.sheet = nil
+                                    owner.presentation.sheet = nil
                                     try? await Task.sleep(for: .milliseconds(420))
                                 }
                                 guard !pairing.busy, pairing.saved != nil else { exit(65) }

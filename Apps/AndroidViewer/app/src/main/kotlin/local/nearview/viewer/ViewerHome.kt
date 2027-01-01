@@ -35,18 +35,19 @@ internal class ViewerHome(
     private val ui: Ui,
     private val viewer: String,
     private val peer: Peer? = null,
-    private val mac: SavedMac = SavedMac(),
+    private val computer: SavedComputer = SavedComputer(),
     private val policy: String = "auto",
     private val message: String? = null,
     private val sound: Boolean = false,
     private val hevc: Boolean = true,
     private val scan: () -> Unit,
     private val paste: () -> Unit,
-    private val manual: () -> Unit,
+    private val manual: (String) -> Unit,
     private val connect: () -> Unit,
     private val forget: () -> Unit,
     private val relays: () -> Unit,
     private val save: (String, Boolean, Boolean) -> Unit,
+    private val cameraSettings: (() -> Unit)? = null,
 ) {
     private val palette = ui.colors
     private val scheme = (if (palette.dark) darkColorScheme() else lightColorScheme()).copy(
@@ -88,24 +89,27 @@ internal class ViewerHome(
                     }
                 }
                 Spacer(Modifier.height(28.dp))
-                Text(if (peer == null) "Pair a Mac" else "Saved Macs", style = MaterialTheme.typography.headlineLarge,
+                Text(if (peer == null) "Pair Computer" else "Saved Computers", style = MaterialTheme.typography.headlineLarge,
                     fontWeight = FontWeight.SemiBold, modifier = Modifier.semantics { heading() })
                 if (message != null) Text(message, color = scheme.error, modifier = Modifier.padding(top = 12.dp)
                     .semantics { liveRegion = LiveRegionMode.Assertive })
+                if (cameraSettings != null) TextButton(cameraSettings) { Text("Open Settings") }
                 Spacer(Modifier.height(16.dp))
                 if (peer != null) {
-                    MacCard(peer) { verifying = true }
+                    ComputerCard(peer) { verifying = true }
                     Spacer(Modifier.height(28.dp))
-                    Text("Pair another", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold,
+                    Text("Pair Computer", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold,
                         modifier = Modifier.semantics { heading() })
                     Spacer(Modifier.height(12.dp))
                 } else {
-                    Text("Open Nearview Host on your Mac and choose Pair Device.", color = scheme.onSurfaceVariant)
+                    Text("Open Nearview Host on your Mac or PC and choose Pair Device.", color = scheme.onSurfaceVariant)
                     Spacer(Modifier.height(20.dp))
                 }
                 PairActions()
+                AndroidView(factory = { NearbyComputers(ui, manual).view },
+                    modifier = Modifier.fillMaxWidth().padding(top = 8.dp))
                 if (peer == null) {
-                    TextButton(manual, Modifier.padding(top = 8.dp).fillMaxWidth().heightIn(min = 48.dp)) {
+                    TextButton({ manual("") }, Modifier.padding(top = 8.dp).fillMaxWidth().heightIn(min = 48.dp)) {
                         Icon(Icons.Default.Edit, null, Modifier.size(18.dp))
                         Spacer(Modifier.width(8.dp))
                         Text("Enter Manually")
@@ -158,15 +162,15 @@ internal class ViewerHome(
     }
 
     @Composable
-    private fun MacCard(target: Peer, verify: () -> Unit) {
+    private fun ComputerCard(target: Peer, verify: () -> Unit) {
         val preferred = when {
             !target.direct -> PeerRoute.LAN
             policy.startsWith("https://") -> PeerRoute.CUSTOM_RELAY
             else -> PeerRoute.DIRECT
         }
-        val route = mac.lastRoute ?: preferred
+        val route = computer.lastRoute ?: preferred
         val direct = route == PeerRoute.DIRECT
-        val label = if (mac.lastRoute == null) "Preferred route" else "Last connection"
+        val label = if (computer.lastRoute == null) "Preferred route" else "Last connection"
         ElevatedCard(Modifier.fillMaxWidth(), shape = RoundedCornerShape(24.dp),
             elevation = CardDefaults.elevatedCardElevation(2.dp),
             colors = CardDefaults.elevatedCardColors(containerColor = scheme.surface)) {
@@ -177,12 +181,24 @@ internal class ViewerHome(
                     if (LocalDensity.current.fontScale < 1.6f) {
                         Surface(Modifier.size(64.dp), shape = RoundedCornerShape(16.dp),
                             color = Color(palette.key), contentColor = scheme.primary) {
-                            Box(contentAlignment = Alignment.Center) { StudioIcon(Glyph.MAC, Modifier.size(38.dp)) }
+                            Box(contentAlignment = Alignment.Center) {
+                                val symbol = when (computer.platform) {
+                                    HostPlatform.MACOS -> Glyph.MAC
+                                    HostPlatform.WINDOWS -> Glyph.PC
+                                    HostPlatform.LINUX -> Glyph.TERMINAL
+                                    HostPlatform.UNKNOWN -> Glyph.COMPUTER
+                                }
+                                StudioIcon(symbol, Modifier.size(38.dp))
+                            }
                         }
                     }
                     Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                        Text(mac.label, style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.SemiBold,
+                        Text(computer.label, style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.SemiBold,
                             modifier = Modifier.semantics { heading() })
+                        if (computer.label != computer.platform.title) {
+                            Text(computer.platform.title, style = MaterialTheme.typography.labelLarge,
+                                color = scheme.onSurfaceVariant)
+                        }
                         val relayAction = if (target.direct) Modifier.heightIn(min = 48.dp).clip(CircleShape)
                             .clickable(role = Role.Button, onClickLabel = "Relay Settings", onClick = relays) else Modifier
                         Box(relayAction.semantics(mergeDescendants = true) {
@@ -219,8 +235,8 @@ internal class ViewerHome(
                 verticalArrangement = Arrangement.spacedBy(16.dp)) {
                 Text("Verify ID", style = MaterialTheme.typography.headlineSmall,
                     modifier = Modifier.semantics { heading() })
-                Text("Compare both codes with the ones on your Mac.", color = scheme.onSurfaceVariant)
-                AndroidView(factory = { ui.fingerprint("Mac", target.fingerprint) }, modifier = Modifier.fillMaxWidth())
+                Text("Compare both codes with the ones on your computer.", color = scheme.onSurfaceVariant)
+                AndroidView(factory = { ui.fingerprint(computer.platform.title, target.fingerprint) }, modifier = Modifier.fillMaxWidth())
                 AndroidView(factory = { ui.fingerprint("This viewer", viewer) }, modifier = Modifier.fillMaxWidth())
                 Primary("Done", action = dismiss)
             }
@@ -243,11 +259,11 @@ internal class ViewerHome(
     @OptIn(ExperimentalMaterial3Api::class)
     @Composable
     private fun Settings(dismiss: () -> Unit) {
-        var name by remember { mutableStateOf(mac.label) }
+        var name by remember { mutableStateOf(computer.label) }
         var audio by remember { mutableStateOf(sound) }
         var video by remember { mutableStateOf(hevc) }
-        val valid = SavedMac.validLabel(name.trim())
-        val changed = name.trim() != mac.label || audio != sound || video != hevc
+        val valid = SavedComputer.validLabel(name.trim())
+        val changed = name.trim() != computer.label || audio != sound || video != hevc
         val relay = when (policy) {
             "auto" -> "Auto"
             "direct_only" -> "Direct only"
@@ -266,7 +282,7 @@ internal class ViewerHome(
                     label = { Text("Name on this phone") }, singleLine = true,
                     modifier = Modifier.fillMaxWidth(), isError = !valid)
                 if (!valid) Text("Use 1–42 characters.", color = scheme.error)
-                Preference("Play Mac audio", audio) { audio = it }
+                Preference("Play host audio", audio) { audio = it }
                 Preference("Allow HEVC when available", video) { video = it }
                 if (peer?.direct == true) {
                     TextButton({ dismiss(); relays() }, Modifier.fillMaxWidth().heightIn(min = 48.dp), enabled = !changed) {
@@ -277,7 +293,7 @@ internal class ViewerHome(
                 Primary("Save", valid) { dismiss(); save(name.trim(), audio, video) }
                 if (peer != null) {
                     TextButton({ dismiss(); forget() }, Modifier.fillMaxWidth().heightIn(min = 48.dp)) {
-                        Text("Forget Mac", color = scheme.error)
+                        Text("Forget Computer", color = scheme.error)
                     }
                 } else {
                     AndroidView(factory = { ui.fingerprint("This viewer", viewer) }, modifier = Modifier.fillMaxWidth())

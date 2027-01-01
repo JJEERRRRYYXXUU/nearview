@@ -8,6 +8,10 @@ One attended viewer connects to the host’s selected private address, normally 
 
 An endpoint is a port in 1–65,535 and a numeric address. Accept canonical RFC 1918 IPv4, RFC 6598 shared space (CGNAT), or unscoped ULA IPv6 `fc00::/7`. Resolve explicit ASCII names ending in `.ts.net`, `.local`, `.lan`, `.internal`, `.home.arpa` or `.private` before dialing. Require DNS labels of 1–63 letters, digits or interior hyphens and at most 253 octets for the name. Ignore public, mapped, self and loopback answers. The iPhone has no production loopback mode. Bind the selected local address, validate both actual endpoints on readiness and revalidate the path after changes. Use the first candidate with an eligible route. Direct private subnets take precedence over point-to-point VPNs, which can have host masks. A failed path ends the session. Reconnect starts a fresh handshake.
 
+### Invitation platform hint
+
+A v1, v3 or v4 invitation may append one ASCII query suffix `?host_platform=windows`, `?host_platform=linux`, `?host_platform=unknown` or `?host_platform=macos`. Reject duplicate or extra fields. Absent means `macos` for historical Nearview hosts. The current Mac issuer preserves the original QR bytes by omitting the default so older parsers can still read them. The hint is display metadata outside the proof. Treat it as untrusted. It cannot change a destination, pin, protocol, relay policy or input grant.
+
 ### Enrollment v1
 
 The QR payload and the compact string are identical. Use ASCII `nearview://pair/` followed by canonical unpadded base64url, at most 2,800 octets including the prefix. Integers are big-endian. The binary fields in order are
@@ -24,14 +28,14 @@ The QR payload and the compact string are identical. Use ASCII `nearview://pair/
 
 Reject duplicates after numeric normalization or DNS case folding, invalid candidates, trailing bytes, malformed encoding and expired offers. The current host issues one address per selected listener. No application-wide URL handler is required. A code is a temporary secret and must never appear in diagnostics.
 
-1. While sharing is stopped, the host opens a temporary listener with ALPN `nearview/pair/1`. Only enrollment bytes are valid on this connection. The viewer verifies the displayed host fingerprint and pins the host leaf before sending a proof. The host requires a valid TLS client certificate and initially treats that leaf as an untrusted candidate.
+1. An idle host opens a temporary listener with ALPN `nearview/pair/1`. An armed host can enable that enrollment protocol on its existing listener until the invitation ends. It routes the ready stream by negotiated ALPN and authenticated leaf. Only enrollment bytes are valid on this connection. The viewer verifies the displayed host fingerprint and pins the host leaf before sending a proof. The host requires a valid TLS client certificate and initially treats that leaf as an untrusted candidate.
 2. On the viewer-initiated reliable stream, the viewer sends exactly 32 bytes of HMAC-SHA-256 with the invitation token as key. The message is the 16-byte host pin, 16-byte **actual viewer leaf pin** and u64 expiry concatenated in that order. The host compares the proof, rejects its own pin and consumes the offer once before presenting the candidate for local comparison.
-3. Only local approval after comparing the viewer fingerprint permits a non-replacing pin save. The host sends byte `01` after saving. The viewer replies `02` and waits for closure before completing enrollment. Denial, expiry, cancellation or a bad proof closes enrollment. If interrupted after approval, check both saved pins and re-pair if necessary.
+3. Local approval after comparing the viewer fingerprint stages one candidate in memory. The host sends byte `01`. The viewer replies `02` and waits for closure. The host records trust only after the receipt. Denial, expiry, cancellation or a bad proof closes enrollment. If interrupted after approval, check both saved pins and re-pair if necessary.
 4. A new, separate attended session still requires Start Sharing and Connect. A failed session pin never triggers enrollment. Manual comparison and entry of both fingerprints remain available.
 
 ## Optional address discovery
 
-The owner may advertise `_nearview._udp` in `local.` only on an eligible RFC 1918 LAN listener. The instance name has a fresh random suffix. The TXT record contains exactly `v=1` and `ip=<private IPv4>`. A phone can show up to eight deduplicated, locally routable candidates on demand. Selection only populates the address field. Discovery uses port 49514 and the pre-enrolled peer fingerprint. No discovery field changes the wire version, authenticated identity or permissions.
+The owner may advertise `_nearview._udp` in `local.` only on an eligible RFC 1918 LAN listener. The [Bonjour record](Sources/TransportCore/Discovery.swift) contains `v=1`, `ip=<private IPv4>` and optionally `host_platform` from the vocabulary above. The Mac publishes `macos`. For older parsers that require exactly two keys, a second anonymous instance advertises the same port and IP on the selected interface without that field. Both announcements end with the share. Viewers coalesce addresses, use a neutral badge for conflicting hints and show at most eight suggestions. Selecting a suggestion only fills the address. Discovery uses port 49514 and the pre-enrolled peer fingerprint. No discovery field changes the wire version, authenticated identity or permissions.
 
 ## Stream framing
 
@@ -159,7 +163,7 @@ Send kind 35 on feedback only after confirmation. Ignore a stale generation. A c
 
 ## Sharing lifetime
 
-An attended Start owns one nonzero random sharing generation and one bound listener. When both sides support `session_state_v1`, an armed host answers hello with **sharing** before **accepted**. An initial connection echoes the value. A returning phone echoes only the value remembered for that pairing and endpoint. The host requires an exact echo in the same session before admission or capture. Reject duplicate, out-of-order, zero or mismatched challenges. A one-shot source can omit the challenge and cannot be resumed. The generation is neither a credential nor a replacement for either certificate check.
+An attended Start owns one nonzero random sharing generation and a single viewer gate across its eligible listeners. When both sides support `session_state_v1`, an armed host answers hello with **sharing** before **accepted**. An initial connection echoes the value. A returning phone echoes only the value remembered for that pairing and endpoint. The host requires an exact echo in the same session before admission or capture. Reject duplicate, out-of-order, zero or mismatched challenges. A one-shot source can omit the challenge and cannot be resumed. The generation is neither a credential nor a replacement for either certificate check.
 
 The host creates fresh geometry, controls, consent epochs, media state and connection groups on each admission. It discards these on disconnect and keeps its listener available after teardown. Stop closes admission and revokes grants immediately. A connected peer can receive **endSharing** with up to 300 ms for delivery. The phone clears intent on that message, a changed generation or a manual Disconnect. If the phone is offline during Stop, a closed port or changed challenge prevents it from rejoining the ended share. No sharing state is persisted.
 
@@ -346,10 +350,10 @@ For a multi-relay proof, insert the four ASCII bytes `NVP4` immediately after th
 
 ### Enrollment and admission
 
-1. A temporary [enrollment endpoint](Core/nearview-core/src/p2p/mod.rs) accepts only `nearview/pair/3`. The viewer reviews the host fingerprint, selects policy locally and connects to that EndpointId. A scan alone starts no session.
+1. A temporary [enrollment endpoint](Core/nearview-core/src/p2p/mod.rs) or a [child of the armed host](Core/nearview-core/src/p2p/admission.rs) accepts only `nearview/pair/3`. The viewer reviews the host fingerprint, selects policy locally and connects to that EndpointId. A scan alone starts no session.
 2. On one bidirectional stream, the viewer sends 32 bytes of HMAC-SHA256 keyed by the token over the concatenation of the pairing ALPN, encoded destination fields, authenticated viewer EndpointId and big-endian expiry. The host checks the proof against its current invitation. It consumes the invitation once on a valid request, including when approval is later refused. No media or input handler is installed.
-3. The host owner compares the viewer fingerprint before approval. The host writes byte 1, the viewer echoes byte 2 and the host confirms byte 3. Reject expiry, closure, cancellation and the wrong status. A partial exchange can require manual removal and re-pairing. Close the enrollment endpoint before sharing.
-4. An attended Start accepts only `nearview/3`. The host checks the authenticated EndpointId against the one enrolled full key **before accepting application streams**. Close a self-connection, wrong ALPN or unknown key. The viewer checks the exact host key. Neither side retries a failed v3 check on a legacy transport.
+3. The host owner compares the viewer fingerprint before approval. The host writes byte 1, the viewer echoes byte 2 and the host confirms byte 3. Reject expiry, closure, cancellation and the wrong status. A partial exchange can require manual removal and re-pairing. Closing the invitation leaves any existing share and its viewer untouched.
+4. An attended session accepts only `nearview/3`. The host checks the authenticated EndpointId against its current list of full keys **before accepting application streams**. Close a self-connection, wrong ALPN or unknown key. The viewer checks the exact host key. Neither side retries a failed v3 check on a legacy transport.
 
 ### Session streams
 

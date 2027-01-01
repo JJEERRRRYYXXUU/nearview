@@ -29,12 +29,19 @@ import TransportCore
         Window("Nearview Host", id: "host") {
             HostView(model: owner, pairing: pairing)
                 .task {
+                    owner.dashboardAppeared()
                     await pairing.restoreIfPaired()
-                    owner.refreshInterfaces()
-                    owner.readDisplays()
+                    if pairing.viewers.contains(where: { !$0.direct }) { owner.prepareLocalRoute() }
+                    else { owner.refreshInterfaces() }
                 }
                 .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) {
-                    _ in owner.refreshPermissions()
+                    _ in
+                    owner.refreshPermissions()
+                    owner.dashboardAppeared()
+                    if !owner.active && owner.presentation.sheet == nil { pairing.refreshViewers() }
+                }
+                .onReceive(NotificationCenter.default.publisher(for: NSWindow.didDeminiaturizeNotification)) { _ in
+                    owner.dashboardAppeared()
                 }
                 .onReceive(NotificationCenter.default.publisher(for: NSApplication.willResignActiveNotification)) { _ in
                     owner.clearPreview()
@@ -43,7 +50,7 @@ import TransportCore
                     owner.clearPreview()
                 }
                 .onReceive(Timer.publish(every: 1, on: .main, in: .common).autoconnect()) { _ in
-                    if NSApp.isActive && (owner.preview.image != nil || owner.active) { owner.refreshPermissions() }
+                    if NSApp.isActive { owner.refreshPermissions() }
                 }
                 .onReceive(NSWorkspace.shared.notificationCenter.publisher(for: NSWorkspace.screensDidSleepNotification)) {
                     _ in owner.clearPreview()
@@ -77,7 +84,7 @@ import TransportCore
                     owner.stop()
                     owner.statusItem?.remove()
                 }
-        }.defaultSize(width: 700, height: 470)
+        }.defaultSize(width: 806, height: 632)
             .commands {
                 CommandGroup(replacing: .newItem) {}
                 CommandMenu("Session") { ReportMenuItem(owner.reports) }

@@ -25,7 +25,8 @@ import TransportCore
                     }
                     // Populate a prior launch off the main actor. Exercise the
                     // same restoration as the shipping phone on first appearance.
-                    let saved = checks.contains("--saved-mac")
+                    let multiple = checks.contains("--computers")
+                    let saved = checks.contains("--saved-mac") || multiple
                     let store = try! await Task.detached {
                         let store = Enrollment.inMemory()
                         if saved {
@@ -33,9 +34,20 @@ import TransportCore
                             let pin = try DeviceIdentity.ephemeral().pin
                             try store.pair(pin)
                             var card = SavedPeerCard(pin)
-                            card.name = "Study Mac"
+                            card.name = multiple ? "Linux PC" : "Study Mac"
+                            if multiple { card.platform = .linux }
                             card.route = .lan
                             try store.saveCard(card, for: pin, direct: false)
+                            if multiple {
+                                // The address-free public test key in CoreParity.json. No network or Keychain.
+                                let engine = NativePeers.engine!
+                                _ = try store.peerKey(using: engine)
+                                let pc = try engine.target("nv3.11qYAYKxCrfVS_7TyWQHOg7hcvPapiMlrwIaaPcHURoAAA")
+                                try store.pair(pc, using: engine)
+                                var other = SavedPeerCard(pc.pin)
+                                other.platform = .windows
+                                try store.saveCard(other, for: pc.pin, direct: true, using: engine)
+                            }
                         }
                         return store
                     }.value

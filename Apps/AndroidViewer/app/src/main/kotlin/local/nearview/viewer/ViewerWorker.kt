@@ -81,7 +81,7 @@ internal class ViewerWorker(
         val video = HardwareVideo(surface)
         var node: PeerNode? = null
         var watch: PathWatch? = null
-        var failure = SessionEvent.Ended(false, "Video unavailable. Try H.264 or a lower resolution on the Mac.")
+        var failure = SessionEvent.Ended(false, "Video unavailable. Try H.264 or a lower resolution on the host.")
         try {
             if (!HardwareVideo.supports(false)) {
                 failure = SessionEvent.Ended(false, "A hardware H.264 decoder is required on this device.")
@@ -157,9 +157,9 @@ internal class ViewerWorker(
         } catch (_: ViewerException.Trust) {
             failure = SessionEvent.Ended(false, "Identity check failed. Compare the paired fingerprints.")
         } catch (_: ViewerException.Address) {
-            failure = SessionEvent.Ended(false, if (peer.direct) "Check the relay policy." else "Use the paired Mac’s private address.")
+            failure = SessionEvent.Ended(false, if (peer.direct) "Check the relay policy." else "Use the saved computer’s private address.")
         } catch (_: ViewerException.Offline) {
-            failure = SessionEvent.Ended(true, "Mac unreachable. Check sharing and the network.")
+            failure = SessionEvent.Ended(true, "Host unreachable. Check sharing and the network.")
         } catch (_: ViewerException) {
             failure = SessionEvent.Ended(false, "Session ended. Check sharing and connect again.")
         } catch (_: Exception) {

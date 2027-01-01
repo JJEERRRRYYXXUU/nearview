@@ -2,6 +2,7 @@
 @testable import ClientCore
 import CoreImage
 import Foundation
+import Network
 import SharedProtocol
 import SwiftUI
 import Testing
@@ -136,11 +137,54 @@ extension VerificationTests {
                 let renderer = ImageRenderer(content: symbol)
                 renderer.scale = scale
                 let image = try #require(renderer.cgImage)
-                #expect(image.width == Int(164 * scale) && image.height == image.width)
+                #expect(image.width >= Int(220 * scale) && image.height == image.width)
                 let readback = PairingQR.read(CIImage(cgImage: image))
                 #expect(readback.map { $0 == code.compact } == true)
             }
         }
+    }
+
+    @Test func supplementalWiFiListenerScope() throws {
+        let subnet = Data([255, 255, 255, 128])
+        let wifi = try #require(LAN.candidate(address: "192.168.5.3", interface: "en0", mask: subnet))
+        #expect(wifi.directPrefix == 25)
+        #expect(LAN.loopbackOnly.directPrefix == nil)
+        #expect(LAN.candidate(address: wifi.address, interface: "utun4", mask: subnet)?.directPrefix == nil)
+        #expect(LAN.candidate(address: "192.168.5.127", interface: "en0", mask: subnet)?.directPrefix == nil)
+        for mask: [UInt8] in [[255, 0, 0, 0], [255, 255, 0, 128], [255, 255, 255, 255]] {
+            let invalid = try #require(LAN.candidate(address: wifi.address, interface: "en0", mask: Data(mask)))
+            #expect(invalid.directPrefix == nil)
+        }
+    }
+
+    @Test @MainActor func optionalComputerPlatformAndNearbyHints() throws {
+        let address = "10.0.0.2"
+        let pin = try DeviceIdentity.ephemeral().pin
+        let legacy = try Invitation.issue(addresses: [address], port: QUICLink.port, host: pin)
+        #expect(try Invitation(legacy.compact).hostPlatform == nil)
+        #expect(try Discovery.platform(in: Discovery.record(address: address)) == .macos)
+        #expect(HostPlatform.allCases.map(\.title) == ["Mac", "Windows PC", "Linux PC", "Computer"])
+        #expect(Discovery.nearby([(address, .windows), (address, .linux)])[address] == .unknown)
+        #expect(Discovery.nearby([(address, .macos), (address, .macos)])[address] == .macos)
+        for kind in HostPlatform.allCases {
+            let offer = try Invitation.issue(addresses: [address], port: QUICLink.port, host: pin, hostPlatform: kind)
+            let hint = try Discovery.record(address: address, platform: kind)
+            #expect(Discovery.address(in: hint) == address && Discovery.platform(in: hint) == kind)
+            for role: Enrollment.Role in [.phone, .mac] {
+                let client = Pairing(role, vault: .inMemory())
+                client.review("  " + offer.compact + "\n")
+                #expect(client.invite?.hostPlatform == kind && client.invite?.host == pin)
+                #expect(client.saved == nil && client.invitationText.isEmpty)
+                client.cancelInvitation()
+            }
+            var saved = SavedPeerCard(pin)
+            saved.platform = kind
+            #expect(try JSONDecoder().decode(SavedPeerCard.self, from: JSONEncoder().encode(saved)).platform == kind)
+        }
+        for bad in ["?host_platform=bad", "?host_platform=linux&ip=test", "?name=macos"] {
+            #expect(throws: Fault.self) { try Invitation(legacy.compact + bad) }
+        }
+        #expect(Discovery.address(in: NWTXTRecord(["ip":address, "v":"1", "host_platform":"extra"])) == nil)
     }
 
     @Test func oneUseProof() throws {

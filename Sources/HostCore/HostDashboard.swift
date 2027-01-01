@@ -1,6 +1,54 @@
 #if os(macOS)
 import AppKit
 import ApplicationServices
+import TransportCore
+
+/// Dashboard and menu share one presentation. A confirmation inside a sheet
+/// replaces its contents without asking AppKit to present a second sheet.
+public enum ActiveHostSheet: String, Identifiable, Sendable {
+    case pair, verify, settings, relay, editRelays, confirm
+    public var id: String { rawValue }
+}
+
+public enum HostConfirmation: Equatable, Sendable {
+    case remove(HostViewer)
+    case resetIdentity(direct: Bool)
+}
+
+public struct HostPresentation: Equatable, Sendable {
+    public var sheet: ActiveHostSheet? {
+        didSet {
+            if oldValue != sheet { confirmation = nil }
+            if sheet != .verify { inspected = nil }
+        }
+    }
+    public private(set) var confirmation: HostConfirmation?
+    public private(set) var inspected: HostViewer?
+    public init() {}
+
+    public mutating func openPairing(when dashboard: HostDashboard) {
+        guard dashboard.canPair, confirmation == nil else { return }
+        sheet = .pair
+    }
+    public mutating func verify(_ record: HostViewer?) {
+        guard record != nil, sheet == nil else { return }
+        sheet = .verify
+        inspected = record
+    }
+    public mutating func requestRemoval(_ record: HostViewer?) {
+        guard let record, sheet == nil || (sheet == .verify && inspected?.id == record.id) else { return }
+        if sheet == nil { sheet = .confirm }
+        confirmation = .remove(record)
+    }
+    public mutating func requestReset(direct: Bool) {
+        guard sheet == .pair else { return }
+        confirmation = .resetIdentity(direct: direct)
+    }
+    public mutating func cancelConfirmation() {
+        confirmation = nil
+        if sheet == .confirm { sheet = nil }
+    }
+}
 
 /// Use the same state for the window, menu and compact accessibility summary.
 /// A paused viewer can stay approved while no input is flowing.
@@ -15,7 +63,7 @@ public struct HostDashboard: Equatable, Sendable {
         else if viewing { phase = interactive ? .interactive : .viewing }
         else { phase = returning ? .waiting : .armed }
         self.canRevoke = active && (authorized || (viewing && interactive))
-        self.canPair = !active && canPair
+        self.canPair = canPair
     }
     public var title: String {
         switch phase {

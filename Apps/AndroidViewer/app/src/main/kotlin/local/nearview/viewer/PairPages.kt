@@ -26,26 +26,27 @@ internal class PairPages(private val ui: Ui) {
     }
 
     fun entry(
-        manual: Boolean, back: () -> Unit, viewer: String? = null,
+        manual: Boolean, back: () -> Unit, viewer: String? = null, suggestion: String = "",
         submit: (String, String, String) -> Boolean,
     ): View {
-        val address = ui.field("Mac address", "Private IP or hostname", 253)
+        val address = ui.field("Computer address", "Private IP or hostname", 253)
+        if (manual && suggestion.isNotEmpty()) address.setText(suggestion)
         val defaultPort = "49514"
         val port = ui.field("Port", defaultPort, 5).apply {
             inputType = InputType.TYPE_CLASS_NUMBER
             setText(defaultPort)
             setSelectAllOnFocus(true)
         }
-        val code = if (manual) ui.field("Mac fingerprint", "Eight groups of four characters", 96)
+        val code = if (manual) ui.field("Host fingerprint", "Eight groups of four characters", 96)
             else ui.field("Pairing code", "One-time code", 2800, true)
         val title = if (manual) "Enter host details" else "Enter pairing code"
-        val help = if (manual) "Use the address and fingerprint shown by Nearview Host. Add this viewer’s fingerprint on the Mac."
+        val help = if (manual) "Use the address and fingerprint shown by Nearview Host. Add this viewer’s fingerprint on the host."
             else "Paste the one-time code shown by Nearview Host. A code expires after two minutes."
         val error = notice("").apply { visibility = View.GONE }
         val send = {
             if (!submit(address.text.toString().trim(), port.text.toString().trim(), code.text.toString().trim())) {
-                error.text = if (manual) "Check the private address, port and Mac fingerprint."
-                    else "This code is invalid or expired. Request a new code on the Mac."
+                error.text = if (manual) "Check the private address, port and host fingerprint."
+                    else "This code is invalid or expired. Request a new code on the host."
                 error.visibility = View.VISIBLE
             }
         }
@@ -57,11 +58,16 @@ internal class PairPages(private val ui: Ui) {
         return ui.page(heading(title, help, back).apply {
             if (manual) {
                 if (viewer != null) add(ui.fingerprint("This viewer", viewer), top = 16)
-                ui.labeled(this, "Mac address", address)
+                add(NearbyComputers(ui) { selected ->
+                    address.setText(selected)
+                    port.setText(defaultPort)
+                    code.requestFocus()
+                }.view)
+                ui.labeled(this, "Computer address", address)
                 ui.labeled(this, "Port", port)
                 code.typeface = Typeface.MONOSPACE
             }
-            ui.labeled(this, if (manual) "Mac fingerprint" else "Pairing code", code)
+            ui.labeled(this, if (manual) "Host fingerprint" else "Pairing code", code)
             add(error, top = 12)
             add(ui.button("Review pairing", Style.PRIMARY, action = send), top = 22)
         })
@@ -94,13 +100,13 @@ internal class PairPages(private val ui: Ui) {
             }
         }
         return ui.page(heading("Compare fingerprints",
-            "Check both codes on the Mac. Only continue if every group matches.", cancel).apply {
-            if (addresses.size > 1) ui.labeled(this, "Mac address", target)
+            "Check both codes on the host. Only continue if every group matches.", cancel).apply {
+            if (addresses.size > 1) ui.labeled(this, "Computer address", target)
             else add(ui.label(addresses.first(), 17, true), top = 18)
             add(ui.label("UDP port " + offer.port, 15, color = c.quiet), top = 4)
-            add(ui.fingerprint("Mac", offer.fingerprint), top = 16)
+            add(ui.fingerprint(HostPlatform.from(offer.hostPlatform).title, offer.fingerprint), top = 16)
             add(ui.fingerprint("This viewer", viewer), top = 12)
-            add(ui.button(if (scanned) "Codes match · Request pairing" else "Codes match · Save Mac",
+            add(ui.button(if (scanned) "Codes match · Request pairing" else "Codes match · Save Computer",
                 Style.PRIMARY) { approve(selected) }, top = 22)
             add(ui.button("Cancel", Style.PLAIN, action = cancel), top = 6)
         })
@@ -228,22 +234,23 @@ internal class PairPages(private val ui: Ui) {
     }
 
     fun reviewDirect(
-        mac: String, viewer: String, cancel: () -> Unit, relays: List<String> = emptyList(), request: (String) -> Unit,
+        host: String, viewer: String, cancel: () -> Unit, relays: List<String> = emptyList(),
+        platform: HostPlatform = HostPlatform.MACOS, request: (String) -> Unit,
     ): View {
         val page = heading("Compare fingerprints",
-            "Check the Mac fingerprint first. After you send the request, compare the viewer fingerprint on your Mac.", cancel)
-        page.add(ui.fingerprint("Mac", mac), top = 18)
+            "Check the host fingerprint first. After you send the request, compare the viewer fingerprint on your computer.", cancel)
+        page.add(ui.fingerprint(platform.title, host), top = 18)
         page.add(ui.fingerprint("This viewer", viewer), top = 12)
-        return relayForm(page, relays.joinToString("\n").ifEmpty { "auto" }, "Mac matches · Request pairing", request)
+        return relayForm(page, relays.joinToString("\n").ifEmpty { "auto" }, "Codes match · Request pairing", request)
     }
 
     fun relay(current: String, cancel: () -> Unit, save: (String) -> Unit): View {
-        val page = heading("Relay Settings", "Choose how to reach your paired Mac.", cancel)
+        val page = heading("Relay Settings", "Choose how to reach your saved computer.", cancel)
         return relayForm(page, current, "Save", save)
     }
 
     fun waitForApproval(viewer: String, cancel: () -> Unit): View =
-        ui.page(heading("Approve on your Mac", "Compare this fingerprint with the viewer shown on the Mac.").apply {
+        ui.page(heading("Approve on Host", "Compare this fingerprint with the viewer shown on the host.").apply {
             add(ui.fingerprint("This viewer", viewer), top = 24)
             add(ui.button("Cancel", Style.PLAIN, action = cancel), top = 24)
         })

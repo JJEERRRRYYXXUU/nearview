@@ -7,6 +7,22 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class MediaPolicyTest {
+    @Test fun nearbyPlatformsAreHintsForALocalAddressOnly() {
+        val address = java.net.InetAddress.getByAddress(byteArrayOf(10, 2, 3, 4))
+        val fields = mapOf("v" to "1".toByteArray(), "ip" to "10.2.3.4".toByteArray())
+        fun read(data: Map<String, ByteArray> = fields, port: Int = 49514) =
+            NearbyComputer.read(port, listOf(address), data)
+        assertEquals("Mac", read()?.platform?.title)
+        for ((raw, title) in mapOf("macos" to "Mac", "linux" to "Linux PC", "windows" to "Windows PC", "unknown" to "Computer")) {
+            assertEquals(title, read(fields + ("host_platform" to raw.toByteArray()))?.platform?.title)
+        }
+        assertNull(read(fields + ("ip" to "10.2.3.5".toByteArray())))
+        assertNull(read(fields + ("host_platform" to "bogus".toByteArray())))
+        assertNull(read(fields + ("pin" to "bogus".toByteArray())))
+        assertNull(read(port = 80))
+        assertNull(NearbyComputer.read(49514, emptyList(), fields))
+    }
+
     @Test fun legacyHardwarePolicyRejectsSoftwareAndUnknownCodecs() {
         assertTrue(DecoderPolicy.legacyHardware("OMX.qcom.video.decoder.avc"))
         assertTrue(DecoderPolicy.legacyHardware("OMX.Exynos.HEVC.Decoder"))

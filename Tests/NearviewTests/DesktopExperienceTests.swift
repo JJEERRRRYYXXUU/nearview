@@ -11,6 +11,30 @@ import TransportCore
 @testable import Verification
 
 extension VerificationTests {
+    @Test func computerNamesAndHostPresentationWiring() throws {
+        let root = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
+            .deletingLastPathComponent()
+        for folder in ["Apps/PhoneViewer", "Apps/MacViewer", "Apps/AndroidViewer/app/src/main"] {
+            let contents = try #require(FileManager.default.enumerator(at: root.appendingPathComponent(folder),
+                                                                      includingPropertiesForKeys: nil))
+            var combined = ""
+            for case let path as URL in contents where ["swift", "kt", "plist", "xml"].contains(path.pathExtension) {
+                combined += try String(contentsOf: path, encoding: .utf8)
+            }
+            for copy in ["Nearby Mac", "Paired Mac", "Saved Macs", "Approve on Mac", "Pair Mac", "Scan Mac QR"] {
+                #expect(!combined.contains(copy))
+            }
+            #expect(combined.contains("Saved Computers") && combined.contains("Pair Computer"))
+            #expect(combined.contains("Nearby Computers"))
+            #expect(combined.contains("Approve on Host"))
+        }
+        let host = try String(contentsOf: root.appendingPathComponent("Apps/Host/NearviewHost.swift"), encoding: .utf8)
+        #expect(host.components(separatedBy: ".sheet(").count == 2)
+        #expect(!host.contains(".alert(") && !host.contains(".confirmationDialog("))
+        #expect(host.contains("No devices paired") && host.contains("viewer.id == model.connectedViewer"))
+        #expect(!host.contains("Button(role: .destructive) { model.presentation.requestRemoval"))
+    }
+
     @Test func desktopHostWindowAndMenuAgree() {
         func state(_ active: Bool, _ viewing: Bool, _ interactive: Bool, _ returning: Bool,
                    _ authorized: Bool, _ pairing: Bool = true) -> HostDashboard {
@@ -21,7 +45,7 @@ extension VerificationTests {
         #expect(idle.title == "Ready" && !idle.canStop && !idle.canRevoke && idle.canPair)
         #expect(!state(false, false, false, false, false, false).canPair)
         let armed = state(true, false, false, false, false)
-        #expect(armed.phase == .armed && armed.menuTitle == "Armed" && armed.canStop && !armed.canPair)
+        #expect(armed.phase == .armed && armed.menuTitle == "Armed" && armed.canStop && armed.canPair)
         let watching = state(true, true, false, true, false)
         #expect(watching.title == "Live • View Only" && watching.menuTitle == "Live")
         let controlling = state(true, true, true, true, true)
@@ -30,8 +54,96 @@ extension VerificationTests {
         let returning = state(true, false, false, true, true)
         #expect(paused.phase == .viewing && returning.phase == .waiting)
         for snapshot in [controlling, paused, returning] {
-            #expect(snapshot.canStop && snapshot.canRevoke && !snapshot.canPair)
+            #expect(snapshot.canStop && snapshot.canRevoke && snapshot.canPair)
         }
+    }
+
+    @Test @MainActor func desktopRosterSurvivesMigrationAndTargetedRemoval() async throws {
+        let storage = Enrollment.inMemory()
+        let cold = Pairing(.host, vault: storage)
+        await cold.restoreIfPaired()
+        #expect(cold.viewers.isEmpty && cold.saved == nil && cold.localPin == nil)
+        let local = try storage.identity()
+        let a = try DeviceIdentity.ephemeral(), b = try DeviceIdentity.ephemeral(), c = try DeviceIdentity.ephemeral()
+        try storage.pair(a.pin)
+        var card = SavedPeerCard(a.pin)
+        card.name = "iPhone"
+        try storage.saveCard(card, for: a.pin, direct: false)
+        let host = Pairing(.host, vault: storage)
+        await host.restoreIfPaired()
+        #expect(host.viewers.count == 1 && host.saved == a.pin && host.savedName == "iPhone")
+        #expect(host.localPin == local.pin)
+        _ = try storage.addViewer(b.pin, target: nil, kind: .android, using: nil)
+        _ = try storage.addViewer(c.pin, target: nil, kind: .computer, using: nil)
+        host.refreshViewers()
+        #expect(host.viewers.map(\.name) == ["iPhone", "Android", "Laptop"])
+        let original = host.viewers[0], second = host.viewers[1]
+        host.connected(second)
+        #expect(host.viewers[1].lastConnected != nil && host.viewers[0].lastConnected == nil)
+        #expect(host.removeViewer(original))
+        #expect(host.viewers.map(\.pin) == [b.pin,c.pin] && host.saved == b.pin)
+        #expect(try storage.savedPeer() == nil)
+        let restarted = Pairing(.host, vault: storage)
+        await restarted.restoreIfPaired()
+        #expect(restarted.viewers == host.viewers)
+        #expect(!restarted.removeViewer(original) && !restarted.rename(original, to: "Stale"))
+        for entry in restarted.viewers { #expect(restarted.removeViewer(entry)) }
+        #expect(restarted.viewers.isEmpty && restarted.saved == nil)
+        let last = Pairing(.host, vault: storage)
+        await last.restoreIfPaired()
+        #expect(last.viewers.isEmpty && last.saved == nil && last.selectedViewer == nil)
+    }
+
+    @Test @MainActor func oneHostPresenterForIdleLiveAndMenu() throws {
+        let vault = Enrollment.inMemory()
+        let record = try vault.addViewer(DeviceIdentity.ephemeral().pin, target: nil, kind: .tablet, using: nil)[0]
+        for live in [false, true] {
+            let state = HostDashboard(active: live, viewing: live, interactive: live, returning: false,
+                                      authorized: live, canPair: true)
+            var panel = HostPresentation()
+            panel.verify(nil)
+            panel.requestRemoval(nil)
+            #expect(panel.sheet == nil && panel.confirmation == nil)
+            panel.openPairing(when: state)
+            #expect(panel.sheet == .pair)
+            panel.sheet = nil
+            panel.verify(record)
+            #expect(panel.sheet == .verify && panel.inspected == record)
+            panel.requestRemoval(record)
+            panel.openPairing(when: state)
+            #expect(panel.confirmation == .remove(record) && panel.sheet == .verify)
+            panel.cancelConfirmation()
+            #expect(panel.sheet == .verify && panel.confirmation == nil)
+            panel.sheet = .settings
+            panel.openPairing(when: state)
+            #expect(panel.sheet == .pair && panel.inspected == nil)
+            panel.sheet = nil
+            panel.requestRemoval(record)
+            #expect(panel.sheet == .confirm && panel.confirmation == .remove(record))
+            panel.cancelConfirmation()
+            #expect(panel == HostPresentation())
+        }
+    }
+
+    @Test @MainActor func oneInitialPreviewPerForegroundSelection() async throws {
+        let preview = SourcePreview()
+        func automatic(_ allowed: Bool, front: Bool = true, loading: Bool = false) -> Bool {
+            preview.shouldLoad(screen: allowed, foreground: front, console: true, sharing: false, loading: loading)
+        }
+        #expect(!automatic(false) && !automatic(true, front: false) && !automatic(true, loading: true))
+        var captures = 0
+        for choice: SourcePreview.Source in [.display(1), .window(8), .display(2)] {
+            preview.clear()
+            try #require(automatic(true))
+            preview.refresh(choice, while: { true }) {
+                captures += 1
+                return try #require(ImageRenderer(content: Color.black.frame(width: 32, height: 22)).cgImage)
+            }
+            #expect(!automatic(true))
+            for _ in 0..<30 where preview.phase == .loading { try await Task.sleep(for: .milliseconds(5)) }
+            #expect(preview.source == choice && preview.image != nil && !automatic(true))
+        }
+        #expect(captures == 3)
     }
 
     @Test func desktopStudioWindowsAndPermissionStates() {

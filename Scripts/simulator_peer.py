@@ -19,7 +19,7 @@ from simulator import OUT, ROOT, check, launch, sim
 BUNDLE = "local.nearview.iosdirect"
 
 
-def build(work, root=ROOT, phone_fixture=None):
+def build(work, root=ROOT, *, view_only=False):
     apple = root / ".build/apple"
     native = apple / "NearviewCoreFFI.xcframework/macos-arm64"
     check((native / "libNearviewCoreFFI.a").is_file(), "Run bash Scripts/build-apple-core.sh first")
@@ -28,7 +28,7 @@ def build(work, root=ROOT, phone_fixture=None):
     stage(source, generate=False, root=root)
     shutil.copytree(apple, source / ".build/apple")
     fixture = root / "Tests/Fixtures/PeerSession"
-    shutil.copyfile(phone_fixture or fixture / "Phone.swift", source / "Apps/PhoneViewer/Application.swift")
+    shutil.copyfile(fixture / "Phone.swift", source / "Apps/PhoneViewer/Application.swift")
     subprocess.run([sys.executable, "-B", "Scripts/project.py"], cwd=source, check=True)
     log = OUT / "peer-build.log"
     with log.open("w") as output:
@@ -37,6 +37,7 @@ def build(work, root=ROOT, phone_fixture=None):
             "-sdk", "iphonesimulator", "-configuration", "Release", "-destination",
             "generic/platform=iOS Simulator", "-derivedDataPath", str(work / "derived"),
             "-disableAutomaticPackageResolution", "ARCHS=arm64", "ONLY_ACTIVE_ARCH=YES",
+            *(["SWIFT_ACTIVE_COMPILATION_CONDITIONS=$(inherited) NEARVIEW_VIEW_ONLY_TEST"] if view_only else []),
             "ENABLE_TESTABILITY=YES", "CODE_SIGNING_ALLOWED=NO", "PRODUCT_BUNDLE_IDENTIFIER=" + BUNDLE,
             "INFOPLIST_KEY_CFBundleDisplayName=Nearview Checks", "build",
         ], cwd=source, stdout=output, stderr=subprocess.STDOUT, timeout=420)
@@ -198,9 +199,9 @@ def main():
         if args.v03:
             previous = previous_release(work)
             old_app, old_host = build(previous, root=previous)
-            # Drive both apps with the same single-display assertions. The
-            # current viewer still offers its normal production capabilities.
-            app, host = build(work, phone_fixture=previous / "Tests/Fixtures/PeerSession/Phone.swift")
+            # Each viewer asserts its own terminal message and cleanup state.
+            # The old host offers a single display with no interactive grant.
+            app, host = build(work, view_only=True)
             runs = [("v0.3.0 host to current viewer", app, old_host), ("Current host to v0.3.0 viewer", old_app, host)]
         else:
             app, host = build(work)

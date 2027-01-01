@@ -169,7 +169,7 @@ private fun SessionDetails(page: SessionScreen, modifier: Modifier) {
                 style = MaterialTheme.typography.titleSmall, modifier = Modifier.semantics {
                     contentDescription = page.routeDescription
                 })
-            if (!page.approved) Text(if (page.authorized) "Control paused" else "Approve on Mac",
+            if (!page.approved) Text(if (page.authorized) "Control paused" else "Approve on Host",
                 color = SessionColors.control, style = MaterialTheme.typography.labelLarge)
             if (page.telemetry.isNotEmpty()) Text(page.telemetry, style = MaterialTheme.typography.bodySmall)
             Row(Modifier.horizontalScroll(rememberScrollState())) {
@@ -242,7 +242,7 @@ private fun RowScope.DockButton(page: SessionScreen, index: Int) {
     val role = if (control) "Control" else "View"
     when (index) {
         0 -> DockAction(role, when {
-            !page.authorized -> "View. Approve on Mac"
+            !page.authorized -> "View. Approve on Host"
             !page.canToggle -> role
             control -> "Control. Switch to View"
             else -> "View. Switch to Control"
@@ -377,8 +377,8 @@ private fun BoxScope.SessionMenuPanel(page: SessionScreen, menu: SessionMenu, tw
                         SessionMenu.QUALITY -> Quality(page)
                         SessionMenu.CLIPBOARD -> {
                             Text(if (page.approved) {
-                                "Touch and hold in the draft to paste text from this phone. Review it, then tap Send to type it on the Mac."
-                            } else "Ask the Mac owner to allow Control to type pasted text.",
+                                "Touch and hold in the draft to paste text from this phone. Review it, then tap Send to type it on the host."
+                            } else "Ask the host owner to allow Control to type pasted text.",
                                 Modifier.padding(10.dp), color = SessionColors.secondary)
                             MenuAction("Type / Dictate", Glyph.KEYBOARD, enabled = page.approved, action = page::openDraft)
                         }
@@ -397,8 +397,8 @@ private fun BoxScope.SessionMenuPanel(page: SessionScreen, menu: SessionMenu, tw
 private fun MediaControls(page: SessionScreen) {
     val active = page.inventory.firstOrNull { it.isActive }
     val preset = page.quality?.let { page.presets[it.preset.toInt() - 1] }
-    MenuAction("Display", Glyph.MAC, active?.label?.substringBefore(" (") ?: "On Mac",
-        name = active?.let { "Switch display. ${it.label} active" } ?: "Display. Selected on Mac",
+    MenuAction("Display", Glyph.MAC, active?.label?.substringBefore(" (") ?: "On Host",
+        name = active?.let { "Switch display. ${it.label} active" } ?: "Display. Selected on Host",
         enabled = page.inventory.isNotEmpty()) { page.openMenu(SessionMenu.DISPLAY) }
     MenuAction("Quality", Glyph.QUALITY, preset ?: "Auto", name = "Video quality. " + (preset ?: "Auto"),
         enabled = preset != null) { page.openMenu(SessionMenu.QUALITY) }

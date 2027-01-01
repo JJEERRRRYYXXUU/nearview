@@ -1,11 +1,37 @@
 import Foundation
 import SharedProtocol
 
+/// A display hint only. All routes and permissions still use the authenticated peer.
+public enum HostPlatform: String, CaseIterable, Codable, Sendable {
+    case macos, windows, linux, unknown
+    public var title: String {
+        switch self {
+        case .macos: "Mac"
+        case .windows: "Windows PC"
+        case .linux: "Linux PC"
+        case .unknown: "Computer"
+        }
+    }
+    public var symbol: String {
+        switch self {
+        case .macos: "desktopcomputer"
+        case .windows: "pc"
+        case .linux: "terminal"
+        case .unknown: "display"
+        }
+    }
+}
+
 /// Optional presentation data for a verified peer. The saved address is a
 /// convenience only. Connection setup still validates the route and both pins.
 public struct SavedPeerCard: Codable, Equatable, Sendable {
     private let peer: String
     private var routeName: String?
+    private var host_platform: HostPlatform?
+    public var platform: HostPlatform {
+        get { host_platform ?? .macos }
+        set { host_platform = newValue }
+    }
     public var name: String
     public var address: String
     public var port: UInt16

@@ -79,7 +79,7 @@ import TransportCore
                 guard Preview.studio, !Preview.session, CommandLine.arguments.contains("--sheets"),
                       let window = NSApp.windows.first(where: { $0.level == .normal && $0.isVisible }) else { return }
                 let original = pairing.saved
-                for (label, file) in [("Settings", "settings"), ("Pair Mac", "pair-mac")] {
+                for (label, file) in [("Settings", "settings"), ("Pair Computer", "pair-computer")] {
                     await Preview.pressToolbar(label, in: window)
                     try? await Task.sleep(for: .milliseconds(320))
                     guard let panel = NSApp.windows.first(where: { $0.isSheet && $0.isVisible }),

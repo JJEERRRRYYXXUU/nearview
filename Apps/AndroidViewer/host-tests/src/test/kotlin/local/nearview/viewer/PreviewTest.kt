@@ -165,17 +165,23 @@ class PreviewTest {
             var taps = ""
             val welcome = home(Ui(activity)) { taps += it }
             capture(welcome, 390, 820, "pair")
+            assertTrue(welcome.button("Nearby Computers").isShown)
             click("Scan QR")
             click("Paste Code")
             click("Enter Manually")
             assertEquals("CPM", taps)
+            var sent = false
+            val suggestion = listOf(192, 168, 42, 3).joinToString(".")
+            val suggested = pages.entry(true, {}, suggestion = suggestion) { _, _, _ -> sent = true; false }
+            assertTrue(suggested.nodes().filterIsInstance<EditText>().any { it.text.toString() == suggestion })
+            assertFalse(sent)
             val manual = pages.entry(true, {}) { _, _, _ -> false }
             capture(manual, 390, 760, "manual")
             assertTrue(manual.nodes().filterIsInstance<EditText>().all { !it.isSaveEnabled })
             manual.button("Review pairing").performClick()
             assertTrue(manual.nodes().filterIsInstance<TextView>().any { it.text.startsWith("Check the private") })
             var target = ""
-            val review = pages.review(local.nearview.core.InvitationPreview(
+            val review = pages.review(local.nearview.core.InvitationPreview("macos",
                 listOf("workstation.local", "fd12::3"), 49514u, code, 1u), code.reversed(), true, {}) { target = it }
             val choices = review.nodes().filterIsInstance<android.widget.RadioButton>()
             assertTrue(choices.first().isChecked)
@@ -187,6 +193,7 @@ class PreviewTest {
             assertEquals("fd12::3", target)
             val paired = home(Ui(activity), Peer("workstation.local", 49514u, code)) { taps += it }
             capture(paired, 390, 820, "paired")
+            assertTrue(paired.button("Nearby Computers").isShown)
             compose.onNodeWithText(code, substring = true).assertDoesNotExist()
             for (label in listOf("Connect", "Scan QR", "Paste Code", "Verify ID", "Settings")) {
                 compose.onNodeWithText(label).assertIsDisplayed().assertWidthIsAtLeast(48.dp).assertHeightIsAtLeast(48.dp)
@@ -209,7 +216,7 @@ class PreviewTest {
             val page = SessionScreen(Ui(activity), {}, {}, {}, {})
             page.attached(Controls(session), SessionEvent.Connected(960u, 540u, 1u, false, true))
             attach(page.root, 390, 820)
-            control("Approve on Mac").assertIsNotEnabled()
+            control("Approve on Host").assertIsNotEnabled()
             var epoch = 17uL
             page.reflect(SessionEvent.Access(epoch, emptyList(), false, true))
             repeat(5) {
@@ -222,7 +229,7 @@ class PreviewTest {
                 assertTrue(page.screen.isClickable)
             }
             page.reflect(SessionEvent.Access(0u, emptyList(), false, false))
-            control("Approve on Mac").assertIsNotEnabled()
+            control("Approve on Host").assertIsNotEnabled()
             assertFalse(page.screen.isClickable)
             assertEquals(10, calls.count { it == "setInputEnabled" })
         }
@@ -262,7 +269,7 @@ class PreviewTest {
                 control("Show session details").performClick()
                 compose.onNodeWithText("Control paused").assertExists()
                 page.reflect(SessionEvent.Access(0uL, emptyList(), false, false))
-                compose.onNodeWithText("Approve on Mac").assertExists()
+                compose.onNodeWithText("Approve on Host").assertExists()
             }
         }
     }
@@ -875,7 +882,7 @@ class PreviewTest {
             capture(home(ui, directMac), 320, 740, "large-paired")
             compose.onNodeWithText("Direct P2P").assertIsDisplayed()
             compose.onNodeWithText("Connect").assertIsDisplayed()
-            val review = pages.review(local.nearview.core.InvitationPreview(
+            val review = pages.review(local.nearview.core.InvitationPreview("macos",
                 listOf("workstation.local", "fd12::3"), 49514u, code, 1u), code.reversed(), true, {}) {}
             capture(review, 320, 660, "large-review")
             val session = Proxy.newProxyInstance(javaClass.classLoader, arrayOf(SessionInterface::class.java)) { _, _, _ ->
@@ -908,10 +915,10 @@ class PreviewTest {
             val panels = Panels(page, { emptyList() }) { _, _ -> fail("Unexpected save") }
             panels.audio(true, false, 67) { value, _ -> muted = value }
             capture(page.root, 320, 620, "large-audio")
-            page.root.button("Mute Mac audio").performClick()
+            page.root.button("Mute host audio").performClick()
             assertTrue(muted)
             panels.audioOff()
-            assertTrue(page.root.nodes().filterIsInstance<TextView>().any { it.text.toString() == "No Mac audio" })
+            assertTrue(page.root.nodes().filterIsInstance<TextView>().any { it.text.toString() == "No host audio" })
             panels.back()
             panels.list()
             page.root.button("Add macro").performClick()
@@ -983,14 +990,14 @@ class PreviewTest {
             capture(review, 390, 910, "peer-review")
             assertTrue(selected.isEmpty())
             review.button("Direct only").performClick()
-            review.button("Mac matches · Request pairing").performClick()
+            review.button("Codes match · Request pairing").performClick()
             assertEquals("direct_only", selected)
             val origins = listOf("https://one.invalid", "https://two.invalid")
             val prefilled = pages.reviewDirect(code, code.reversed(), {}, origins) { selected = it }
             assertEquals(origins.joinToString("\n"), prefilled.nodes().filterIsInstance<EditText>().single().text.toString())
             assertTrue(prefilled.button("Test Relays").isEnabled)
             assertEquals("direct_only", selected)
-            prefilled.button("Mac matches · Request pairing").performClick()
+            prefilled.button("Codes match · Request pairing").performClick()
             assertEquals(origins.joinToString("\n"), selected)
             selected = "direct_only"
             val relay = pages.relay("auto", {}) { selected = it }

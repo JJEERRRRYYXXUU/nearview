@@ -25,9 +25,12 @@ private struct Engine: PeerEngine {
         try Key(PeerKey.restore(seed: data))
     }
     func preview(_ code: String) throws -> PeerOffer {
-        let detail = try peerPreview(code: code)
+        let detail: PeerPreview
+        do { detail = try peerPreview(code: code) }
+        catch ViewerError.Expired { throw Fault.stale }
         return try PeerOffer(
-            pin: Fingerprint(detail.fingerprint), expires: detail.expires, code: code, hasLAN: detail.lan, customRelays: detail.customRelays)
+            pin: Fingerprint(detail.fingerprint), expires: detail.expires, code: code, hasLAN: detail.lan,
+            customRelays: detail.customRelays, hostPlatform: HostPlatform(rawValue: detail.hostPlatform) ?? .unknown)
     }
     func target(_ saved: String) throws -> PeerTarget {
         let peer = try peerTarget(saved: saved)
@@ -50,6 +53,12 @@ private final class Key: PeerSecret {
     func listen(for target: PeerTarget, policy: String) throws -> any DirectListener {
         guard try Engine().target(target.record) == target else { throw Fault.unauthorized }
         return try Listener(key.host(policy: policy, allowed: target.record), peer: target.pin)
+    }
+    func listen(for target: PeerTarget, on route: LAN) throws -> any DirectListener {
+        guard let prefix = route.directPrefix, LAN.interfaces().contains(route),
+              try Engine().target(target.record) == target else { throw Fault.unauthorized }
+        let node = try key.localHost(allowed: target.record, address: route.address, prefix: prefix)
+        return Listener(node, peer: target.pin)
     }
     func connect(to target: PeerTarget, policy: String) throws -> any DirectTransport {
         guard try Engine().target(target.record) == target else { throw Fault.unauthorized }
@@ -75,6 +84,7 @@ private final class PairingNode: PairingEndpoint {
         guard target.pin == offer.pin else { throw Fault.unauthorized }
         return target
     }
+    func stopAccepting() { node.stopAdmission() }
     func shutdown() { node.shutdown() }
 }
 
@@ -100,7 +110,18 @@ private final class Listener: DirectListener, @unchecked Sendable {
         monitor.pathUpdateHandler = { [weak node] _ in node?.notifyNetworkChange() }
         monitor.start(queue: DispatchQueue(label: "nearview.host.path"))
     }
-    func accept() throws -> any DirectTransport { try Channel(node.accept(), peer: peer) }
+    func setViewers(_ targets: [PeerTarget]) throws {
+        for target in targets where try Engine().target(target.record) != target { throw Fault.unauthorized }
+        try node.setViewers(records: targets.map(\.record))
+    }
+    func liveEnrollment() throws -> any PairingEndpoint {
+        try PairingNode(node.liveEnrollment())
+    }
+    func accept() throws -> any DirectTransport {
+        let io = try node.accept()
+        let credential = io.authenticatedPeer()
+        return try Channel(io, peer: Fingerprint(credential.fingerprint))
+    }
     func stopAdmission() {
         monitor.cancel()
         node.stopAdmission()

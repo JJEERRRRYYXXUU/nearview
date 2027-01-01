@@ -164,7 +164,7 @@ struct DevBar: View {
                 .frame(minWidth: 40, minHeight: 44).frame(maxWidth: .infinity)
                 .background(fill, in: RoundedRectangle(cornerRadius: 9))
                 .padding(.horizontal, 2).contentShape(.rect)
-        }.accessibilityLabel(name).accessibilityHint("Sends this key to the Mac.")
+        }.accessibilityLabel(name).accessibilityHint("Sends this key to the host.")
             .accessibilityShowsLargeContentViewer()
     }
     @ViewBuilder private var basics: some View {
@@ -215,7 +215,7 @@ struct DevBar: View {
         ForEach(library.items) { item in
             let short = compact || typeSize >= .xxLarge
             key(library.displayTitle(item, abbreviated: short)) { input.run(item) }
-                .accessibilityLabel(item.name).accessibilityHint("Runs this macro on the Mac.")
+                .accessibilityLabel(item.name).accessibilityHint("Runs this macro on the host.")
         }
     }
     private func strip<Content: View>(@ViewBuilder content: () -> Content) -> some View {

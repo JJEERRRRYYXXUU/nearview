@@ -20,7 +20,7 @@ import Testing
 @testable import TransportCore
 @testable import Verification
 
-private struct CoreVectors: Decodable {
+struct CoreVectors: Decodable {
     struct Frame: Decodable {
         let kind: UInt8, session: UInt64, id: UInt64, body: String, hex: String
         let min, max: Int
@@ -304,6 +304,37 @@ extension VerificationTests {
     }
 
     #if os(macOS) && NEARVIEW_NATIVE_PEER
+    /// Send only an expired public golden vector, never a live pairing code,
+    /// to the Android camera decoder in the cross-platform build.
+    @Test @MainActor func sharedDarkHostCardForAndroid() throws {
+        let vectors = try CoreVectors.read()
+        let value = try #require(vectors.peerV3.valid.first).valid + "?host_platform=windows"
+        let content = HostCodeCard(code: value).frame(width: 538).padding(18)
+            .background(NearviewStyle.studioCanvas).environment(\.colorScheme, .dark)
+        let renderer = ImageRenderer(content: content)
+        renderer.scale = 2
+        let image = try #require(renderer.cgImage)
+        let decoded = try #require(PairingQR.read(CIImage(cgImage: image)))
+        try #require(decoded == value)
+        let preview = try peerPreviewAt(code: decoded, now: vectors.peerV3.now)
+        #expect(preview.hostPlatform == "windows" && preview.fingerprint == vectors.peerV3.fingerprint)
+        guard let path = ProcessInfo.processInfo.environment["NEARVIEW_TEST_QR"] else { return }
+        let output = URL(fileURLWithPath: path).standardizedFileURL
+        let root = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
+            .deletingLastPathComponent().appendingPathComponent(".build")
+        try #require(output.deletingLastPathComponent().path == root.path && output.lastPathComponent.hasPrefix("qr-test."))
+        let w = image.width, h = image.height
+        let gray = try #require(CGContext(data: nil, width: w, height: h, bitsPerComponent: 8, bytesPerRow: w,
+                                         space: CGColorSpaceCreateDeviceGray(), bitmapInfo: CGImageAlphaInfo.none.rawValue))
+        gray.draw(image, in: CGRect(x: 0, y: 0, width: w, height: h))
+        var frame = Data()
+        for value in [w, h] {
+            withUnsafeBytes(of: UInt32(value).bigEndian) { frame.append(contentsOf: $0) }
+        }
+        frame.append(Data(bytes: try #require(gray.data), count: w * h))
+        try frame.write(to: output, options: .atomic)
+    }
+
     @Test @MainActor func sharedDenseRelayCodePrefillsReviewWithoutEnrollment() throws {
         let key = try vectorBytes(CoreVectors.read().peerV3.publicKey)
         let engine = try #require(NativePeers.engine)

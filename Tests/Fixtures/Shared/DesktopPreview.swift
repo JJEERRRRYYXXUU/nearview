@@ -12,7 +12,8 @@ public struct ThemePreview<Content: View>: View {
     public var body: some View {
         if Preview.enabled {
             content.environment(\.colorScheme, dark ? .dark : .light)
-                .allowsHitTesting(Preview.session && CommandLine.arguments.contains("--local-clicks"))
+                .allowsHitTesting(Preview.session && CommandLine.arguments.contains("--local-clicks")
+                                  || Preview.studio && CommandLine.arguments.contains("--device-actions"))
                 .transaction { if dark { $0.disablesAnimations = true } }
                 .onReceive(NotificationCenter.default.publisher(for: Notification.Name("NearviewFixtureTheme"))) { n in
                     dark = (n.object as? String) != "light"
@@ -26,6 +27,7 @@ public struct ThemePreview<Content: View>: View {
 /// Writes only this app's own SwiftUI content in a synthetic preview process.
 @MainActor public enum Preview {
     nonisolated static let relayProbes = Locked(0)
+    nonisolated static let invitation = String(repeating: "unusable-fixture-code-", count: 7)
     static var studio: Bool { enabled && CommandLine.arguments.contains("--studio") }
     static var ready: Bool { studio && CommandLine.arguments.contains("--ready") }
     static var missing: Bool { studio && CommandLine.arguments.contains("--missing") }
@@ -89,6 +91,11 @@ public struct ThemePreview<Content: View>: View {
                   picker.height >= 9, toggle.maxY + 28 < left.maxY else { exit(61) }
             _ = box(session ? "stop" : "startsharing", in: right)
             _ = box("pairdevice", in: right)
+            if studio && !ready && !session && !retry {
+                _ = box("nodevicespaired", in: right)
+                guard !lines.contains(where: { $0.0.contains("remove") || $0.0.contains("verifyid") })
+                else { exit(84) }
+            }
             _ = box("screen", in: CGRect(x: 356, y: 418, width: 328, height: 36))
             print("Visible picker", picker.integral, "between selector and toggle", name)
         } else if ready && !CommandLine.arguments.contains("--single") {
@@ -98,9 +105,9 @@ public struct ThemePreview<Content: View>: View {
             _ = box("wifi", in: right)
             let one = box("connect", in: left), two = box("connect", in: right)
             guard abs(one.midY - two.midY) < 4 else { exit(61) }
-            print("Two visible saved Mac cards with aligned Connect actions", name)
+            print("Two visible saved computer cards with aligned Connect actions", name)
         } else {
-            _ = box(ready ? "connect" : "pairmac", in: frame.insetBy(dx: 16, dy: 16))
+            _ = box(ready ? "connect" : "paircomputer", in: frame.insetBy(dx: 16, dy: 16))
         }
     }
 
@@ -164,7 +171,7 @@ public struct ThemePreview<Content: View>: View {
         print("Dispatched fixture window click", label)
     }
 
-    private static func click(_ center: NSPoint, in window: NSWindow) async {
+    static func click(_ center: NSPoint, in window: NSWindow) async {
         func event(_ type: NSEvent.EventType) -> NSEvent {
             NSEvent.mouseEvent(
                 with: type, location: center, modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime,
@@ -316,6 +323,7 @@ private final class StudioSecret: PeerSecret {
     let pin = try! Fingerprint(String(repeating: "7A0C", count: 8))
     func pairing(host: Bool, policy: String) throws -> any PairingEndpoint { StudioEndpoint(pin: pin) }
     func listen(for target: PeerTarget, policy: String) throws -> any DirectListener { throw Fault.unsupported }
+    func listen(for target: PeerTarget, on route: LAN) throws -> any DirectListener { throw Fault.unsupported }
     func connect(to target: PeerTarget, policy: String) throws -> any DirectTransport { throw Fault.unsupported }
 }
 
@@ -332,7 +340,7 @@ private final class StudioEndpoint: PairingEndpoint {
     init(pin: Fingerprint) { self.pin = pin }
     func issue() throws -> PeerOffer {
         PeerOffer(pin: pin, expires: UInt64(Date().timeIntervalSince1970) + 120,
-                  code: String(repeating: "unusable-fixture-code-", count: 7), hasLAN: false)
+                  code: Preview.invitation, hasLAN: false)
     }
     func request() throws -> any PeerApproval {
         if CommandLine.arguments.contains("--approval") { return StudioApproval() }
@@ -351,6 +359,10 @@ extension Preview {
         if paired {
             try vault.pair(engine.target("fixture-peer"), using: engine)
             try vault.rememberPolicy("auto")
+            if role == .host && CommandLine.arguments.contains("--multi") {
+                _ = try vault.addViewer(DeviceIdentity.ephemeral().pin, target: nil, kind: .android, using: engine)
+                _ = try vault.addViewer(DeviceIdentity.ephemeral().pin, target: nil, kind: .computer, using: engine)
+            }
             if role == .mac && !CommandLine.arguments.contains("--single") {
                 let local = Pairing(.mac, vault: vault)
                 local.load()

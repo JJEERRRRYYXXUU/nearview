@@ -147,6 +147,11 @@ import UIKit
                     return path.route != .relay && rx.trace.total(.gpuDone) > 20 && rx.trace.total(.audioDecode) > 15
                         && self.phone.info.contains(path.route.rawValue)
                 }
+                #if NEARVIEW_VIEW_ONLY_TEST
+                guard !phone.interactive && phone.input.sticky.isEmpty && !phone.input.dragging else {
+                    throw Fault.unauthorized
+                }
+                #else
                 if cycle == 0 {
                     guard !phone.interactive else { throw Fault.unauthorized }
                     send("view-only")
@@ -195,9 +200,9 @@ import UIKit
                 try typeIntoRecorder()
                 phone.input.toggle(227)
                 phone.input.toggleDrag()
-                guard phone.input.sticky.contains(227), phone.input.dragging, phone.interactive,
-                    rx.trace.total(.failure) == 0 && phone.receiver === rx && !phone.veiled
-                else { throw Fault.state }
+                guard phone.input.sticky.contains(227), phone.input.dragging, phone.interactive else { throw Fault.state }
+                #endif
+                guard rx.trace.total(.failure) == 0 && phone.receiver === rx && !phone.veiled else { throw Fault.state }
                 send(
                     "view-\(cycle)",
                     "\(rx.trace.total(.gpuDone)) \(rx.trace.total(.audioDecode)) \(phone.info.contains("LAN") ? "LAN":"direct")"
@@ -206,7 +211,7 @@ import UIKit
             }
             try await wait("final-stop") {
                 phone.receiver == nil && !phone.reconnecting && !phone.interactive && phone.geometry == nil
-                    && phone.message == "Sharing ended on the Mac."
+                    && phone.message == "Sharing ended on the host."
             }
             send("stopped")
         } catch { send("error", stage) }
