@@ -1,6 +1,6 @@
 # Nearview for Android
 
-This experimental viewer connects to an attended Mac or [Windows PC](../WindowsHost/README.md) over authenticated iroh. The Mac also supports the older private LAN and overlay protocols. The app uses Kotlin, Jetpack Compose Material 3 and Android views with minimum API 28 and target API 35. The [Rust core](../../Core/nearview-core/README.md) owns transport, enrollment, grants and input. Android owns the display, sound, camera and local key protection. A debug-signed preview is available with the [private v0.3.0 release](../../README.md#android-preview). Build it locally with the steps below. Signing keys and APKs stay out of source control.
+This experimental viewer connects to an attended Mac or [Windows PC](../WindowsHost/README.md) over authenticated iroh. The Mac also supports the older private LAN and overlay protocols. The app uses Kotlin, Jetpack Compose Material 3 and Android views with minimum API 28 and target API 35. The [Rust core](../../Core/nearview-core/README.md) owns transport, enrollment, grants and input. Android owns the display, sound, camera and local key protection. Install the [signed v0.5.0 APK](https://github.com/JJEERRRRYYXXUU/nearview/releases/tag/v0.5.0) or build it locally with the steps below. The [older v0.3.0 preview](../../README.md#android-preview) used a different signing key. Signing keys and APKs stay out of source control.
 
 ## Check the sources without a device SDK
 

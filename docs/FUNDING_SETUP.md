@@ -14,4 +14,4 @@ You can also help by testing with a non-sensitive desktop. Include the device cl
 - Check the public profile while signed out. In each supported app, verify that only an explicit tap or click on **Support Nearview** opens the profile. Keep external sponsorship links and controls out of the iPhone and iPad targets in every region.
 - GitHub manages the repository's Sponsor button separately from the public profile. The button uses the funding file on the default branch and the **Settings → General → Features → Sponsorships** switch. See [GitHub’s setup guide](https://docs.github.com/en/repositories/managing-your-repositorys-settings-and-features/customizing-your-repository/displaying-a-sponsor-button-in-your-repository). Keep unverified providers commented out.
 
-See [local installation](../README.md#install-the-development-build) for free-account options.
+See [local installation](../README.md#install-v050) for free-account options.

@@ -10,7 +10,7 @@ This is local experimental software. The Mac host is an unsandboxed foreground a
 
 Stop sharing, remove the affected viewer and keep any evidence private. Report the affected version and component, expected safety boundary, observed behavior and a minimal reproduction with synthetic data. Omit live codes, IP addresses, endpoint IDs, device names, keys, logs and screen recordings. Never put an exploit or personal data in a public issue or pull request.
 
-For this private checkout, contact the owner through your existing private collaboration channel. If you only have repository access, request a confidential contact in the private repository without disclosing the vulnerability. Once a public repository has enabled private reporting, use **Security → Report a vulnerability** if available. Coordinate disclosure and remediation with the maintainer before publishing details.
+If **Security → Report a vulnerability** is available on GitHub, use it to send a private report. Otherwise, contact the maintainer privately or open an issue asking for a confidential contact method. Leave all vulnerability details out of that issue. Coordinate disclosure and remediation with the maintainer before publishing details.
 
 ## Windows PC host
 

@@ -1,10 +1,11 @@
 name: Nearview CI
 
-# Tags use the same jobs through release.yml. Run them once per revision event.
+# Legacy private releases reuse these jobs via workflow_call.
 on:
   push:
     branches: ['**']
   pull_request:
+  workflow_dispatch:
   workflow_call:
     inputs:
       revision:
@@ -59,7 +60,7 @@ jobs:
           apk=Apps/AndroidViewer/app/build/outputs/apk/debug/app-debug.apk
           echo "sha=$(sha256sum "$apk" | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        if: inputs.tag != '' || (github.event_name == 'push' && github.ref == 'refs/heads/main')
+        if: inputs.tag != '' || github.ref == 'refs/heads/main'
         with:
           name: verified-android
           path: Apps/AndroidViewer/app/build/outputs/apk/debug/app-debug.apk
@@ -141,14 +142,14 @@ jobs:
         run: python3 -B Scripts/check-compatibility.py
       - name: Stage only the verified native dependency
         id: framework
-        if: inputs.tag != '' || (github.event_name == 'push' && github.ref == 'refs/heads/main')
+        if: inputs.tag != '' || github.ref == 'refs/heads/main'
         run: |
           set -euo pipefail
           file="$RUNNER_TEMP/nearview-apple.tar"
           COPYFILE_DISABLE=1 tar -cf "$file" -C .build apple
           echo "sha=$(shasum -a 256 "$file" | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        if: inputs.tag != '' || (github.event_name == 'push' && github.ref == 'refs/heads/main')
+        if: inputs.tag != '' || github.ref == 'refs/heads/main'
         with:
           name: verified-apple
           path: ${{ runner.temp }}/nearview-apple.tar
@@ -157,9 +158,9 @@ jobs:
           overwrite: true
 
   packages:
-    name: Assemble and inspect seven private artifacts
+    name: Verify app packages, checksums and archived feed
     needs: [apple, android]
-    if: inputs.tag != '' || (github.event_name == 'push' && github.ref == 'refs/heads/main')
+    if: inputs.tag != '' || github.ref == 'refs/heads/main'
     runs-on: macos-latest
     timeout-minutes: 35
     outputs:
@@ -189,19 +190,22 @@ jobs:
           printf '%s  %s\n' "$NATIVE_SHA" nearview-apple.tar "$APK_SHA" app-debug.apk | shasum -a 256 -c -
           tar -xf nearview-apple.tar -C ..
           cd ../..
-          tag=$(python3 -c 'import json; print("v" + json.load(open("altstore-source.json"))["apps"][0]["versions"][0]["version"])')
+          tag=$(sed -nE 's/^[[:space:]]*versionName = "([0-9]+\.[0-9]+\.[0-9]+)"$/v\1/p' Apps/AndroidViewer/app/build.gradle.kts)
+          feed_tag=$(python3 -c 'import json; print("v" + json.load(open("altstore-source.json"))["apps"][0]["versions"][0]["version"])')
+          test -n "$tag"
           args=(--apk .build/incoming/app-debug.apk --verified-apk-sha256 "$APK_SHA")
           if [[ -z "$RELEASE_TAG" ]]; then
             args+=(--preflight)
           else
             test "$tag" = "$RELEASE_TAG"
+            test "$tag" = "$feed_tag"
           fi
           python3 -B Scripts/release.py "$tag" "${args[@]}"
-          if cmp -s altstore-source.json .build/distribution/altstore-source.json; then
+          if [[ "$tag" == "$feed_tag" ]] && cmp -s altstore-source.json .build/distribution/altstore-source.json; then
             NEARVIEW_IPA=".build/distribution/NearviewPhone-$tag-unsigned.ipa" \
               python3 -B -m unittest discover -s Scripts -p 'test_altstore.py'
           else
-            test -z "$RELEASE_TAG" # Only a main rehearsal can report a size change.
+            test -z "$RELEASE_TAG" # A source-only Apple build has no published feed entry.
           fi
           git diff --exit-code
           echo "sha=$(shasum -a 256 .build/distribution/SHA256SUMS.txt | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"

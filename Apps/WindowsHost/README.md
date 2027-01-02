@@ -4,8 +4,8 @@ Share one display with one trusted viewer from an attended Windows 10 or 11 x64 
 
 ## Install and pair
 
-1. Sign in to GitHub with repository access. Under **Actions → Windows host** choose a successful `v0.5-dev` run at the revision you intend to test. Download `nearview-host-windows.zip`. Verify the SHA-256 against the packaging step with `Get-FileHash .\nearview-host-windows.zip`. Extract the archive to a new folder.
-2. Open `nearview-host-windows.exe`. This is an unsigned development build. If policy blocks it, review and build the source or ask the device administrator. Keep SmartScreen and firewall protection enabled. Allow only the network profile you intend to use.
+1. Download `NearviewHost-Windows-v0.5.0.zip` and `SHA256SUMS.txt` from [Nearview v0.5.0](https://github.com/JJEERRRRYYXXUU/nearview/releases/tag/v0.5.0). Compare `Get-FileHash -Algorithm SHA256 .\NearviewHost-Windows-v0.5.0.zip` with the ZIP entry in the checksum list. Extract the archive to a new folder.
+2. Open `nearview-host-windows.exe`. The executable is unsigned. If policy blocks it, review and build the source or ask the device administrator. Keep SmartScreen and firewall protection enabled. Allow only the network profile you intend to use.
 3. Check the preview. **Allow display switching** and **Share audio** are off initially. Audio includes other applications playing through the default output. You can turn it off during a share. Stop and start a new share to enable it again. Close sensitive windows and silence notifications. Choose the connection policy before pairing.
 4. Click **+ Pair Device**. Scan with Nearview on a phone or tablet, or use **Copy Code** and **Paste Code** over a trusted channel. Each invitation works once for two minutes. Compare both fingerprints on the two devices. Approve only the expected device. Clear any copied invitation from clipboard history. Repeat to add other viewers.
 5. Choose **Start Sharing** and select **Connect** under **Saved Computers** on the viewer. The first connection starts in **View Only**. To permit input for this viewer, choose **Control → Allow Control** at the PC. The viewer can pause and resume within the grant. Use **View Only** to revoke it or **Stop** to end the share.
@@ -38,7 +38,7 @@ cargo build --locked --release --bin nearview-host-windows
 .\target\release\nearview-host-windows.exe
 ```
 
-The [private build workflow](../../.github/workflows/windows-host.yml) uses the static C runtime, collects license texts and checks the native x64 GUI ZIP. The [inventory](../../docs/WINDOWS_LICENSES.md) includes build tools and alternate targets. No browser runtime is required.
+The [Windows build workflow](https://github.com/JJEERRRRYYXXUU/nearview/actions/workflows/windows-host.yml?query=branch%3Amain) uses the static C runtime, collects license texts and checks the native x64 GUI ZIP. The [inventory](../../docs/WINDOWS_LICENSES.md) includes build tools and alternate targets. No browser runtime is required.
 
 ## Hardware acceptance
 

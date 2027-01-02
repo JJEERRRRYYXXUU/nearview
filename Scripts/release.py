@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Build and inspect a private Nearview release, without credentials or publication."""
+"""Build and inspect Nearview packages without credentials or publication."""
 
 import argparse
 import hashlib
@@ -13,7 +13,7 @@ import sys
 import tempfile
 import zipfile
 
-from altstore import ROOT, SOURCE_FILE, TAG, require, read_ipa, require_v3, validate
+from altstore import ROOT, SOURCE_FILE, TAG, require, read_ipa, require_v3, validate, version_key
 from privacy_audit import artifact, tracked
 
 BUILD = ROOT / ".build"
@@ -129,6 +129,32 @@ def verify_apk(apk, verified_digest):
                         "Missing native Android peer transport")
 
 
+def newer_than_feed(tag):
+    current = json.loads(SOURCE_FILE.read_text())
+    validate(current)
+    return version_key({"version": tag[1:]}) > version_key(current["apps"][0]["versions"][0])
+
+
+def verify_feed(manifest, ipa, tag, preflight):
+    source = json.loads(manifest.read_text())
+    if preflight and newer_than_feed(tag):
+        # Source-only Apple releases don't publish an IPA or a new feed entry.
+        require(manifest.read_bytes() == SOURCE_FILE.read_bytes(), "Archived feed changed")
+        read_ipa(ipa, tag)
+        return
+    require(source["apps"][0]["versions"][0]["version"] == tag[1:], "Release must be newest in feed")
+    validate(source, ipa, tag)
+    if preflight:
+        tracked_source = json.loads(SOURCE_FILE.read_text())
+        entry = tracked_source["apps"][0]["versions"][0]
+        if entry["size"] != ipa.stat().st_size:
+            print(f"::warning::Update the feed before tagging. Hosted IPA size = {ipa.stat().st_size}")
+            entry["size"] = ipa.stat().st_size
+        require(source == tracked_source, "Feed metadata drift")
+    else:
+        require(manifest.read_bytes() == SOURCE_FILE.read_bytes(), "Release source differs from tracked source")
+
+
 def verify(folder, tag, preflight=False, verified_digest=None):
     manifest = folder / SOURCE_FILE.name
     ipa = folder / f"NearviewPhone-{tag}-unsigned.ipa"
@@ -144,22 +170,8 @@ def verify(folder, tag, preflight=False, verified_digest=None):
     gradle = (ROOT / "Apps/AndroidViewer/app/build.gradle.kts").read_text()
     require(f'versionName = "{tag[1:]}"' in gradle, "Tag differs from Android version")
     verify_apk(apk, verified_digest)
-    # validate -> read_ipa inspects all IPA members before reading app metadata.
     require(icon.read_bytes()[:8] == b"\x89PNG\r\n\x1a\n", "Missing source icon")
-    source = json.loads(manifest.read_text())
-    require(source["apps"][0]["versions"][0]["version"] == tag[1:], "Release must be newest in feed")
-    validate(source, ipa, tag)
-    if preflight:
-        # An Xcode change can change the byte count. Compare all other metadata
-        # before tagging, without updating the checkout or publishing anything.
-        tracked_source = json.loads(SOURCE_FILE.read_text())
-        entry = tracked_source["apps"][0]["versions"][0]
-        if entry["size"] != ipa.stat().st_size:
-            print(f"::warning::Update the feed before tagging. Hosted IPA size = {ipa.stat().st_size}")
-            entry["size"] = ipa.stat().st_size
-        require(source == tracked_source, "Feed metadata drift")
-    else:
-        require(manifest.read_bytes() == SOURCE_FILE.read_bytes(), "Release source differs from tracked source")
+    verify_feed(manifest, ipa, tag, preflight)
     for path, product in archives.items():
         with zipfile.ZipFile(path) as archive:
             require(not archive.comment and all(item.filename.startswith(f"{product}.app/Contents/")
@@ -204,8 +216,11 @@ def main():
         if args.phone_only:
             return
         feed = output / SOURCE_FILE.name
-        command(sys.executable, "-B", "Scripts/update-altstore-source.py",
-                "--ipa", ipa, "--tag", args.tag, "--output", feed)
+        if args.preflight and newer_than_feed(args.tag):
+            shutil.copyfile(SOURCE_FILE, feed)
+        else:
+            command(sys.executable, "-B", "Scripts/update-altstore-source.py",
+                    "--ipa", ipa, "--tag", args.tag, "--output", feed)
         if not args.preflight:
             require(feed.read_bytes() == SOURCE_FILE.read_bytes(), "Update the tracked feed before tagging")
         command("xcrun", "swift", "Scripts/SourceIcon.swift", output / "Nearview.png")

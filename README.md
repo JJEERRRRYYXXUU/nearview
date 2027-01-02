@@ -1,29 +1,31 @@
 # Nearview
 
-**Nearview v0.5-dev** lets you view and control a Mac or Windows PC from an iPhone, iPad, Android phone or tablet, or another Mac. A Mac can share one window or display. A Windows PC shares one display. Both hosts use the Rust [nearview-core](Core/nearview-core/README.md) and iroh 1.7.0 for authenticated QUIC with end-to-end encryption.
+**Nearview v0.5.0** lets you view and control a Mac or Windows PC from an iPhone, iPad, Android phone or tablet, or another Mac. A Mac can share one window or display. A Windows PC shares one display. Both hosts use the Rust [nearview-core](Core/nearview-core/README.md) and iroh 1.7.0 for authenticated QUIC with end-to-end encryption.
 
-This repository is private while we validate the development builds. The latest private release is [v0.3.0](#install-v030). The [Windows host](Apps/WindowsHost/README.md) is new. Test it with a harmless desktop first.
+Pair each viewer with a single QR scan. In Trackpad mode, use one to four fingers for gestures tailored to the host. A two-finger pinch zooms the remote app in paced steps. You can also choose local zoom.
 
 Every share is attended. The host starts sharing, keeps a floating **Stop** button visible and decides locally whether to allow control. Every new share starts **View Only**.
 
-[Install the development build](#install-the-development-build) · [First cellular session](#first-cellular-session) · [Build from source](#run-locally) · [Private release](https://github.com/JJEERRRRYYXXUU/nearview/releases/tag/v0.3.0)
+[Install v0.5.0](#install-v050) · [First cellular session](#first-cellular-session) · [Build from source](#run-locally) · [Releases](https://github.com/JJEERRRRYYXXUU/nearview/releases) · [Support Nearview](#support-nearview)
 
 <!-- Demo slot: docs/media/nearview-cellular-audio.mp4. Replace this comment with a reviewed 10–15 second recording, at most 1920 px on the long edge. -->
 
 [Roadmap](ROADMAP.md) · [Architecture](ARCHITECTURE.md) · [Wire protocol](PROTOCOL.md) · [Security](SECURITY.md) · [Benchmarks](BENCHMARKS.md) · [Contributing](CONTRIBUTING.md)
 
-## Install the development build
+## Install v0.5.0
 
-A paid Apple Developer Program membership is optional for local development. Sign in with repository access. For downloads, choose a successful `v0.5-dev` push and check the revision and SHA-256 in the workflow before running a build. Artifacts expire. Build from source if the download is unavailable.
+Download the file for your device and `SHA256SUMS.txt` from [Nearview v0.5.0](https://github.com/JJEERRRRYYXXUU/nearview/releases/tag/v0.5.0). Compare the file’s SHA-256 with its entry before opening it. You can build the Apple apps locally in Xcode with a free Apple Account.
 
 | Device | How to start |
 | --- | --- |
-| Windows 10 or 11 x64 host | Download `nearview-host-windows.zip` from [Windows host runs](https://github.com/JJEERRRRYYXXUU/nearview/actions/workflows/windows-host.yml?query=branch%3Av0.5-dev). Extract it and launch `nearview-host-windows.exe` as a standard user. See [hardware requirements and Cargo build](Apps/WindowsHost/README.md). |
-| Android phone or tablet | Download `NearviewAndroid-debug.apk` from [Nearview CI](https://github.com/JJEERRRRYYXXUU/nearview/actions/workflows/ci.yml?query=branch%3Av0.5-dev). This single test APK includes arm64-v8a and x86_64. Use `adb install -r NearviewAndroid-debug.apk`. Different debug keys can prevent updates. Read the [signing and installation guide](Apps/AndroidViewer/README.md#release-builds) before replacing an existing install. |
+| Windows 10 or 11 x64 host | Extract `NearviewHost-Windows-v0.5.0.zip` to its own folder. Run `nearview-host-windows.exe` as a standard user. See [hardware requirements and setup](Apps/WindowsHost/README.md). |
+| Android phone or tablet | Install `NearviewAndroid-v0.5.0-signed.apk` on Android 9 or later. The APK includes arm64-v8a and x86_64 and requests only Camera and Internet. Read the [signing and installation guide](Apps/AndroidViewer/README.md#release-builds) before replacing a debug build. |
 | Apple Silicon Mac host or viewer | Use Xcode on macOS 14 or later. [Build the shared framework](TESTING.md#shared-core-and-android), then run **NearviewHost** or **NearviewMac** on My Mac from [the Xcode project](Nearview.xcodeproj). See [Mac setup](#mac-host-and-viewer). |
 | iPhone or iPad | Use the same framework and a free Apple Account in Xcode. Choose your Personal Team, a unique local bundle ID and **NearviewPhone**. [Run on a paired device](#physical-iphone-setup). Free provisioning requires rebuilding about every seven days. |
 
-Windows development builds are unsigned. Mac downloads are not notarized. Keep operating system protections enabled. If Gatekeeper blocks a Mac archive, verify the source and build locally in Xcode. For a trusted, verified app, review the per-app exception in **System Settings → Privacy & Security**. Never disable Gatekeeper globally.
+The Windows executable is unsigned. Keep SmartScreen and firewall protection enabled. If your computer blocks the app, review the source or ask your administrator. For a first session, share a display with no personal information.
+
+For the latest source builds, check [Windows host runs on main](https://github.com/JJEERRRRYYXXUU/nearview/actions/workflows/windows-host.yml?query=branch%3Amain) and [Apple and Android runs on main](https://github.com/JJEERRRRYYXXUU/nearview/actions/workflows/ci.yml?query=branch%3Amain). The [v0.3.0 prerelease](#install-v030) has separate installation instructions for older Apple archives and the Android preview.
 
 ## First cellular session
 
@@ -99,7 +101,7 @@ Nearview is free and open source under the [Apache License 2.0](LICENSE). All fe
 
 ## Install v0.3.0
 
-Sign in with an account that has access to the [private v0.3.0 release](https://github.com/JJEERRRRYYXXUU/nearview/releases/tag/v0.3.0). Download the files for one tag and `SHA256SUMS.txt`. In the download folder run `shasum -a 256 -c SHA256SUMS.txt` with all listed files present. For a single file, compare its `shasum -a 256` output with the corresponding entry before opening.
+The [v0.3.0 prerelease](https://github.com/JJEERRRRYYXXUU/nearview/releases/tag/v0.3.0) includes the following older packages. Download the files for that tag and its `SHA256SUMS.txt`. In the download folder run `shasum -a 256 -c SHA256SUMS.txt` with all listed files present. For a single file, compare its `shasum -a 256` output with the corresponding entry before opening.
 
 ### Mac archives
 
@@ -109,7 +111,7 @@ On Apple Silicon with macOS 14 or later, expand `NearviewHost-v0.3.0-macos.zip` 
 
 Use iOS 17.4 or later. The `NearviewPhone-v0.3.0-unsigned.ipa` requires signing on installation. Set up [AltStore Classic](https://faq.altstore.io/altstore-classic/how-to-install-altstore-macos) with its AltServer or [SideStore](https://docs.sidestore.io/) first. Transfer the verified IPA to Files, open **My Apps → +** in the installer, select the IPA and follow its signing and refresh instructions. Enable Developer Mode if required. Allow Local Network access to connect and Camera only for QR scanning.
 
-For source installs, the [v2 feed](https://raw.githubusercontent.com/JJEERRRRYYXXUU/nearview/main/altstore-source.json) points to the same private release assets. **GitHub requires access to both the feed and the downloads.** A normal anonymous installer cannot fetch them. Use the verified file import above unless your client can access both URLs. Never put a GitHub token in a source URL. With authenticated access, add that feed under **Browse → Sources → +** in AltStore Classic or via [SideStore’s Add an AltSource](https://docs.sidestore.io/docs/advanced/url-schema), review Nearview’s permissions and select Install. Each release includes its own matching JSON for inspection. See [how packages and permissions are verified](TESTING.md#private-release-rehearsal).
+The [AltStore feed](https://raw.githubusercontent.com/JJEERRRRYYXXUU/nearview/main/altstore-source.json) lists the v0.3.0 and v0.2.0 iPhone archives. You can add it under **Browse → Sources → +** in AltStore Classic or via [SideStore’s Add an AltSource](https://docs.sidestore.io/docs/advanced/url-schema). Review Nearview’s permissions before installing. For the current iPhone and iPad version, [use Xcode](#physical-iphone-setup).
 
 ### Android preview
 

@@ -6,10 +6,11 @@ import os
 from pathlib import Path
 import tempfile
 import unittest
+from unittest.mock import patch
 from zipfile import ZipFile
 
 from altstore import SOURCE_FILE, require_v3, verify_mobile_content
-from release import archive_app, checksums, verify, verify_apk
+from release import archive_app, checksums, verify, verify_apk, verify_feed
 
 
 class ReleaseTests(unittest.TestCase):
@@ -26,6 +27,23 @@ class ReleaseTests(unittest.TestCase):
         self.assertEqual([v["version"] for v in app["versions"]], [number, "0.2.0"])
         self.assertEqual(app["versions"][1]["size"], 3836508)
         self.assertIn("/v0.2.0/NearviewPhone-v0.2.0-unsigned.ipa", app["versions"][1]["downloadURL"])
+
+    def test_source_only_preflight_checks_new_ipa_and_requires_unchanged_feed(self):
+        feed = self.folder / SOURCE_FILE.name
+        feed.write_bytes(SOURCE_FILE.read_bytes())
+        ipa = self.folder / "NearviewPhone-v0.5.0-unsigned.ipa"
+        with patch("release.read_ipa") as read:
+            verify_feed(feed, ipa, "v0.5.0", preflight=True)
+            read.assert_called_once_with(ipa, "v0.5.0")
+        feed.write_bytes(SOURCE_FILE.read_bytes() + b"\n")
+        with self.assertRaisesRegex(ValueError, "Archived feed changed"):
+            verify_feed(feed, ipa, "v0.5.0", preflight=True)
+
+    def test_source_only_build_cannot_publish_or_rehearse_an_older_version(self):
+        ipa = self.folder / "NearviewPhone-v0.5.0-unsigned.ipa"
+        for tag, preflight in [("v0.5.0", False), ("v0.2.0", True)]:
+            with self.assertRaisesRegex(ValueError, "Release must be newest"):
+                verify_feed(SOURCE_FILE, ipa, tag, preflight)
 
     def test_phone_has_no_desktop_funding_entry(self):
         verify_mobile_content(b"Contact support or connect to a computer")

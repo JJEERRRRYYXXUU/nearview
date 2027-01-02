@@ -383,9 +383,15 @@ Follow the [Android release checks](Apps/AndroidViewer/README.md#release-builds)
 
 Run `python3 Scripts/handoff.py` in the reviewed Git checkout when the index matches the working tree and there are no untracked project files. It checks the source inventory, extracts a fresh copy, verifies the benchmark report, reruns Python tests, rebuilds the lab and both Mac apps and checks their signatures before replacing `.build/handoff/Nearview-v0.5-dev-source.zip`. Verify with `(cd .build/handoff && shasum -a 256 -c Nearview-v0.5-dev-source.zip.sha256)`. The local source ZIP includes the checked wrapper and Cargo lockfile. Its isolated rebuild covers the Apple tools. Run the shared checks separately. The ZIP omits toolchains, private traces, reports, signing records, build products and Git history.
 
+## Public release checks
+
+The [Windows workflow](.github/workflows/windows-host.yml) builds and verifies the x64 ZIP. The [Apple and Android workflow](.github/workflows/ci.yml) verifies the mobile packages and Mac apps. Both support manual runs on `main`. Confirm the commit on both runs before downloading the Windows ZIP. Compare the downloaded ZIP with the workflow digest and run `python3 -B Scripts/check-windows-zip.py` with its path.
+
+For v0.5.0, publish the verified Windows ZIP, the locally signed Android Release APK and their SHA-256 manifest. Keep the signing files local. Check the APK signature and permissions, then verify the downloaded release files against the manifest. Apple users build this version from source. The AltStore feed continues to list the older unsigned iPhone archives.
+
 ## Private release rehearsal
 
-Use the [release workflow](.github/workflows/release.yml) for an annotated version tag on main. Both tag pushes and manual runs require a private repository, a tag that points into main history and an exact marketing version. A checkout with full history is required for the compatibility checks. Only the publication job has repository write permission. GitHub supplies the default token. Release builds need no Apple certificate, provisioning profile, team setting or custom secret. The Android runner creates a disposable debug key.
+The [legacy release workflow](.github/workflows/release.yml) handles the earlier seven-file distribution format and stays disabled on public repositories. Both tag pushes and manual runs require a private repository, a tag that points into main history and an exact marketing version. A checkout with full history is required for the compatibility checks. Only the publication job has repository write permission. GitHub supplies the default token. Release builds need no Apple certificate, provisioning profile, team setting or custom secret. The Android runner creates a disposable debug key.
 
 For a new version, update the generated project and its version checks. From the repository root, use empty output directories and a UTC release date. The [source generator](Scripts/update-altstore-source.py) takes the bundle version, build, minimum OS, permissions and size from the actual unsigned IPA. Its [AltStore v2 metadata](https://faq.altstore.io/developers/make-a-source) lists every usage description and requires an empty entitlement set. A signature, entitlement section, extra app, profile, unexpected library or missing hardware decoder symbol fails verification.
 
@@ -401,9 +407,9 @@ NEARVIEW_IPA="$ipa" python3 -B -m unittest discover -s Scripts -p 'test_altstore
 python3 -B Scripts/release.py "$tag" --out .build/rehearsal
 ```
 
-To reproduce an existing entry, omit the date and description. Different Xcode versions can produce different sizes. Main CI rehearses all four packages with `--preflight` and reports any hosted byte-count difference. Reconcile that value before tagging. Preflight leaves the checked-in feed unchanged. A tag build must match it byte for byte, including the prior versions.
+To reproduce an existing entry, omit the date and description. Different Xcode versions can produce different sizes. Main CI checks all four packages with `--preflight` using the current app version. When it is newer than the feed, CI verifies the unsigned IPA and the archived feed separately. For a matching version, CI reports any hosted byte-count difference. Preflight leaves the checked-in feed unchanged. A legacy publication build must match it byte for byte, including the prior versions.
 
-The [CI workflow](.github/workflows/ci.yml) runs the Android and Apple checks in parallel. Android uses an installed 27.x NDK and installs missing SDK components only when necessary. Its result includes the SHA-256 of the verified standard APK. Apple builds all three native slices before resolving the Swift package, requires the live v3 tests and checks legacy interop. Packaging verifies the incoming hashes from both jobs. Only an annotated tag on the private repository can publish. Tag pushes and manual runs reuse the same gate at the resolved commit.
+The [CI workflow](.github/workflows/ci.yml) runs the Android and Apple checks in parallel. Android uses an installed 27.x NDK and installs missing SDK components only when necessary. Its result includes the SHA-256 of the verified standard APK. Apple builds all three native slices before resolving the Swift package, requires the live v3 tests and checks legacy interop. Packaging verifies the incoming hashes from both jobs. The legacy publisher requires an annotated tag and a private repository.
 
 The release has seven files. The checksum list covers the unsigned phone IPA, both ad-hoc Mac ZIPs, the debug-signed preview APK, the source JSON and the PNG. The publisher compares the downloaded list with the one produced by the build, then checks every download. For an independent check, use the matching revision with the Android SDK, NDK 27.x and Rust toolchain available. The verifier also needs the generated bindings from `bash Scripts/generate-uniffi-bindings.sh` or the shared check above.
 
@@ -413,4 +419,4 @@ python3 -B Scripts/release.py "$tag" --verify --out .build/download
 (cd .build/download && shasum -a 256 -c SHA256SUMS.txt)
 ```
 
-See [installation](README.md#install-v030) for private source access and the file import alternative. The package checks establish the hardware requirement in the device build. Actual hardware-use readback needs a connected iPhone.
+See [v0.3.0 installation](README.md#install-v030) for the archived feed and file import options. The package checks establish the hardware requirement in the device build. Actual hardware-use readback needs a connected iPhone.

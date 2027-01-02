@@ -1,6 +1,6 @@
 # Nearview roadmap
 
-Nearview prioritizes readable text, responsive input and predictable control of an attended desktop. v0.3.0 is the private release for Mac, iPhone and the Android preview. The active branch is v0.4-dev. Future platform targets remain plans. Each new client needs to preserve the [pairing and input safeguards](SECURITY.md) and report comparable [measurements](BENCHMARKS.md).
+Nearview prioritizes readable text, responsive input and predictable control of an attended desktop. [v0.5.0](README.md#install-v050) adds a Windows host, signed Android downloads and multi-touch Trackpad gestures. The default branch is `main`. Future platform targets remain plans. Each new client needs to preserve the [pairing and input safeguards](SECURITY.md) and report comparable [measurements](BENCHMARKS.md).
 
 ## v0.1 · Released baseline
 
@@ -22,7 +22,7 @@ The [loopback trials](BENCHMARKS.md#v02-audio-text-and-idle-video) and [Simulato
 
 ## v0.3 · No-VPN mobile connections
 
-The private release connects the Mac host, iPhone and Android viewer through [iroh 1.7.0](Core/nearview-core/README.md). Each platform keeps its own identity. [Pairing v3](PROTOCOL.md#endpoint-pairing-and-transport-v3) is separate from the existing LAN and overlay modes. The [Android viewer](Apps/AndroidViewer/README.md) targets API 35 and supports API 28 and newer. The owner confirmed cellular audio, responsiveness and app-switch reconnect on [a physical iPhone](HUMAN_CHECKPOINTS.md#v03-cellular-with-vpn-off).
+The v0.3.0 prerelease connects the Mac host, iPhone and Android viewer through [iroh 1.7.0](Core/nearview-core/README.md). Each platform keeps its own identity. [Pairing v3](PROTOCOL.md#endpoint-pairing-and-transport-v3) is separate from the existing LAN and overlay modes. The [Android viewer](Apps/AndroidViewer/README.md) targets API 35 and supports API 28 and newer. The owner confirmed cellular audio, responsiveness and app-switch reconnect on [a physical iPhone](HUMAN_CHECKPOINTS.md#v03-cellular-with-vpn-off).
 
 | Implemented and exercised locally | Evidence still needed |
 |---|---|
@@ -47,7 +47,7 @@ Complete the [owner checks](HUMAN_CHECKPOINTS.md#v03-cellular-with-vpn-off) befo
 
 The [owner checklist](HUMAN_CHECKPOINTS.md#v04-live-displays-relays-and-mobile-input) separates generated integration checks from device evidence. Continue supporting v0.1–v0.3 with one source and their existing pairing formats.
 
-## v0.5 development · Windows host
+## v0.5 · Windows host and mobile Trackpad
 
 The [Windows PC host](Apps/WindowsHost/README.md) uses DXGI Desktop Duplication, Media Foundation, WASAPI and locally approved SendInput. Validate mixed-DPI displays, graphics drivers, security prompts and held-input release on physical Windows 10 and 11 systems. A Windows viewer and virtual display integration remain future work.
 
@@ -56,7 +56,7 @@ The target is eight host and viewer combinations. Each cell shows the planned fi
 | Host ↓ / Viewer → | iOS | Android | Mac | Windows PC |
 | --- | --- | --- | --- | --- |
 | Mac | v0.1 | v0.3 | v0.1 | Planned |
-| Windows PC | v0.5-dev | v0.5-dev | v0.5-dev | Planned |
+| Windows PC | v0.5 | v0.5 | v0.5 | Planned |
 
 ## v1.0 · Native polish and physical benchmarks
 

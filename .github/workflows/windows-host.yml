@@ -2,9 +2,9 @@ name: Windows host
 
 on:
   push:
-    branches: [v0.5-dev]
+    branches: [main, v0.5-dev]
   pull_request:
-    branches: [v0.5-dev]
+    branches: [main, v0.5-dev]
   workflow_dispatch:
 
 permissions:
