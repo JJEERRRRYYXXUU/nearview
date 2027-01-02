@@ -93,7 +93,9 @@ See the [hardware results and methods](BENCHMARKS.md#physical-iphone-18-pro-max-
 
 ## Support Nearview
 
-Nearview is free and open source under the [Apache License 2.0](LICENSE). There are no paid features. The first **$99/year** in community support goes toward Apple Developer Program enrollment so we can offer notarized macOS downloads and one-tap iPhone and iPad TestFlight installs without weekly Xcode rebuilds. These are funding goals. [Check funding status and setup](docs/FUNDING_SETUP.md#support-nearview).
+[Support Nearview on GitHub Sponsors](https://github.com/sponsors/JJEERRRRYYXXUU) with a one-time or monthly contribution. Our first **US$99/year** goes toward [Apple Developer Program](https://developer.apple.com/programs/whats-included/) membership. Our goal is to offer notarized macOS builds and one-tap TestFlight installs on iPhone and iPad.
+
+Nearview is free and open source under the [Apache License 2.0](LICENSE). All features are available without sponsoring. [How funding helps](docs/FUNDING_SETUP.md#support-nearview).
 
 ## Install v0.3.0
 
