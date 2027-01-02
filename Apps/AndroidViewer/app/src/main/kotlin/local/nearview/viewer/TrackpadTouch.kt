@@ -8,16 +8,18 @@ import local.nearview.core.PadContacts
 import local.nearview.core.PadEffect
 import local.nearview.core.PadFrame
 
+// Inspect only the existing Trackpad v1 operation tag. The shared recognizer
+// owns gesture selection, scale, cadence and the wire format.
+private val PadEffect.Send.trackpadTag: Int?
+    get() = if (payload.size >= 3 && payload[0].toInt() == 7 && payload[1].toInt() == 1)
+        payload[2].toInt() else null
+
 /** Presentation only. Never decode or dispatch host actions here. */
 internal class TrackpadCue(val title: String, val tactile: Boolean = false) {
     companion object {
-        // Labels for the existing Trackpad v1 packet tags. New versions
-        // remain usable without guessing at their meaning or logging input.
         fun sent(effect: PadEffect.Send, host: HostPlatform): TrackpadCue? {
-            val bytes = effect.payload
-            if (bytes.size < 3 || bytes[0].toInt() != 7 || bytes[1].toInt() != 1) return null
             val mac = host == HostPlatform.MACOS
-            return when (bytes[2].toInt()) {
+            return when (effect.trackpadTag) {
                 1 -> TrackpadCue("Scroll")
                 2 -> TrackpadCue("Zoom")
                 3 -> TrackpadCue("Right-click", true)
@@ -49,6 +51,7 @@ internal class TrackpadTouch {
     private var sampled = 0L
     private var moving = false
     private var locked = false
+    private var remotePinch = false
     val count get() = ids.countOneBits()
     val active get() = ids != 0
     var confirmed = false
@@ -84,6 +87,7 @@ internal class TrackpadTouch {
         sampled = landed
         moving = false
         locked = false
+        remotePinch = false
         return List(e.pointerCount) { i ->
             val id = e.getPointerId(i)
             ids = ids or (1 shl id)
@@ -94,6 +98,7 @@ internal class TrackpadTouch {
     }
 
     fun sample(e: MotionEvent, density: Double, contacts: PadContacts): PadFrame? {
+        val previous = sampled
         sampled = e.eventTime
         val lifting = e.actionMasked != MotionEvent.ACTION_MOVE
         // Some drivers deliver the only displacement on POINTER_UP. Resolve
@@ -117,8 +122,20 @@ internal class TrackpadTouch {
                     hypot(e.getX(i) - startX[id], e.getY(i) - startY[id]) <= slop
                 }) return null
         }
-        val points = List(count) { MobilePoint(e.getX(it) / density, e.getY(it) / density) }
-        val result = contacts.update(points, sampled / 1000.0)
+        // Android can extrapolate the current pair past the measured span
+        // at a reversal. For a locked remote pinch prefer the last complete
+        // historical pair if it is fresh. Never replay a batch as a burst.
+        val history = if (remotePinch) e.historySize - 1 else -1
+        val time = if (history >= 0) e.getHistoricalEventTime(history) else 0L
+        val useHistory = history >= 0 && time > previous && sampled - time in 0L..16L
+        val points = List(count) { i ->
+            if (useHistory) MobilePoint(e.getHistoricalX(i, history) / density, e.getHistoricalY(i, history) / density)
+            else MobilePoint(e.getX(i) / density, e.getY(i) / density)
+        }
+        val result = contacts.update(points, (if (useHistory) time else sampled) / 1000.0)
+        if (!moving && count == 2) {
+            remotePinch = result.effects.any { it is PadEffect.Send && it.trackpadTag == 2 }
+        }
         if (result.effects.isNotEmpty() || result.needsFrame) {
             moving = true
             // Plain cursor motion can always upgrade. A drag or desktop

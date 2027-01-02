@@ -31,14 +31,14 @@ private final class ParityMouse: InputInjector {
     let reads = Locked([UInt64]())
     let clamped = Locked(false), ranOnMain = Locked(false), absolute = Locked(false)
     let keys = Locked([Bool]())
-    let scrolled = Locked(CGPoint.zero), zoomKeys = Locked([Bool]())
+    let scrolled = Locked(CGPoint.zero), zoomSteps = Locked([Bool]())
     func apply(_ event: Injection) -> Bool {
         if Thread.isMainThread { ranOnMain.withLock { $0 = true } }
         if case .move(let x, _) = event, !clamped.snapshot { position.withLock { $0 += x } }
         if case .absolute = event { absolute.withLock { $0 = true } }
         if case .key(225, let down) = event { keys.withLock { $0.append(down) } }
         if case .scroll(let x, let y) = event { scrolled.withLock { $0.x += x; $0.y += y } }
-        if case .key(46, let down) = event { zoomKeys.withLock { $0.append(down) } }
+        if case .appZoom(let increase) = event { zoomSteps.withLock { $0.append(increase) } }
         return true
     }
     func cursor(through: UInt32) -> CursorSample? {
@@ -347,10 +347,10 @@ extension VerificationTests {
         if approve {
             try await until("parity final move and trackpad") {
                 sink.position.snapshot == Double(ticks) && sink.scrolled.snapshot == CGPoint(x: 60, y: 300)
-                    && sink.zoomKeys.snapshot == [true, false, true, false]
+                    && sink.zoomSteps.snapshot == [true, true]
             }
         } else {
-            #expect(sink.scrolled.snapshot == .zero && sink.zoomKeys.snapshot.isEmpty)
+            #expect(sink.scrolled.snapshot == .zero && sink.zoomSteps.snapshot.isEmpty)
         }
         try await until("parity drain") { publisher.pending == 0 && tx.total(.videoIdle) > 0 }
         let syncs = channel.syncs.snapshot, sizes = channel.pictureBytes.snapshot

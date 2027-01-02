@@ -177,6 +177,7 @@ pub enum PadOperation {
     Pixels { x: f64, y: f64 },
     Wheel { x: i32, y: i32 },
     MacNotificationCenter,
+    MacZoom { increase: bool },
 }
 impl From<Operation> for PadOperation {
     fn from(op: Operation) -> Self {
@@ -186,6 +187,7 @@ impl From<Operation> for PadOperation {
             Operation::Pixels(x, y) => Self::Pixels { x, y },
             Operation::Wheel(x, y) => Self::Wheel { x, y },
             Operation::MacNotificationCenter => Self::MacNotificationCenter,
+            Operation::MacZoom(increase) => Self::MacZoom { increase },
         }
     }
 }

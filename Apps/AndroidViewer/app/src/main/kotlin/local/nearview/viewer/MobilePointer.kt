@@ -541,6 +541,9 @@ internal class MobilePointer(
                         if (sent && host != null) TrackpadCue.sent(effect, host)?.let(feedback)
                         else feedback(TrackpadCue("Gesture unavailable"))
                     }
+                    // A rejected edge invalidates the recognizer as well.
+                    // Never let a scheduled frame resume a partial gesture.
+                    if (!sent) return cancelPad()
                 }
                 is PadEffect.Move -> moveCursor(input, effect.x, effect.y, effect.elapsedMs)
                 is PadEffect.LocalZoom -> {

@@ -349,6 +349,12 @@ The [codec and mapper](Core/nearview-core/src/trackpad.rs) require version 1, th
 
 A continuous operation opens once. Only a matching continuation or termination can advance it. Final scale, rate and scroll fields must be zero. Merge compatible adjacent changes with bounded addition, keeping momentum separate and the newest pinch rate. Never combine opposite pinch directions or cross an edge. Flush pending motion before discrete input. The 25-byte pointer datagram and its reliable repair fence still order drag travel against down and up.
 
+Android and Apple viewers measure pinch from the last transmitted span in logical points, with an 8-point floor. They round the natural log of the ratio in millionths, limit each update to ±115000 and retain movements below 4000 until they accumulate or cancel. Changed samples are at least 1/60 second apart. A reversal needs further movement of at least 4000 units over at least 1/30 second of touch samples. Repeated spans and display refreshes cannot confirm a reversal. A lift or cancellation sends the terminal phase immediately and discards unsent movement.
+
+Receivers accept the original wire range above and limit each contribution to ±115000. One step costs 115000 units. The mapper retains at most one step of pending movement and limits net travel to six steps in either direction. Only a new sample can trigger a step, at least 110 ms after the previous one on the host clock. A gap over 250 ms clears fractional movement. Lift, cancellation and revocation clear the gesture without resetting the cooldown.
+
+Mac app zoom uses Command on the equals or minus key events directly, with no separate modifier or scroll events. Windows sends one 120-unit wheel detent between tracked Ctrl down and up edges. Both native injectors drop a step within 100 ms of the last completed shortcut, even if delivery stalls. Neither schedules a later replay.
+
 The per-grant mapper stages the entire sequence against a held-input ledger. The host checks the lease again at execution and records each actual press before posting. A failed post or authority cutoff releases outstanding controls and clears phase state. A switcher cancellation sends Escape before lifting the modifier when the grant remains valid. A revoked session can only release held input.
 
 ## Cross-platform viewers

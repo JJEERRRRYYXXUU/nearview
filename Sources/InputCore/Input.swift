@@ -108,6 +108,7 @@ public enum Injection: Equatable {
     case move(Double, Double)
     case scroll(Double, Double)
     case notificationCenter
+    case appZoom(increase: Bool)
     public var isPress: Bool {
         switch self {
         case .key(_, true), .button(_, true): return true

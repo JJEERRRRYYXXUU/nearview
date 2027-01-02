@@ -52,6 +52,10 @@ android {
     if (providers.gradleProperty("networkCallback").orNull == "true") {
         sourceSets["debug"].manifest.srcFile("src/callback/AndroidManifest.xml")
     }
+    signingConfigs.getByName("debug") {
+        enableV2Signing = true
+        enableV3Signing = true
+    }
     val localRelease = localSigning?.let { config ->
         signingConfigs.create("localRelease") {
             storeFile = rootDir.resolve(config.secret("storeFile")).canonicalFile.also {

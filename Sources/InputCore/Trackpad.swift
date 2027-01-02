@@ -129,6 +129,7 @@ final class TrackpadTranslator {
                 return .button(button, down)
             case .pixels(let x, let y): return .scroll(x, y)
             case .macNotificationCenter: return .notificationCenter
+            case .macZoom(let increase): return .appZoom(increase: increase)
             case .wheel: throw Fault.unsupported
             }
         }

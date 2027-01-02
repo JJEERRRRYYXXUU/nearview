@@ -6,6 +6,7 @@ use nearview_core::{
     wire::{Kind, Packet},
     Error,
 };
+use std::time::{Duration, Instant};
 fn chord(keys: &[u16]) -> Vec<Operation> {
     keys.iter()
         .map(|&k| Edge(Key(k), true))
@@ -115,18 +116,17 @@ fn fixed_point_scroll_zoom_and_bounded_coalescing() {
     assert!(m.apply(Macos, pinch(95_000, Began)).unwrap().is_empty());
     assert_eq!(
         m.apply(Macos, pinch(21_000, Changed)).unwrap(),
-        chord(&[227, 46])
+        [MacZoom(true)]
     );
-    assert_eq!(
-        m.apply(Macos, pinch(-490_000, Changed)).unwrap(),
-        chord(&[227, 45]).repeat(2)
-    );
+    assert!(m.apply(Macos, pinch(-490_000, Changed)).unwrap().is_empty());
     m.apply(Macos, pinch(0, Ended)).unwrap();
     assert!(m.apply(Macos, pinch(-95_000, Began)).unwrap().is_empty());
     m.apply(Macos, pinch(0, Cancelled)).unwrap();
+    let mut m = Mapper::default();
+    assert!(m.apply(Windows, pinch(32_000, Began)).unwrap().is_empty());
     assert_eq!(
-        m.apply(Windows, pinch(32_000, Began)).unwrap(),
-        [Edge(Key(224), true), Wheel(0, 32), Edge(Key(224), false)]
+        m.apply(Windows, pinch(83_000, Changed)).unwrap(),
+        [Edge(Key(224), true), Wheel(0, 120), Edge(Key(224), false)]
     );
     assert!(m.held().is_empty());
 }
@@ -429,7 +429,7 @@ fn closely_spaced_pinch_starts_from_motion_and_limits_first_step() {
     };
     let mut mapper = Mapper::default();
     let ops = mapper.apply(Macos, *g).unwrap();
-    assert_eq!(ops, chord(&[227, 46]).repeat(2));
+    assert_eq!(ops, [MacZoom(true)]);
     assert!(mapper.held().is_empty());
 }
 
@@ -463,16 +463,18 @@ fn momentum_and_pinch_cannot_borrow_a_keyboard_modifier() {
 fn long_pinch_bounds_travel_reverses_and_rearms_on_lift() {
     for platform in [Macos, Windows, Linux] {
         let mut m = Mapper::default();
+        let mut now = Instant::now();
         for end in [Ended, Cancelled] {
             let mut units = 0;
             for i in 0..120 {
                 let phase = if i == 0 { Began } else { Changed };
-                let ops = m.apply(platform, pinch(495_000, phase)).unwrap();
+                now += Duration::from_nanos(8_333_333);
+                let ops = m.apply_at(platform, pinch(495_000, phase), now).unwrap();
                 for op in ops {
                     match op {
-                        Edge(Key(46), true) => units += 120,
+                        MacZoom(true) | Edge(Key(46), true) => units += 120,
                         Wheel(0, n) => {
-                            assert!((1..=240).contains(&n));
+                            assert_eq!(n, 120);
                             units += n;
                         }
                         _ => {}
@@ -485,18 +487,248 @@ fn long_pinch_bounds_travel_reverses_and_rearms_on_lift() {
             // fractional travel in the opposite direction.
             let mut back = Vec::new();
             for _ in 0..12 {
-                back.extend(m.apply(platform, pinch(-10_000, Changed)).unwrap());
+                now += Duration::from_millis(10);
+                back.extend(m.apply_at(platform, pinch(-10_000, Changed), now).unwrap());
             }
-            if platform == Windows {
-                assert_eq!(back.iter().filter(|&&op| op == Wheel(0, -10)).count(), 12);
-            } else {
-                assert_eq!(
-                    back,
-                    chord(&[if platform == Macos { 227 } else { 224 }, 45])
-                );
+            assert_eq!(back, zoom_step(platform, false));
+            assert!(m.apply_at(platform, pinch(0, end), now).unwrap().is_empty());
+            assert!(!m.active() && m.held().is_empty());
+            now += Duration::from_millis(120);
+        }
+    }
+}
+
+fn zoom_step(host: nearview_core::pairing::HostPlatform, increase: bool) -> Vec<Operation> {
+    match host {
+        Macos => vec![MacZoom(increase)],
+        Windows => vec![
+            Edge(Key(224), true),
+            Wheel(0, if increase { 120 } else { -120 }),
+            Edge(Key(224), false),
+        ],
+        Linux => chord(&[224, if increase { 46 } else { 45 }]),
+        Unknown => unreachable!(),
+    }
+}
+
+#[test]
+fn pinch_storm_120_hz_is_paced_on_both_hosts_and_never_borrows_a_modifier() {
+    for host in [Macos, Windows] {
+        for period in [1, 17, 200] {
+            let start = Instant::now();
+            let mut m = Mapper::default();
+            let mut times = Vec::new();
+            for i in 0..200 {
+                let now = start + Duration::from_nanos(i * 1_000_000_000 / 120);
+                let positive = (i / period) % 2 == 0;
+                let g = TrackpadPinch {
+                    scale_delta: if positive { 500_000 } else { -500_000 },
+                    velocity: if positive { 32_000 } else { -32_000 },
+                    phase: if i == 0 { Began } else { Changed },
+                };
+                let wire = g.encode().unwrap();
+                let ops = m
+                    .apply_at(host, Trackpad::decode(&wire).unwrap(), now)
+                    .unwrap();
+                if !ops.is_empty() {
+                    assert_eq!(ops, zoom_step(host, positive));
+                    times.push(now);
+                }
+                assert!(m.held().is_empty());
+                // Float fields cannot reach this integer wire format.
+                for bad in [i32::MIN, -500_001, 500_001, i32::MAX] {
+                    assert_eq!(
+                        m.apply_at(host, pinch(bad, Changed), now),
+                        Err(Error::Malformed)
+                    );
+                    let mut malformed = wire.clone();
+                    malformed[4..8].copy_from_slice(&bad.to_be_bytes());
+                    assert_eq!(Trackpad::decode(&malformed), Err(Error::Malformed));
+                }
             }
-            assert!(m.apply(platform, pinch(0, end)).unwrap().is_empty());
+            assert!(times
+                .windows(2)
+                .all(|w| w[1] - w[0] >= Duration::from_millis(110)));
+            assert!((1..=16).contains(&times.len()));
+            match period {
+                1 => assert_eq!(times.len(), 1),
+                200 => assert_eq!(times.len(), 6),
+                _ => assert!(times.len() >= 8),
+            }
+            assert!(m
+                .apply_at(host, pinch(0, Ended), start + Duration::from_secs(2))
+                .unwrap()
+                .is_empty());
             assert!(!m.active() && m.held().is_empty());
         }
+    }
+}
+
+#[test]
+fn pinch_cooldown_survives_rapid_edges_and_clears_residual_on_idle_or_cutoff() {
+    for host in [Macos, Windows] {
+        for terminal in [Ended, Cancelled] {
+            let mut m = Mapper::default();
+            let epoch = Instant::now();
+            let at = |ms| epoch + Duration::from_millis(ms);
+            let plus = zoom_step(host, true);
+            assert_eq!(
+                m.apply_at(host, pinch(500_000, Began), at(0)).unwrap(),
+                plus
+            );
+            for i in 0..200 {
+                assert!(m
+                    .apply_at(host, pinch(500_000, Changed), at(i / 2))
+                    .unwrap()
+                    .is_empty());
+                assert!(m
+                    .apply_at(host, pinch(0, terminal), at(i / 2))
+                    .unwrap()
+                    .is_empty());
+                assert!(m
+                    .apply_at(host, pinch(115_000, Began), at(i / 2))
+                    .unwrap()
+                    .is_empty());
+                assert!(m.held().is_empty());
+            }
+            assert!(m.clear(Cutoff::Pause).is_empty());
+            assert!(m
+                .apply_at(host, pinch(115_000, Began), at(109))
+                .unwrap()
+                .is_empty());
+            assert!(m
+                .apply_at(host, pinch(0, terminal), at(109))
+                .unwrap()
+                .is_empty());
+            assert!(m
+                .apply_at(host, pinch(100_000, Began), at(110))
+                .unwrap()
+                .is_empty());
+            assert_eq!(
+                m.apply_at(host, pinch(15_000, Changed), at(110)).unwrap(),
+                plus
+            );
+            assert!(m
+                .apply_at(host, pinch(110_000, Changed), at(220))
+                .unwrap()
+                .is_empty());
+            assert!(m
+                .apply_at(host, pinch(5_000, Changed), at(471))
+                .unwrap()
+                .is_empty());
+            assert!(m
+                .apply_at(host, pinch(0, terminal), at(473))
+                .unwrap()
+                .is_empty());
+            assert_eq!(
+                m.apply_at(host, pinch(0, Changed), at(500)),
+                Err(Error::State)
+            );
+            assert!(m
+                .apply_at(host, pinch(110_000, Began), at(600))
+                .unwrap()
+                .is_empty());
+            assert!(m
+                .apply_at(host, pinch(0, terminal), at(610))
+                .unwrap()
+                .is_empty());
+            assert!(!m.active() && m.held().is_empty());
+        }
+    }
+}
+
+#[test]
+fn pinch_sampler_coalesces_at_sixty_hz_and_discards_reversals_and_stale_frames() {
+    let mut r = Recognizer::default();
+    let pair = |span| pts(2, 0., 0., span);
+    r.begin(&pair(100.), 0., Options::default());
+    let begin = r.update(&pair(108.), 0.02);
+    assert_eq!(
+        begin,
+        [Effect::Remote(TrackpadPinch {
+            scale_delta: 76_961,
+            velocity: 3848,
+            phase: Began
+        })]
+    );
+    assert!(r.update(&pair(109.), 0.025).is_empty());
+    assert!(r.update(&pair(110.), 0.03).is_empty());
+    assert!(r.needs_frame());
+    assert!(r.frame(0.035).is_empty());
+    assert_eq!(
+        r.frame(0.04),
+        [Effect::Remote(TrackpadPinch {
+            scale_delta: 18_349,
+            velocity: 917,
+            phase: Changed
+        })]
+    );
+    for i in 1..=200 {
+        let now = 0.04 + f64::from(i) / 120.;
+        let span = if i % 2 == 0 { 110.1 } else { 65. };
+        assert!(r.update(&pair(span), now).is_empty());
+        assert!(r.frame(now + 0.001).is_empty());
+    }
+    assert!(!r.needs_frame());
+    assert!(r.update(&pair(107.), 1.72).is_empty());
+    assert!(!r.needs_frame());
+    assert!(r.frame(1.98).is_empty());
+    assert!(!r.needs_frame());
+    assert_eq!(r.end(2.), [Effect::Remote(pinch(0, Ended))]);
+    assert!(r.frame(2.1).is_empty());
+}
+
+#[test]
+fn pinch_turn_requires_new_movement_not_a_display_tick_or_repeated_span() {
+    let mut r = Recognizer::default();
+    let pair = |span| pts(2, 0., 0., span);
+    r.begin(&pair(100.), 0., Options::default());
+    assert_eq!(r.update(&pair(132.), 0.02).len(), 1);
+    // A batched device can report one side of a spike for several frames.
+    for i in 1..=200 {
+        let now = 0.02 + f64::from(i) / 60.;
+        let span = if (i + 2) % 6 < 4 { 80. } else { 132. };
+        assert!(r.update(&pair(span), now).is_empty());
+        assert!(r.frame(now + 0.012).is_empty());
+    }
+    assert!(r.update(&pair(124.), 3.4).is_empty());
+    assert!(r.frame(3.45).is_empty());
+    assert!(!r.needs_frame());
+    // Sustained travel back through the previous span still zooms out.
+    assert!(r.update(&pair(132.), 3.455).is_empty());
+    assert!(r.update(&pair(124.), 3.46).is_empty());
+    assert_eq!(
+        r.update(&pair(106.), 3.50),
+        [Effect::Remote(TrackpadPinch {
+            phase: Changed,
+            scale_delta: -115_000,
+            velocity: -1150,
+        })]
+    );
+    assert_eq!(r.end(3.52), [Effect::Remote(pinch(0, Ended))]);
+    assert!(r.frame(3.9).is_empty() && !r.needs_frame());
+}
+
+#[test]
+fn nonfinite_contacts_cancel_once_without_leaking_scroll_or_stale_scale() {
+    for bad in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY, f64::MAX] {
+        let mut r = Recognizer::default();
+        r.begin(&pts(2, 0., 0., 80.), 0., Options::default());
+        assert_eq!(
+            r.update(&pts(2, 0., 0., 180.), 0.01),
+            [Effect::Remote(TrackpadPinch {
+                scale_delta: 115_000,
+                velocity: 11_500,
+                phase: Began
+            })]
+        );
+        assert!(r.update(&pts(2, 0., 0., 184.), 0.014).is_empty());
+        assert!(r.needs_frame());
+        assert_eq!(
+            r.update(&pts(2, bad, 0., 80.), 0.015),
+            [Effect::Remote(pinch(0, Cancelled))]
+        );
+        assert!(!r.needs_frame() && r.cancel().is_empty() && r.frame(1.).is_empty());
+        assert!(r.end(1.1).is_empty());
     }
 }

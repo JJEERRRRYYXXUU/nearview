@@ -1,6 +1,6 @@
 //! Native adapters pass logical points, monotonic seconds and the complete
 //! set of contacts. A lift ends the chord. Ignore survivors until all lift.
-use super::{Direction, Phase, Trackpad};
+use super::{Direction, Phase, Trackpad, PINCH_IDLE, PINCH_STEP};
 use crate::viewport::Point;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
@@ -75,6 +75,15 @@ fn difference(a: Point, b: Point) -> Point {
 fn length(v: Point) -> f64 {
     v.x.hypot(v.y)
 }
+
+// Log ratios telescope. Measuring from the last *sent* span retains slow
+// movement, while reversals between two dispatches cancel out exactly.
+const PINCH_DEADZONE: i32 = 4_000;
+const PINCH_INTERVAL: f64 = 1. / 60.;
+fn pinch_delta(from: f64, to: f64) -> i32 {
+    let log_scale = (to.max(8.) / from.max(8.)).ln();
+    ((log_scale * 1e6).round() as i32).clamp(-PINCH_STEP, PINCH_STEP)
+}
 impl Sample {
     fn from(contacts: &[Point], time: f64) -> Option<Self> {
         if !(1..=4).contains(&contacts.len())
@@ -116,13 +125,21 @@ pub struct Recognizer {
     inertial_start: f64,
     pending: Option<Trackpad>,
     sent: f64,
+    pinch_base: f64,
+    pinch_direction: i32,
+    pinch_turn: Option<Sample>,
     step_x: f64,
     starts: Vec<Point>,
 }
 
 impl Recognizer {
     pub fn needs_frame(&self) -> bool {
-        self.mode == Lock::Momentum || self.pending.is_some()
+        self.mode == Lock::Momentum
+            || self.pending.is_some()
+            || (self.mode == Lock::Pinch
+                && !self.options.local_pinch
+                && self.pinch_turn.is_none()
+                && pinch_delta(self.pinch_base, self.last.span).abs() >= PINCH_DEADZONE)
     }
     pub fn begin(&mut self, points: &[Point], time: f64, options: Options) -> Vec<Effect> {
         let Some(s) = Sample::from(points, time) else {
@@ -189,6 +206,50 @@ impl Recognizer {
             },
             time,
         );
+    }
+    fn pinch(&mut self, out: &mut Vec<Effect>, sample: Sample, time: f64, began: bool) {
+        if time < sample.time {
+            return;
+        }
+        if time - sample.time > PINCH_IDLE.as_secs_f64() {
+            self.pinch_base = sample.span;
+            self.pinch_turn = None;
+            return;
+        }
+        if began || sample.time - self.last.time > PINCH_IDLE.as_secs_f64() {
+            self.pinch_base = self.last.span;
+            self.pinch_direction = 0;
+            self.pinch_turn = None;
+        }
+        let elapsed = time - if began { self.last.time } else { self.sent };
+        let scale_delta = pinch_delta(self.pinch_base, sample.span);
+        // Batched touch input can repeat one side of a spike for several
+        // display frames. Require fresh travel in the new direction over
+        // two sampling intervals. A display tick alone cannot confirm it.
+        if scale_delta.abs() >= PINCH_DEADZONE && self.pinch_direction == -scale_delta.signum() {
+            if pinch_delta(self.last.span, sample.span) * self.pinch_direction >= PINCH_DEADZONE {
+                self.pinch_turn = Some(sample);
+            }
+            let turn = self.pinch_turn.get_or_insert(sample);
+            if sample.time - turn.time + 1e-9 < 2. * PINCH_INTERVAL
+                || pinch_delta(turn.span, sample.span) * scale_delta.signum() < PINCH_DEADZONE
+            {
+                return;
+            }
+        }
+        self.pinch_turn = None;
+        if !began && (elapsed + 1e-9 < PINCH_INTERVAL || scale_delta.abs() < PINCH_DEADZONE) {
+            return;
+        }
+        let rate = f64::from(scale_delta) / (1000. * elapsed.clamp(0.004, 0.1));
+        out.push(Effect::Remote(Trackpad::TrackpadPinch {
+            scale_delta,
+            velocity: rate.round().clamp(-32_000., 32_000.) as i32,
+            phase: if began { Phase::Began } else { Phase::Changed },
+        }));
+        self.pinch_base = sample.span;
+        self.pinch_direction = scale_delta.signum();
+        self.sent = time;
     }
     pub fn update(&mut self, points: &[Point], time: f64) -> Vec<Effect> {
         use Effect::Remote;
@@ -286,30 +347,12 @@ impl Recognizer {
                 );
                 self.scroll(&mut out, d, phase, time);
             }
-            Pinch => {
-                let factor = (s.span.max(8.) / self.last.span.max(8.)).clamp(0.61, 1.64);
-                if self.options.local_pinch {
-                    out.push(Effect::LocalZoom {
-                        factor,
-                        focus: self.last.center,
-                        offset: d,
-                    })
-                } else {
-                    let scale_delta = (factor.ln() * 1e6).round() as i32;
-                    let velocity = (factor.ln() * 1000. / dt).clamp(-32000., 32000.).round() as i32;
-                    if fresh || scale_delta != 0 {
-                        self.emit(
-                            &mut out,
-                            TrackpadPinch {
-                                scale_delta,
-                                velocity,
-                                phase,
-                            },
-                            time,
-                        );
-                    }
-                }
-            }
+            Pinch if self.options.local_pinch => out.push(Effect::LocalZoom {
+                factor: (s.span.max(8.) / self.last.span.max(8.)).clamp(0.61, 1.64),
+                focus: self.last.center,
+                offset: d,
+            }),
+            Pinch => self.pinch(&mut out, s, time, fresh),
             Switch(_) if (s.center.x - self.step_x).abs() >= 48. => {
                 let dir = direction(s.center.x - self.step_x);
                 self.mode = Switch(dir);
@@ -374,6 +417,10 @@ impl Recognizer {
             return self.cancel();
         }
         let mut out = Vec::new();
+        if self.mode == Lock::Pinch && !self.options.local_pinch {
+            self.pinch(&mut out, self.last, time, false);
+            return out;
+        }
         if self.mode == Lock::Momentum && time > self.last.time {
             let dt = time - self.last.time;
             if dt > 0.1

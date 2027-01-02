@@ -3,6 +3,8 @@ package local.nearview.viewer
 import android.view.InputDevice
 import android.view.MotionEvent
 import java.lang.reflect.Proxy
+import java.nio.ByteBuffer
+import kotlin.math.abs
 import local.nearview.core.PadMapper
 import local.nearview.core.PadOperation
 import local.nearview.core.PadTap
@@ -20,13 +22,23 @@ class TrackpadTest {
     private class Pad(host: HostPlatform, density: Double = 2.0) : AutoCloseable {
         private val mapper = PadMapper(host.field)
         val ops = mutableListOf<PadOperation>()
+        val packets = mutableListOf<ByteArray>()
+        var rejectNext = false
         val sent = mutableListOf<String>()
         private val wire = Proxy.newProxyInstance(javaClass.classLoader, arrayOf(SessionInterface::class.java)) { _, m, args ->
             val name = m.name.substringBefore('-')
             if (name == "trackpadHost") return@newProxyInstance host.field
             sent += name
             when (name) {
-                "trackpadInput" -> ops += mapper.translate(args.last() as ByteArray)
+                "trackpadInput" -> {
+                    if (rejectNext) {
+                        rejectNext = false
+                        throw IllegalArgumentException("Rejected test frame")
+                    }
+                    val bytes = args.last() as ByteArray
+                    packets += bytes
+                    ops += mapper.translate(bytes)
+                }
                 "releaseHeld" -> ops += mapper.reset()
             }
             null
@@ -82,8 +94,164 @@ class TrackpadTest {
         fun downKeys() = ops.filterIsInstance<PadOperation.Key>().filter { it.down }.map { it.usage.toInt() }
         override fun close() {
             pointer.clear()
+            assertFalse("Gesture still active", mapper.active())
             assertTrue("Unreleased gesture", mapper.reset().isEmpty())
             mapper.close()
+        }
+    }
+
+    private data class Pinch(val phase: Int, val delta: Int, val velocity: Int)
+
+    private fun pinch(bytes: ByteArray): Pinch {
+        assertEquals(12, bytes.size)
+        assertArrayEquals(byteArrayOf(7, 1, 2), bytes.copyOf(3))
+        val b = ByteBuffer.wrap(bytes)
+        return Pinch(b.get(3).toInt(), b.getInt(4), b.getInt(8))
+    }
+
+    @Test fun pinchUsesTheAppleIncrementalLogScaleEvenAfterAStaggeredLanding() {
+        Pad(HostPlatform.MACOS).use { p ->
+            val f = p.touch
+            f.down(90, 200)
+            f.move(x = 10)
+            f.down(700, 200, after = 310)
+            // Same 1.08 and 110/108 vectors as the Swift and Rust checks.
+            f.move(spread = 48, after = 20)
+            f.move(x = 25, spread = 6, after = 5)
+            f.move(y = 35, spread = 6, after = 15)
+            f.reorder()
+            f.move(x = 40, after = 8)
+            f.lift()
+            f.move(x = 70, after = 20)
+            f.finish()
+            assertEquals(listOf(Pinch(1, 76_961, 3848), Pinch(2, 18_349, 917), Pinch(3, 0, 0)),
+                p.packets.map(::pinch))
+            assertTrue(p.ops.isEmpty())
+        }
+    }
+
+    @Test fun pinchAt120HzHasBoundedPacketsAndOneTerminalPhaseWithoutScroll() {
+        for (host in listOf(HostPlatform.MACOS, HostPlatform.WINDOWS)) {
+            for (cancel in listOf(false, true)) Pad(host, 4.0).use { p ->
+                val f = p.touch
+                f.down(150, 380)
+                f.down(370, 380, after = 310)
+                f.move(spread = 200, after = 20)
+                assertEquals(Pinch(1, 115_000, 5750), pinch(p.packets.single()))
+                var time = 0L
+                var previous = 0L
+                repeat(200) { i ->
+                    val interval = if (i % 3 == 2) 9L else 8L
+                    time += interval
+                    val before = p.packets.size
+                    f.move(y = if (i % 2 == 0) 28 else -28,
+                        spread = if (i / 20 % 2 == 0) 6 else -6, after = interval)
+                    if (p.packets.size != before) {
+                        assertEquals(before + 1, p.packets.size)
+                        assertTrue("pinch burst at $time", time - previous >= 17)
+                        val update = pinch(p.packets.last())
+                        assertEquals(2, update.phase)
+                        assertTrue(abs(update.delta) in 4000..115_000)
+                        assertTrue(abs(update.velocity) <= 32_000)
+                        previous = time
+                    }
+                }
+                assertTrue(p.packets.size in 40..101)
+                val count = p.packets.size
+                if (cancel) f.cancel() else f.finish()
+                p.pointer.cancelPad()
+                assertEquals(count + 1, p.packets.size)
+                assertEquals(Pinch(if (cancel) 4 else 3, 0, 0), pinch(p.packets.last()))
+                assertEquals(1, p.cues.count { it.title == "Zoom" })
+                assertTrue(p.ops.isNotEmpty())
+                assertTrue(p.ops.all { it is PadOperation.MacZoom ||
+                    it is PadOperation.Wheel && it.x == 0 && abs(it.y) == 120 ||
+                    it is PadOperation.Key && it.usage.toInt() == 224 })
+            }
+        }
+    }
+
+    @Test fun pinchUsesOneFreshPairFromAnAndroidMoveBatch() {
+        Pad(HostPlatform.MACOS, 4.0).use { p ->
+            var age = 0L
+            val f = Fingers { event ->
+                if (age > 0 && event.actionMasked == MotionEvent.ACTION_MOVE) {
+                    // A 132 dp historical span can be extrapolated to 148 dp
+                    // by Android while resampling a 120 Hz contact stream.
+                    val points = Array(2) { i ->
+                        MotionEvent.PointerCoords().also {
+                            event.getPointerCoords(i, it)
+                            it.x += if (i == 0) -32f else 32f
+                        }
+                    }
+                    event.addBatch(event.eventTime + age, points, 0)
+                    assertEquals(1, event.historySize)
+                }
+                p.pointer.event(event, p.input)
+            }
+            f.down(100, 380)
+            f.down(500, 380, after = 300)
+            f.move(spread = 128, after = 20)
+            age = 4
+            repeat(40) {
+                f.move(after = 17)
+                f.move(spread = -208, after = 17)
+                f.move(spread = 208, after = 17)
+            }
+            assertEquals(listOf(115_000), p.packets.map { pinch(it).delta })
+            // A much older history entry cannot replace the current pair.
+            age = 24
+            f.move(after = 20)
+            age = 0
+            f.finish()
+            assertEquals(listOf(1, 2, 3), p.packets.map { pinch(it).phase })
+            assertEquals(Math.round(Math.log(148.0 / 132) * 1e6).toInt(), pinch(p.packets[1]).delta)
+        }
+    }
+
+    @Test fun batchedRepeatedSpansCannotConfirmAReversalWithoutMovement() {
+        Pad(HostPlatform.MACOS, 4.0).use { p ->
+            val f = p.touch
+            f.down(100, 380)
+            f.down(500, 380, after = 300)
+            f.move(spread = 128, after = 20)
+            repeat(24) {
+                f.move(spread = -208, after = 17)
+                f.move(after = 17)
+                f.move(after = 34)
+                f.move(spread = 208, after = 17)
+            }
+            assertEquals(listOf(115_000), p.packets.map { pinch(it).delta })
+            f.move(spread = -32, after = 17)
+            f.move(spread = -32, after = 20)
+            f.move(spread = -40, after = 20)
+            f.finish()
+            assertEquals(listOf(115_000, -115_000, 0), p.packets.map { pinch(it).delta })
+            assertEquals(listOf(1, 2, 3), p.packets.map { pinch(it).phase })
+        }
+    }
+
+    @Test fun reversingSpikeAndRejectedUpdateNeverEscapeIntoAnotherGesture() {
+        for (reject in listOf(true, false)) Pad(HostPlatform.MACOS).use { p ->
+            val f = p.touch
+            f.down(150, 240)
+            f.down(310, 240, after = 50)
+            f.move(spread = 104, after = 10)
+            repeat(200) { i -> f.move(spread = if (i % 2 == 0) -104 else 104, after = 8) }
+            assertEquals(1, p.packets.size)
+            if (reject) {
+                p.rejectNext = true
+                f.move(spread = 24, after = 25)
+            } else {
+                f.lift(flags = MotionEvent.FLAG_CANCELED)
+            }
+            f.finish()
+            assertEquals(listOf(1, 4), p.packets.map { pinch(it).phase })
+            assertEquals(Pinch(4, 0, 0), pinch(p.packets.last()))
+            assertEquals(listOf(PadOperation.MacZoom(true)), p.ops)
+            f.land(2)
+            f.finish()
+            assertEquals(PadOperation.Button(2u, false), p.ops.last())
         }
     }
 
@@ -102,7 +270,7 @@ class TrackpadTest {
             f.land(2)
             f.move(spread = 76)
             f.finish()
-            assertTrue("remote pinch on density $density", 46 in p.downKeys())
+            assertEquals("remote pinch on density $density", listOf(PadOperation.MacZoom(true)), p.ops)
             assertEquals(1.0, p.scale, 0.0)
             p.ops.clear()
             f.land(2)
@@ -179,7 +347,7 @@ class TrackpadTest {
             f.land(2, drift = 0)
             f.move(spread = 72, send = false)
             f.finish()
-            assertTrue(46 in p.downKeys())
+            assertEquals(listOf(PadOperation.MacZoom(true)), p.ops)
             f.land(3, drift = 0)
             f.move(y = -94, send = false)
             f.finish()
@@ -242,7 +410,7 @@ class TrackpadTest {
             f.land(2, firstGap = 80)
             f.move(spread = 14)
             f.finish()
-            assertTrue(46 in p.downKeys())
+            assertEquals(listOf(PadOperation.MacZoom(true)), p.ops)
             assertTrue(p.ops.none { it is PadOperation.Button || it is PadOperation.Pixels })
         }
     }
@@ -295,7 +463,7 @@ class TrackpadTest {
             p.begin(2)
             p.move(spread = 18)
             p.lift()
-            assertTrue(46 in p.downKeys())
+            assertEquals(listOf(PadOperation.MacZoom(true)), p.ops)
             assertEquals(1.0, p.scale, 0.0)
             p.pointer.preferences = TrackpadPreferences(localPinch = true)
             p.ops.clear()

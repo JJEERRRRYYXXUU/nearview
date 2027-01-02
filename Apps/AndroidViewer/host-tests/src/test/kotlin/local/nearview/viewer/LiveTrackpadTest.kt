@@ -153,9 +153,12 @@ class LiveTrackpadTest {
             fingers.move(spread = 36)
             fingers.finish()
             val pinch = receive()
-            val modifier = if (platform == HostPlatform.MACOS) 227 else 224
-            assertTrue(PadOperation.Key(modifier.toUShort(), true) in pinch)
-            assertTrue(PadOperation.Key(modifier.toUShort(), false) in pinch)
+            if (platform == HostPlatform.MACOS) {
+                assertEquals(listOf(PadOperation.MacZoom(true)), pinch)
+            } else {
+                assertEquals(listOf(PadOperation.Key(224u, true), PadOperation.Wheel(0, 120),
+                    PadOperation.Key(224u, false)), pinch)
+            }
             assertTrue(receive().isEmpty())
             fingers.land(3)
             fingers.move(x = 48)

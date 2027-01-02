@@ -58,6 +58,32 @@ enum MacGestureEvents {
     }
 }
 
+/// Final pacing at the point of delivery also covers re-grants, a slow
+/// permission check or a delayed Quartz call. Never schedule a pending key.
+final class MacAppZoom {
+    private let lastUp = Locked<UInt64?>(nil)
+
+    func send(increase: Bool, source: CGEventSource, until deadline: UInt64, post: (CGEvent) -> Void) -> Bool {
+        guard InputDispatch.onInputQueue,
+              let code = MacKeyboard.keyCode(for: increase ? 46 : 45),
+              let down = CGEvent(keyboardEventSource: source, virtualKey: code, keyDown: true),
+              let up = CGEvent(keyboardEventSource: source, virtualKey: code, keyDown: false) else { return false }
+        // Prepare both edges before sending either. No flagsChanged, wheel,
+        // sticky Command state or dependency on a later network packet.
+        down.flags = .maskCommand
+        up.flags = .maskCommand
+        return lastUp.withLock { last in
+            let now = Mono.ns
+            guard now < deadline else { return false }
+            if let last, now < last || now - last < 100_000_000 { return true }
+            post(down)
+            post(up)
+            last = Mono.ns
+            return true
+        }
+    }
+}
+
 /// Only constructed for an explicitly selected display. The authorized host uses public Accessibility APIs.
 final class MacInputInjector: InputInjector {
     private let display: CGDirectDisplayID, bounds: CGRect
@@ -67,6 +93,7 @@ final class MacInputInjector: InputInjector {
     private var pointer: DisplayPointer
     private let source: CGEventSource
     private let consent: () -> Bool
+    private static let zoom = MacAppZoom()
     static let marker = Int64.random(in: 1...Int64.max)
     init(display: CGDirectDisplayID, consent: @escaping () -> Bool) throws {
         self.consent = consent
@@ -92,10 +119,14 @@ final class MacInputInjector: InputInjector {
         }
         return flags
     }
-    private func post(_ event: CGEvent, extra: CGEventFlags = []) -> Bool {
-        event.flags = flags.union(extra)
+    private static func publish(_ event: CGEvent) {
         event.setIntegerValueField(.eventSourceUserData, value: Self.marker)
         event.post(tap: .cghidEventTap)
+    }
+    private func post(_ event: CGEvent, extra: CGEventFlags = []) -> Bool {
+        guard InputDispatch.onInputQueue else { return false }
+        event.flags = flags.union(extra)
+        Self.publish(event)
         return true
     }
     private func cursor(releasing: Bool = false) -> CGPoint? {
@@ -130,6 +161,9 @@ final class MacInputInjector: InputInjector {
             return false
         }
         switch action {
+        case .appZoom(let increase):
+            guard modifiers.isEmpty, buttons.isEmpty else { return false }
+            return Self.zoom.send(increase: increase, source: source, until: deadline, post: Self.publish)
         case .key(let usb, let down):
             guard let code = MacKeyboard.keyCode(for: usb),
                 let event = CGEvent(keyboardEventSource: source, virtualKey: code, keyDown: down)
@@ -281,8 +315,15 @@ final class InputDispatch: @unchecked Sendable {
             }
         }
     }
+    private static let inputQueue = DispatchSpecificKey<Bool>()
+    static var onInputQueue: Bool {
+        !Thread.isMainThread && DispatchQueue.getSpecific(key: inputQueue) == true
+    }
     private let context = DispatchSpecificKey<Bool>()
-    init() { queue.setSpecific(key: context, value: true) }
+    init() {
+        queue.setSpecific(key: context, value: true)
+        queue.setSpecific(key: Self.inputQueue, value: true)
+    }
 
     // sync may execute on its caller, including the main thread during a
     // local revoke. Dispatch explicitly and drain before returning to preserve
@@ -363,7 +404,12 @@ public final class HostControl: @unchecked Sendable {
                 injection.edge { self.receive(p) }
             }
         }
-        publisher.onTick = { [weak self] time in self?.tick(time) }
+        // Expiry can emit emergency releases. Serialize those with normal
+        // input as well, even when the watchdog initiates the cutoff.
+        publisher.onTick = { [weak self] time in
+            guard let self else { return }
+            injection.edge { self.tick(time) }
+        }
     }
     private func submit(_ move: InputDispatch.Move) {
         injection.post(move) { [weak self] next in self?.receive(next.packet, after: next.barrier) }

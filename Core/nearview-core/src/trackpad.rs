@@ -6,9 +6,16 @@ use crate::{
     pairing::HostPlatform,
     Error, Result,
 };
+use std::time::{Duration, Instant};
 
 mod contacts;
 pub use contacts::*;
+
+// Trackpad v1 retains its original wire limits. Both the sender and receiver
+// independently limit a sample to one ~12% step, even after coalescing.
+const PINCH_STEP: i32 = 115_000;
+const PINCH_IDLE: Duration = Duration::from_millis(250);
+const ZOOM_INTERVAL: Duration = Duration::from_millis(110);
 
 pub const OFFER: u64 = 0x4e56_5041_4401_0000;
 pub fn platform(id: u64) -> Option<HostPlatform> {
@@ -123,11 +130,13 @@ impl Trackpad {
                     velocity,
                     phase: Phase::Changed,
                 },
-            ) if a.signum() == scale_delta.signum() => Self::TrackpadPinch {
-                scale_delta: a.saturating_add(scale_delta),
-                velocity,
-                phase: Phase::Changed,
-            },
+            ) if a.signum() == scale_delta.signum() && self.valid() && next.valid() => {
+                Self::TrackpadPinch {
+                    scale_delta: (a + scale_delta).clamp(-PINCH_STEP, PINCH_STEP),
+                    velocity,
+                    phase: Phase::Changed,
+                }
+            }
             _ => return false,
         };
         if !merged.valid() {
@@ -272,7 +281,65 @@ pub enum Operation {
     Pixels(f64, f64),
     /// Signed WM_MOUSEHWHEEL / WM_MOUSEWHEEL units. 120 units per detent.
     Wheel(i32, i32),
+    /// One app zoom shortcut. Quartz sets Command on the two key events
+    /// directly, so no modifier ever needs a separate global press.
+    MacZoom(bool),
     MacNotificationCenter,
+}
+
+#[derive(Default, Clone)]
+struct Pinch {
+    residual: i32,
+    travel: i32,
+    sample: Option<(Instant, i32)>,
+    last_step: Option<Instant>,
+}
+impl Pinch {
+    fn finish(&mut self) {
+        // A quick lift, cancel, or pause must not bypass the host cooldown.
+        self.residual = 0;
+        self.travel = 0;
+        self.sample = None;
+    }
+    fn advance(&mut self, delta: i32, now: Instant) -> Option<i32> {
+        if delta == 0 {
+            return None;
+        }
+        let direction = delta.signum();
+        let reversing = self.sample.is_some_and(|(t, prior)| {
+            prior != direction && now.saturating_duration_since(t) < Duration::from_millis(25)
+        });
+        if self
+            .sample
+            .is_some_and(|(t, _)| now.saturating_duration_since(t) > PINCH_IDLE)
+        {
+            self.residual = 0;
+        }
+        self.sample = Some((now, direction));
+        let sum = self.residual + delta.clamp(-PINCH_STEP, PINCH_STEP);
+        // Keep only net movement during a burst. Opposing movement cancels
+        // the pending delta. Nothing is scheduled to replay after a lift.
+        self.residual = sum.clamp(-PINCH_STEP, PINCH_STEP);
+        if self.travel == 6 * direction && self.residual.signum() == direction {
+            self.residual = 0;
+        }
+        if reversing
+            || self.residual != direction * PINCH_STEP
+            || self
+                .last_step
+                .is_some_and(|t| now.saturating_duration_since(t) < ZOOM_INTERVAL)
+        {
+            return None;
+        }
+        self.last_step = Some(now);
+        self.travel += direction;
+        self.residual = if self.travel.abs() == 6 {
+            0
+        } else {
+            sum % PINCH_STEP
+        };
+        Some(direction)
+    }
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
@@ -291,8 +358,7 @@ enum Active {
 pub struct Mapper {
     active: Active,
     ledger: Ledger,
-    zoom: i32,
-    zoom_applied: i32,
+    pinch: Pinch,
     remainder: (i32, i32),
 }
 fn chord(out: &mut Vec<Operation>, keys: &[u16]) {
@@ -312,7 +378,9 @@ impl Mapper {
     }
     pub fn clear(&mut self, why: Cutoff) -> Vec<Control> {
         let releases = self.ledger.cutoff(why);
-        *self = Self::default();
+        self.active = Active::Idle;
+        self.pinch.finish();
+        self.remainder = (0, 0);
         releases
     }
     pub fn cancel(&self) -> Option<Trackpad> {
@@ -335,25 +403,22 @@ impl Mapper {
             }),
         }
     }
-    // Six steps are roughly a 2x change at the log threshold below. Bound
-    // travel from the start, even when very close contacts produce many
-    // rapid scale updates. Discard overshoot so reversing works immediately.
-    fn zoom_travel(&mut self, requested: i32, step: i32) -> i32 {
-        let max = 6 * step;
-        let next = (self.zoom_applied + requested.clamp(-2 * step, 2 * step)).clamp(-max, max);
-        let delta = next - self.zoom_applied;
-        self.zoom_applied = next;
-        if next.abs() == max && self.zoom.signum() == next.signum() {
-            self.zoom = 0;
-        }
-        delta
-    }
     pub fn apply(&mut self, host: HostPlatform, g: Trackpad) -> Result<Vec<Operation>> {
+        self.apply_at(host, g, Instant::now())
+    }
+    /// Only the local monotonic dispatch clock can admit a zoom action.
+    /// Never derive this time from a packet, its velocity or a viewer clock.
+    pub fn apply_at(
+        &mut self,
+        host: HostPlatform,
+        g: Trackpad,
+        now: Instant,
+    ) -> Result<Vec<Operation>> {
         if !g.valid() {
             return Err(Error::Malformed);
         }
         let mut next = self.clone();
-        let output = next.plan(host, g)?;
+        let output = next.plan(host, g, now)?;
         for op in &output {
             if let Operation::Edge(control, down) = op {
                 next.ledger.apply(&Action::Change(*control, *down))?;
@@ -362,7 +427,7 @@ impl Mapper {
         *self = next;
         Ok(output)
     }
-    fn plan(&mut self, host: HostPlatform, g: Trackpad) -> Result<Vec<Operation>> {
+    fn plan(&mut self, host: HostPlatform, g: Trackpad, now: Instant) -> Result<Vec<Operation>> {
         use Operation::*;
         use Phase::*;
         use Trackpad::*;
@@ -443,32 +508,21 @@ impl Mapper {
                 scale_delta, phase, ..
             } if (idle && phase == Began) || (phase != Began && self.active == Active::Pinch) => {
                 if phase.finished() {
-                    self.zoom = 0;
-                    self.zoom_applied = 0;
+                    self.pinch.finish();
                     self.active = Active::Idle
                 } else {
                     self.active = Active::Pinch;
-                    self.zoom += scale_delta;
-                    if win {
-                        let delta = self.zoom_travel(self.zoom / 1000, 120);
-                        self.zoom %= 1000;
-                        if delta != 0 {
+                    if let Some(direction) = self.pinch.advance(scale_delta, now) {
+                        if mac {
+                            out.push(MacZoom(direction > 0));
+                        } else if win {
                             out.extend([
                                 Edge(Control::Key(224), true),
-                                Wheel(0, delta),
+                                Wheel(0, direction * 120),
                                 Edge(Control::Key(224), false),
                             ])
-                        }
-                    } else {
-                        // One step per ~12% change, at most two per frame.
-                        // Keep only fractional travel, never replay excess on lift.
-                        let steps = self.zoom_travel(self.zoom / 115_000, 1);
-                        self.zoom %= 115_000;
-                        for _ in 0..steps.abs() {
-                            chord(
-                                &mut out,
-                                &[if mac { 227 } else { 224 }, if steps > 0 { 46 } else { 45 }],
-                            );
+                        } else {
+                            chord(&mut out, &[224, if direction > 0 { 46 } else { 45 }]);
                         }
                     }
                 }

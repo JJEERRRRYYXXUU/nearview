@@ -96,6 +96,7 @@ pub struct Authority {
     sequence: u64,
     ledger: Ledger,
     pad: Mapper,
+    last_zoom: Option<Instant>,
     totals: [(i64, i64); 2],
     residual: [(i64, i64); 2],
     // A failed SendInput (e.g. secure desktop) cannot be claimed as a
@@ -115,6 +116,7 @@ impl Authority {
             sequence: 0,
             ledger: Ledger::default(),
             pad: Mapper::default(),
+            last_zoom: None,
             totals: Default::default(),
             residual: Default::default(),
             pending: vec![],
@@ -323,16 +325,32 @@ impl Authority {
             if !gestures || self.ledger.held() != self.pad.held() {
                 return false;
             }
-            let Ok(plan) = Trackpad::decode(&p.body[16..])
-                .and_then(|g| self.pad.apply(HostPlatform::Windows, g))
-            else {
+            let Ok(gesture) = Trackpad::decode(&p.body[16..]) else {
                 return false;
             };
-            plan.into_iter().try_for_each(|op| match op {
-                Operation::Edge(k, d) => self.inject(s, Action::Change(k, d)),
-                Operation::Wheel(x, y) => self.post(s, Stroke::Wheel(x, y)),
-                _ => Err(Error::Unsupported),
-            })
+            let Ok(plan) = self.pad.apply_at(HostPlatform::Windows, gesture, now) else {
+                return false;
+            };
+            // A slow desktop or a queued control reader can compress even
+            // correctly spaced arrivals. Pace from the actual final Ctrl-up.
+            let zoom = matches!(gesture, Trackpad::TrackpadPinch { .. }) && !plan.is_empty();
+            if zoom
+                && self
+                    .last_zoom
+                    .is_some_and(|t| t.elapsed() < Duration::from_millis(100))
+            {
+                Ok(())
+            } else {
+                let sent = plan.into_iter().try_for_each(|op| match op {
+                    Operation::Edge(k, d) => self.inject(s, Action::Change(k, d)),
+                    Operation::Wheel(x, y) => self.post(s, Stroke::Wheel(x, y)),
+                    _ => Err(Error::Unsupported),
+                });
+                if zoom {
+                    self.last_zoom = Some(Instant::now());
+                }
+                sent
+            }
         } else {
             let Ok(action) = Action::decode(p, g.token, s.geometry) else {
                 return false;
@@ -436,6 +454,7 @@ mod tests {
         posted: Vec<Stroke>,
         blocked: bool,
         fail_at: Option<usize>,
+        block_on_failure: bool,
     }
     #[derive(Clone, Default)]
     struct Fake(Arc<Mutex<State>>);
@@ -450,6 +469,7 @@ mod tests {
             }
             if s.fail_at == Some(s.posted.len()) {
                 s.fail_at = None;
+                s.blocked = s.block_on_failure;
                 return false;
             }
             s.posted.push(x);
@@ -485,6 +505,71 @@ mod tests {
             .unwrap()
             .remove(0);
         a.receive(&p, true, Instant::now())
+    }
+    fn pinch(phase: Phase, scale_delta: i32) -> Trackpad {
+        Trackpad::TrackpadPinch {
+            phase,
+            scale_delta,
+            velocity: 0,
+        }
+    }
+    #[test]
+    fn queued_pinch_packets_cannot_burst_or_leave_ctrl_held() {
+        let (mut a, mut v, os, now) = grant();
+        for i in 0..200 {
+            let phase = if i == 0 { Phase::Began } else { Phase::Changed };
+            let delta = if i % 2 == 0 { 500_000 } else { -500_000 };
+            let p = v
+                .trackpad(Some(HostPlatform::Windows), pinch(phase, delta))
+                .unwrap()
+                .remove(0);
+            assert!(a.receive(&p, true, now));
+            assert!(a.ledger.held().is_empty() && a.pad.held().is_empty());
+        }
+        assert!(pad(&mut a, &mut v, pinch(Phase::Ended, 0)));
+        assert!(!a.pad.active());
+        let ctrl = Control::Key(224);
+        assert_eq!(
+            os.0.lock().unwrap().posted,
+            [
+                Stroke::Edge(ctrl, true),
+                Stroke::Wheel(0, 120),
+                Stroke::Edge(ctrl, false)
+            ]
+        );
+        assert_eq!(a.pending_releases(), 0);
+    }
+    #[test]
+    fn pinch_sendinput_failure_releases_ctrl_or_blocks_reapproval_until_retry() {
+        for index in 0..=2 {
+            for block in [false, true] {
+                let (mut a, mut v, os, now) = grant();
+                {
+                    let mut sink = os.0.lock().unwrap();
+                    sink.fail_at = Some(index);
+                    sink.block_on_failure = block;
+                }
+                assert!(!pad(&mut a, &mut v, pinch(Phase::Began, -500_000)));
+                assert_eq!(a.mode(), Mode::Viewing);
+                assert!(a.ledger.held().is_empty() && a.pad.held().is_empty());
+                assert_eq!(a.pending_releases(), usize::from(block));
+                if block {
+                    assert!(a.approve_local(scope(1), now).is_err());
+                    os.0.lock().unwrap().blocked = false;
+                    a.retry_releases();
+                }
+                assert_eq!(a.pending_releases(), 0);
+                let posted = &os.0.lock().unwrap().posted;
+                assert_eq!(posted.last(), Some(&Stroke::Edge(Control::Key(224), false)));
+                assert_eq!(
+                    posted
+                        .iter()
+                        .filter(|x| matches!(x, Stroke::Wheel(0, -120)))
+                        .count(),
+                    usize::from(index == 2)
+                );
+            }
+        }
     }
     #[test]
     fn every_accepted_hid_key_has_a_set_one_encoding() {

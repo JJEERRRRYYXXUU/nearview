@@ -29,7 +29,7 @@ private final class TouchSink: InputInjector {
         if self.gestures && accepted {
             let log = self.sink.received
             let right = log.contains(.button(.secondary, false))
-            let zoom = log.contains(.key(46, false))
+            let zoom = log.contains(.appZoom(increase: true))
             self.gestureProof = "right \(right) zoom \(zoom) held \(self.authority.held)"
         }
         return accepted

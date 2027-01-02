@@ -17,6 +17,38 @@ private final class PadSink: InputInjector {
     }
 }
 
+/// The live host path prepares Quartz events, but this sink records them
+/// without posting system-wide shortcuts into somebody's foreground app.
+private final class ZoomSink: InputInjector {
+    struct Edge {
+        let kind: CGEventType
+        let key: Int64
+        let flags: CGEventFlags
+        let inputQueue: Bool
+        let time: UInt64
+    }
+    let zoom = MacAppZoom()
+    let events = Locked([Edge]())
+    func apply(_ event: Injection) -> Bool { apply(event, until: .max) }
+    func apply(_ event: Injection, until deadline: UInt64) -> Bool {
+        guard case .appZoom(let increase) = event,
+              let source = CGEventSource(stateID: .privateState) else { return false }
+        return zoom.send(increase: increase, source: source, until: deadline) { cg in
+            let edge = Edge(kind: cg.type, key: cg.getIntegerValueField(.keyboardEventKeycode),
+                            flags: cg.flags, inputQueue: InputDispatch.onInputQueue, time: Mono.ns)
+            events.withLock { $0.append(edge) }
+        }
+    }
+}
+
+private func pinchPacket(_ phase: UInt8, _ delta: Int32) -> Data {
+    var body = Bytes()
+    body.append(Data([7, 1, 2, phase]))
+    body.put(delta)
+    body.put(Int32(0))
+    return body.data
+}
+
 private func contacts(_ count: Int, x: Double = 0, y: Double = 0, span: Double = 50) -> [CGPoint] {
     (0..<count).map { CGPoint(x: x + (Double($0) - Double(count - 1) / 2) * span, y: y) }
 }
@@ -55,7 +87,7 @@ extension VerificationTests {
         let cancel = pad.begin(contacts(2), time: 2.08, preferences: settings, platform: "macos", reduceMotion: false)
         #expect(try mapper.translate(bytes(cancel)).isEmpty)
         let zoom = try bytes(pad.move(contacts(2, span: 60), time: 2.1))
-        #expect(try mapper.translate(zoom) == [.key(227, true), .key(46, true), .key(46, false), .key(227, false)])
+        #expect(try mapper.translate(zoom) == [.appZoom(increase: true)])
         #expect(pad.move(contacts(2, x: 21, span: 60), time: 2.12).isEmpty)
         #expect(try mapper.translate(bytes(pad.end(time: 2.14))).isEmpty)
         var local = settings
@@ -66,24 +98,118 @@ extension VerificationTests {
         #expect(pad.cancel().isEmpty)
     }
 
-    @Test func trackpadPinchTravelAndResetViaNativeBridge() throws {
+    @Test func trackpadPinchTravelAndResetViaNativeBridge() async throws {
         let pad = TrackpadContacts(), host = TrackpadTranslator(platform: "macos")
         for time in [0.0, 2.0] {
+            if time > 0 { try await Task.sleep(for: .milliseconds(120)) }
             _ = pad.begin(contacts(2, span: 7), time: time, preferences: .init(), platform: "macos", reduceMotion: false)
             var count = 0
             for frame in 1...36 {
                 let effects = pad.move(contacts(2, span: 7 + 8 * Double(frame)), time: time + Double(frame) / 60)
                 for effect in effects {
                     let actions = try host.translate(bytes([effect]))
-                    count += actions.filter { $0 == .key(46, true) }.count
-                    #expect(actions.count <= 8)
+                    count += actions.filter { $0 == .appZoom(increase: true) }.count
+                    #expect(actions.count <= 1)
                 }
             }
-            #expect(count == 6)
+            // Synthetic contact time cannot advance the host's real clock.
+            #expect(count == 1)
             let end = time == 0 ? pad.end(time: time + 1) : pad.cancel()
             #expect(try host.translate(bytes(end)).isEmpty)
             #expect(!host.active && !pad.needsFrame)
         }
+    }
+
+    @Test func trackpadPinchUsesIncrementalLogScaleAndClosesOnCancellation() throws {
+        let pad = TrackpadContacts()
+        _ = pad.begin(contacts(2, span: 100), time: 0, preferences: .init(), platform: "macos", reduceMotion: false)
+        func check(_ effects: [TrackpadContacts.Effect], _ phase: UInt8, _ delta: Int32, _ velocity: Int32) throws {
+            #expect(effects.count == 1)
+            let data = try bytes(effects)
+            #expect(data.prefix(4) == Data([7, 1, 2, phase]))
+            var values = Reader(data.dropFirst(4))
+            #expect(try values.read(Int32.self) == delta)
+            #expect(try values.read(Int32.self) == velocity)
+            #expect(values.left == 0)
+        }
+        try check(pad.move(contacts(2, span: 108), time: 0.02), 1, 76_961, 3_848)
+        #expect(pad.move(contacts(2, x: 20, span: 109), time: 0.025).isEmpty)
+        #expect(pad.move(contacts(2, x: 31, span: 110), time: 0.03).isEmpty)
+        try check(pad.frame(time: 0.04), 2, 18_349, 917)
+        #expect(pad.move(contacts(2, span: 118), time: 0.048).isEmpty)
+        #expect(pad.needsFrame)
+        try check(pad.cancel(), 4, 0, 0)
+        #expect(pad.frame(time: 0.12).isEmpty && !pad.needsFrame)
+        #expect(pad.end(time: 0.15).isEmpty)
+    }
+
+    @Test func trackpadPinchNeedsFreshTravelToReverseAfterAStalledTouch() throws {
+        let pad = TrackpadContacts()
+        _ = pad.begin(contacts(2, span: 100), time: 0, preferences: .init(), platform: "macos", reduceMotion: false)
+        let begin = try bytes(pad.move(contacts(2, span: 132), time: 0.02))
+        #expect(begin.prefix(4) == Data([7, 1, 2, 1]))
+        #expect(pad.move(contacts(2, span: 80), time: 0.04).isEmpty)
+        #expect(pad.frame(time: 0.12).isEmpty && !pad.needsFrame)
+        #expect(pad.move(contacts(2, span: 80), time: 0.13).isEmpty)
+        #expect(pad.move(contacts(2, span: 132), time: 0.14).isEmpty)
+        #expect(pad.move(contacts(2, span: 124), time: 0.16).isEmpty)
+        #expect(pad.move(contacts(2, span: 116), time: 0.18).isEmpty)
+        let reverse = try bytes(pad.move(contacts(2, span: 106), time: 0.20))
+        #expect(reverse.prefix(4) == Data([7, 1, 2, 2]))
+        var fields = Reader(reverse.dropFirst(4))
+        #expect(try fields.read(Int32.self) == -115_000)
+        #expect(try fields.read(Int32.self) == -1150)
+        #expect(try bytes(pad.end(time: 0.21)) == pinchPacket(3, 0))
+    }
+
+    @Test @MainActor func trackpadPinchStormPacesQuartzOnTheInputQueue() async throws {
+        let sink = ZoomSink(), lane = InputDispatch()
+        let host = try InputAuthority(session: 5, geometry: 7, injector: sink, trace: Trace())
+        var grant = Reader(try host.enableLocally(now: Mono.ns, permitted: true).body)
+        let token = try grant.read(UInt64.self)
+        let accepted = Locked(false)
+        func deliver(_ packet: Packet) -> Bool {
+            lane.edge {
+                let ok = host.receive(packet, now: Mono.ns, permitted: true, trackpadEnabled: true)
+                accepted.withLock { $0 = ok }
+            }
+            return accepted.snapshot
+        }
+        func send(_ id: UInt64, _ phase: UInt8, _ delta: Int32) throws {
+            let packet = try RemoteAction.trackpad(pinchPacket(phase, delta)).message(
+                session: 5, grant: token, geometry: 7, event: id)
+            let count = sink.events.snapshot.count
+            try #require(deliver(packet))
+            #expect([0, 2].contains(sink.events.snapshot.count - count))
+            #expect(host.held == 0)
+        }
+        #expect(!sink.apply(.appZoom(increase: true))) // UI cannot post.
+        let origin = Mono.ns
+        for i in UInt64(0)..<200 {
+            let target = origin + i * 1_000_000_000 / 120
+            let now = Mono.ns
+            if target > now { try await Task.sleep(nanoseconds: target - now) }
+            if let pulse = host.tick(now: Mono.ns, localConsent: true, permitted: true) {
+                let heartbeat = try Packet(.heartbeat, session: 5, id: pulse.id, body: pulse.body)
+                try #require(deliver(heartbeat))
+            }
+            try send(i + 1, i == 0 ? 1 : 2, (i / 20).isMultiple(of: 2) ? 500_000 : -500_000)
+        }
+        try send(201, 3, 0)
+        let events = sink.events.snapshot
+        try #require(events.count.isMultiple(of: 2) && events.count >= 4)
+        #expect(events.count / 2 <= 1 + Int((Mono.ns - origin) / 100_000_000))
+        #expect(Set(events.map(\.key)) == [24, 27])
+        for i in stride(from: 0, to: events.count, by: 2) {
+            let down = events[i], up = events[i + 1]
+            #expect(down.inputQueue && up.inputQueue)
+            #expect(down.kind == .keyDown && up.kind == .keyUp && down.key == up.key)
+            #expect(down.flags == .maskCommand && up.flags == .maskCommand)
+            if i > 0 { #expect(down.time - events[i - 1].time >= 100_000_000) }
+        }
+        try await Task.sleep(for: .milliseconds(270))
+        #expect(host.held == 0 && host.releaseFailures == 0 && sink.events.snapshot.count == events.count)
+        print("Pinch replay: 200 packets, \(events.count / 2) shortcuts, \(events.count) Quartz events")
     }
 
     @Test func trackpadTapSwipeAndSwitcherRouting() throws {
@@ -207,7 +333,7 @@ extension VerificationTests {
         #expect(input.magnify(by: 1.01, at: 2))
         #expect(input.magnify(by: 1.15, at: 2.02))
         #expect(input.finishGesture(at: 2.1))
-        #expect(sink.events.suffix(4) == [.key(227, true), .key(46, true), .key(46, false), .key(227, false)])
+        #expect(sink.events.last == .appZoom(increase: true))
         #expect(host.held == 0)
         let size = CGSize(width: 911, height: 609)
         let geometry = try Geometry(3, width: 2476, height: 1600)
