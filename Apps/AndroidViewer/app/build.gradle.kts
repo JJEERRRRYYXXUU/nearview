@@ -60,6 +60,8 @@ android {
             storePassword = config.secret("storePassword")
             keyAlias = config.secret("keyAlias")
             keyPassword = config.secret("keyPassword")
+            enableV2Signing = true
+            enableV3Signing = true
         }
     }
     buildTypes {
