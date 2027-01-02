@@ -7,6 +7,17 @@ plugins {
 }
 
 val checkout = rootDir.resolve("../..").canonicalFile
+val supportPage = checkout.resolve("Core/Support.txt").readText().trim().also {
+    require(it.startsWith("https://") && it.none { c -> c.isWhitespace() || c == '"' || c == '\\' })
+}
+// Only a developer's local release build can see release credentials.
+// A partial configuration fails closed. Never sign a release with a debug key.
+val signingFile = rootDir.resolve("signing.local.properties")
+val localSigning = if (System.getenv("CI") == null && signingFile.isFile)
+    Properties().apply { signingFile.inputStream().use { load(it) } } else null
+fun Properties.secret(key: String): String =
+    requireNotNull(getProperty(key)?.takeIf { it.isNotBlank() }) { "Missing $key in local signing properties" }
+
 val rustNdk = providers.exec {
     workingDir = checkout
     commandLine("python3", "-B", "Scripts/android_ndk.py")
@@ -24,8 +35,9 @@ android {
         applicationId = "local.nearview.viewer"
         minSdk = 28
         targetSdk = 35
-        versionCode = 1
-        versionName = "0.4.0"
+        versionCode = 2
+        versionName = "0.5.0"
+        buildConfigField("String", "SUPPORT_URL", "\"$supportPage\"")
         ndk { abiFilters += setOf("arm64-v8a", "x86_64") }
     }
     compileOptions {
@@ -40,10 +52,26 @@ android {
     if (providers.gradleProperty("networkCallback").orNull == "true") {
         sourceSets["debug"].manifest.srcFile("src/callback/AndroidManifest.xml")
     }
-    buildTypes {
-        release { isMinifyEnabled = false }
+    val localRelease = localSigning?.let { config ->
+        signingConfigs.create("localRelease") {
+            storeFile = rootDir.resolve(config.secret("storeFile")).canonicalFile.also {
+                require(it.isFile && it.extension in setOf("jks", "keystore")) { "Check the local release keystore" }
+            }
+            storePassword = config.secret("storePassword")
+            keyAlias = config.secret("keyAlias")
+            keyPassword = config.secret("keyPassword")
+        }
     }
-    buildFeatures { compose = true }
+    buildTypes {
+        release {
+            isDebuggable = false
+            isMinifyEnabled = true
+            isShrinkResources = true
+            proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
+            signingConfig = localRelease
+        }
+    }
+    buildFeatures { compose = true; buildConfig = true }
     sourceSets["test"].java.srcDir("src/uiTest/kotlin")
     testOptions.unitTests.isIncludeAndroidResources = true
     lint { abortOnError = true }

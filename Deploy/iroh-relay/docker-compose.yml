@@ -8,7 +8,6 @@ services:
     init: true
     ports:
       - "80:80/tcp"
-      - "443:443/tcp"
       - "3478:3478/udp"
     cap_drop: [ALL]
     security_opt:
@@ -34,6 +33,34 @@ services:
       interval: 30s
       timeout: 8s
       retries: 3
+    logging:
+      driver: local
+      options:
+        max-size: "10m"
+        max-file: "3"
+
+  proxy:
+    image: haproxy:3.2.31-alpine@sha256:8599e41b8a250dbec0e12c70f3a824cd3e447354aacc0083c27cfbec8cd0bcf5
+    user: "10001:10001"
+    depends_on:
+      relay:
+        condition: service_started
+    restart: unless-stopped
+    ports:
+      - "443:443/tcp"
+    cap_drop: [ALL]
+    security_opt:
+      - "no-new-privileges:true"
+    sysctls:
+      net.ipv4.ip_unprivileged_port_start: "0"
+    read_only: true
+    volumes:
+      - type: bind
+        source: ./haproxy.cfg
+        target: /usr/local/etc/haproxy/haproxy.cfg
+        read_only: true
+        bind:
+          create_host_path: false
     logging:
       driver: local
       options:

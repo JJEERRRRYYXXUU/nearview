@@ -3,6 +3,33 @@ import SharedProtocol
 import SwiftUI
 import TransportCore
 
+/// Only macOS application bundles include this resource. Settings never
+/// open a browser or make a request until the user activates the link.
+public struct DesktopSupport: View {
+    public init() {}
+    private static let destination: URL? = {
+        guard let file = Bundle.main.url(forResource: "Support", withExtension: "txt"),
+              let text = try? String(contentsOf: file, encoding: .utf8),
+              let url = URL(string: text.trimmingCharacters(in: .whitespacesAndNewlines)),
+              url.scheme == "https", url.host != nil
+        else { return nil }
+        return url
+    }()
+
+    public var body: some View {
+        if let destination = Self.destination {
+            HStack {
+                Text("Nearview " + (Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? ""))
+                    .foregroundStyle(NearviewStyle.studioDetail)
+                Spacer()
+                Link(destination: destination) {
+                    Label("Support Nearview", systemImage: "arrow.up.right.square")
+                }.help("Open the project funding page in your browser")
+            }.font(.callout)
+        }
+    }
+}
+
 public extension TransportRoute {
     var desktopLabel: String {
         switch self {

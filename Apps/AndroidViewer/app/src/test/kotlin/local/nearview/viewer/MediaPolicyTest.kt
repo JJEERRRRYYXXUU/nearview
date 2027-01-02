@@ -19,6 +19,11 @@ class MediaPolicyTest {
         assertNull(read(fields + ("ip" to "10.2.3.5".toByteArray())))
         assertNull(read(fields + ("host_platform" to "bogus".toByteArray())))
         assertNull(read(fields + ("pin" to "bogus".toByteArray())))
+        val pc = fields + ("host_platform" to "windows".toByteArray())
+        assertEquals(HostPlatform.WINDOWS, read(pc, 49515)?.platform)
+        assertNull(read(port = 49515))
+        assertNull(read(fields + ("host_platform" to "macos".toByteArray()), 49515))
+        assertNull(read(pc, 49516))
         assertNull(read(port = 80))
         assertNull(NearbyComputer.read(49514, emptyList(), fields))
     }

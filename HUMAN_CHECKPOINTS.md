@@ -1,5 +1,14 @@
 # Nearview owner checks
 
+## v0.5 Windows host and mobile distribution
+
+- On Windows, run the [physical acceptance sequence](Apps/WindowsHost/README.md#hardware-acceptance) on a standard account. Record Windows version, GPU family, driver version, codec path, route class, coded size, frame rate and whether any input remained held. Omit machine names, invitations and unique IDs.
+- Pair a phone, a tablet and another computer. Verify the Windows PC label, fingerprints, two-minute expiry and rejected reuse. With a viewer already connected, pair another and verify the first stays connected in View Only. Check that only one viewer is admitted and a new one never inherits control. Close and reopen after removing an identity.
+- Confirm red Stop remains available on mixed-DPI displays. Exercise the four tray commands, Explorer restart, keyboard-only operation, high contrast, dark and light themes, large text, locked desktop, sleep and return. Compare a clean boot, a changed display mode and a disconnected secondary display.
+- Check Windows shortcuts in a throwaway editor. Test Unicode, function keys, middle click, pinch, Alt+Tab, Win+Tab, Win+D, Win+Ctrl+arrows, Win+N and Snap. Revoke with a drag, Alt and a letter held. Check for stuck keys and buttons in the editor after each interruption.
+- Test both [Android APKs](Apps/AndroidViewer/README.md#release-builds) on real phone and tablet hardware. Confirm the Release certificate, permissions, cold launch, first frame, audio, two rotations and background cleanup. Verify the support link opens only on an explicit tap. Check desktop Settings and verify the complete absence of donation links in the iOS and iPadOS products.
+- Follow the [relay guide](docs/SELF_HOSTING_RELAY.md) on a private test server. Check HTTPS, UDP discovery, relay admission, a forced relay path, certificate renewal and an off-network reconnection. Do not infer public connectivity from a loopback test.
+
 ## v0.4 live displays, relays and mobile input
 
 **Physical qualification pending.** The [display tests](Tests/NearviewTests/DisplayTests.swift) use generated panels, hardware codecs, a stream-update recorder and a mock input sink. The [iPhone Simulator](Scripts/simulator_peer.py) exercises real iroh transport, Opus, Metal, display changes and foreground return. The [relay tests](Core/nearview-core/src/p2p/relay_test.rs) use isolated local TLS servers. No physical unplug, public certificate issuance, real keyboard delivery or device latency follows from these results.

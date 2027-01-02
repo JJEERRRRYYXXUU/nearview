@@ -25,6 +25,11 @@ def product(name, platform, *, mac_dir=Path('.build/apps'), native=False):
     if platform == "iPhoneOS":
         app = Path(".build/unsigned/Build/Products/Release-iphoneos") / (name + ".app")
         binary = app / name
+        from altstore import verify_mobile_content
+        for item in app.rglob("*"):
+            check(item.name.casefold() != "support.txt", "Unexpected mobile resource")
+            if item.is_file():
+                verify_mobile_content(item.read_bytes())
         info = plistlib.loads((app / "Info.plist").read_bytes())
         check(
             info["CFBundleSupportedPlatforms"] == ["iPhoneOS"] and info["UIDeviceFamily"] == [1, 2]
@@ -34,7 +39,7 @@ def product(name, platform, *, mac_dir=Path('.build/apps'), native=False):
                 "UIInterfaceOrientation" + side
                 for side in ("Portrait", "PortraitUpsideDown", "LandscapeLeft", "LandscapeRight")
             }
-            and info["MinimumOSVersion"] == "17.4" and info["CFBundleShortVersionString"] == "0.4.0"
+            and info["MinimumOSVersion"] == "17.4" and info["CFBundleShortVersionString"] == "0.5.0"
             and info["NSLocalNetworkUsageDescription"].strip() and info["NSCameraUsageDescription"].strip()
             and info["NSBonjourServices"] == ["_nearview._udp"]
             and not info.get("UIBackgroundModes") and "NSMicrophoneUsageDescription" not in info
@@ -46,11 +51,13 @@ def product(name, platform, *, mac_dir=Path('.build/apps'), native=False):
     else:
         app = mac_dir / (name + ".app")
         binary = app / "Contents/MacOS" / name
+        check((app / "Contents/Resources/Support.txt").read_bytes() == Path("Core/Support.txt").read_bytes(),
+              "Desktop support page missing")
         subprocess.run(["codesign", "--verify", "--strict", str(app)], check=True)
         info = plistlib.loads((app / "Contents/Info.plist").read_bytes())
         check(
             info["CFBundleExecutable"] == name and info["NSLocalNetworkUsageDescription"]
-            and info["CFBundleShortVersionString"] == "0.4.0",
+            and info["CFBundleShortVersionString"] == "0.5.0",
             name + " bundle metadata",
         )
         check(info["NSBonjourServices"] == ["_nearview._udp"], name + " missing matching discovery service")

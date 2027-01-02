@@ -9,6 +9,19 @@
 			isa = XCLocalSwiftPackageReference;
 			relativePath = ".";
 		};
+		BE91940B79F469101DF9A505 = {
+			isa = PBXFileReference;
+			lastKnownFileType = text;
+			path = "Support.txt";
+			sourceTree = "<group>";
+		};
+		6D11C53221289DC22281A64E = {
+			isa = PBXGroup;
+			name = "Desktop Resources";
+			path = Core;
+			sourceTree = "<group>";
+			children = (BE91940B79F469101DF9A505, );
+		};
 		5994881495F0428ED7A7FB60 = {
 			isa = PBXFileReference;
 			lastKnownFileType = "sourcecode.swift";
@@ -122,6 +135,10 @@
 			isa = PBXBuildFile;
 			productRef = 126A6487AB628899D8C990C3;
 		};
+		6F0A2747FAC1A7326F2D6DEC = {
+			isa = PBXBuildFile;
+			fileRef = BE91940B79F469101DF9A505;
+		};
 		CF5417335C2F82E795BA29F1 = {
 			isa = PBXSourcesBuildPhase;
 			buildActionMask = 2147483647;
@@ -137,7 +154,7 @@
 		3512D05AEE2B1916E726872C = {
 			isa = PBXResourcesBuildPhase;
 			buildActionMask = 2147483647;
-			files = ();
+			files = (6F0A2747FAC1A7326F2D6DEC, );
 			runOnlyForDeploymentPostprocessing = 0;
 		};
 		F123FC0F6EAAA29D96C3FCCB = {
@@ -149,8 +166,8 @@
 				PRODUCT_BUNDLE_IDENTIFIER = "local.nearview.host";
 				GENERATE_INFOPLIST_FILE = YES;
 				INFOPLIST_KEY_CFBundleDisplayName = "Nearview Host";
-				MARKETING_VERSION = "0.4.0";
-				CURRENT_PROJECT_VERSION = 1;
+				MARKETING_VERSION = "0.5.0";
+				CURRENT_PROJECT_VERSION = 2;
 				CODE_SIGN_STYLE = Automatic;
 				ENABLE_PREVIEWS = YES;
 				INFOPLIST_FILE = "Apps/Host/Info.plist";
@@ -171,8 +188,8 @@
 				PRODUCT_BUNDLE_IDENTIFIER = "local.nearview.host";
 				GENERATE_INFOPLIST_FILE = YES;
 				INFOPLIST_KEY_CFBundleDisplayName = "Nearview Host";
-				MARKETING_VERSION = "0.4.0";
-				CURRENT_PROJECT_VERSION = 1;
+				MARKETING_VERSION = "0.5.0";
+				CURRENT_PROJECT_VERSION = 2;
 				CODE_SIGN_STYLE = Automatic;
 				ENABLE_PREVIEWS = YES;
 				INFOPLIST_FILE = "Apps/Host/Info.plist";
@@ -326,6 +343,10 @@
 			isa = PBXBuildFile;
 			productRef = CEFD36A14EF0837D7507CB88;
 		};
+		DB5F926604789FDCD0C32380 = {
+			isa = PBXBuildFile;
+			fileRef = BE91940B79F469101DF9A505;
+		};
 		B95C5DD5A2F7710647703EF2 = {
 			isa = PBXSourcesBuildPhase;
 			buildActionMask = 2147483647;
@@ -341,7 +362,7 @@
 		AF96B6EC53B2040A822027A7 = {
 			isa = PBXResourcesBuildPhase;
 			buildActionMask = 2147483647;
-			files = ();
+			files = (DB5F926604789FDCD0C32380, );
 			runOnlyForDeploymentPostprocessing = 0;
 		};
 		62556C8B9E706BE65413AB49 = {
@@ -353,8 +374,8 @@
 				PRODUCT_BUNDLE_IDENTIFIER = "local.nearview.viewer";
 				GENERATE_INFOPLIST_FILE = YES;
 				INFOPLIST_KEY_CFBundleDisplayName = "Nearview Viewer";
-				MARKETING_VERSION = "0.4.0";
-				CURRENT_PROJECT_VERSION = 1;
+				MARKETING_VERSION = "0.5.0";
+				CURRENT_PROJECT_VERSION = 2;
 				CODE_SIGN_STYLE = Automatic;
 				ENABLE_PREVIEWS = YES;
 				INFOPLIST_FILE = "Apps/MacViewer/Info.plist";
@@ -375,8 +396,8 @@
 				PRODUCT_BUNDLE_IDENTIFIER = "local.nearview.viewer";
 				GENERATE_INFOPLIST_FILE = YES;
 				INFOPLIST_KEY_CFBundleDisplayName = "Nearview Viewer";
-				MARKETING_VERSION = "0.4.0";
-				CURRENT_PROJECT_VERSION = 1;
+				MARKETING_VERSION = "0.5.0";
+				CURRENT_PROJECT_VERSION = 2;
 				CODE_SIGN_STYLE = Automatic;
 				ENABLE_PREVIEWS = YES;
 				INFOPLIST_FILE = "Apps/MacViewer/Info.plist";
@@ -562,8 +583,8 @@
 				PRODUCT_MODULE_NAME = NearviewPhoneApplication;
 				GENERATE_INFOPLIST_FILE = YES;
 				INFOPLIST_KEY_CFBundleDisplayName = Nearview;
-				MARKETING_VERSION = "0.4.0";
-				CURRENT_PROJECT_VERSION = 1;
+				MARKETING_VERSION = "0.5.0";
+				CURRENT_PROJECT_VERSION = 2;
 				CODE_SIGN_STYLE = Automatic;
 				ENABLE_PREVIEWS = YES;
 				INFOPLIST_FILE = "Apps/PhoneViewer/Info.plist";
@@ -584,8 +605,8 @@
 				PRODUCT_MODULE_NAME = NearviewPhoneApplication;
 				GENERATE_INFOPLIST_FILE = YES;
 				INFOPLIST_KEY_CFBundleDisplayName = Nearview;
-				MARKETING_VERSION = "0.4.0";
-				CURRENT_PROJECT_VERSION = 1;
+				MARKETING_VERSION = "0.5.0";
+				CURRENT_PROJECT_VERSION = 2;
 				CODE_SIGN_STYLE = Automatic;
 				ENABLE_PREVIEWS = YES;
 				INFOPLIST_FILE = "Apps/PhoneViewer/Info.plist";
@@ -624,7 +645,7 @@
 		};
 		44CB005EE2E65D9CC817B0A0 = {
 			isa = PBXGroup;
-			children = (4A823118B9BA8BAA2F47489C, BB36BED26D499D9489DDF122, 65EF1DDE87E99092A64BB58F, 0A3E27B8CA818264D75C8D81, );
+			children = (6D11C53221289DC22281A64E, 4A823118B9BA8BAA2F47489C, BB36BED26D499D9489DDF122, 65EF1DDE87E99092A64BB58F, 0A3E27B8CA818264D75C8D81, );
 			sourceTree = "<group>";
 		};
 		433548979C024CC63B5F3B8D = {

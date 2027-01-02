@@ -668,6 +668,27 @@ class PreviewTest {
         }
     }
 
+    @Test fun supportOpensOnlyFromSettingsOnExplicitTap() {
+        withViewer { activity ->
+            val viewer = home(Ui(activity), directMac)
+            val client = org.robolectric.Shadows.shadowOf(activity)
+            attach(viewer, 390, 820)
+            compose.onNodeWithText("Support Nearview").assertDoesNotExist()
+            assertNull(client.nextStartedActivity)
+            control("Settings and relays").performClick()
+            val support = compose.onNodeWithText("Support Nearview")
+            support.performScrollTo().assertIsDisplayed().assertHasClickAction()
+            assertNull(client.nextStartedActivity)
+            support.performClick()
+            val browser = requireNotNull(client.nextStartedActivity)
+            assertEquals(android.content.Intent.ACTION_VIEW, browser.action)
+            assertEquals(BuildConfig.SUPPORT_URL, browser.dataString)
+            assertEquals("https", browser.data?.scheme)
+            assertNull(browser.extras)
+            assertNull(client.nextStartedActivity)
+        }
+    }
+
     @Test fun trackpadHomeSettingsPersistAndCancelDoesNotSave() {
         withViewer { activity ->
             val view = home(Ui(activity), directMac)

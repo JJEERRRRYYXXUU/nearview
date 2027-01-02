@@ -52,7 +52,7 @@ impl LocalSubnet {
             && remote & !mask != !mask
     }
 
-    fn permits(self, c: &Connection) -> bool {
+    pub(super) fn permits(self, c: &Connection) -> bool {
         c.paths().iter().any(|p| {
             p.is_selected() && matches!(p.remote_addr(), iroh::TransportAddr::Ip(SocketAddr::V4(s)) if self.contains(*s.ip()))
         })
@@ -82,6 +82,9 @@ impl Admission {
             task: OnceLock::new(),
         }
     }
+    pub(super) fn local_subnet(&self) -> Option<LocalSubnet> {
+        self.local
+    }
     pub(super) fn shared(&self) -> bool {
         self.parent.is_some()
     }
@@ -89,7 +92,10 @@ impl Admission {
         self.allowed
             .lock()
             .is_ok_and(|ids| ids.contains(&c.remote_id()))
-            && self.local.is_none_or(|subnet| subnet.permits(c))
+            && self.permits_path(c)
+    }
+    pub(super) fn permits_path(&self, c: &Connection) -> bool {
+        self.local.is_none_or(|subnet| subnet.permits(c))
     }
     fn deliver(&self, c: Connection) {
         let slot = self.waiting.lock().ok().and_then(|mut s| s.take());
@@ -152,7 +158,7 @@ impl Node {
                     reject(&c);
                 } else if c.alpn() == SESSION_ALPN && node.admission.permits(&c) {
                     node.admission.deliver(c);
-                } else if c.alpn() == PAIR_ALPN {
+                } else if c.alpn() == PAIR_ALPN && node.admission.permits_path(&c) {
                     let child = node.admission.pairing.lock().ok().and_then(|p| p.upgrade());
                     if let Some(child) = child.filter(|p| !p.closing.load(SeqCst)) {
                         child.admission.deliver(c);
@@ -187,16 +193,31 @@ impl Node {
 
     /// The child owns only the invitation, never the parent socket or share.
     pub fn live_enrollment(self: &Arc<Self>) -> Result<Arc<Self>> {
+        if self.admission.local.is_some() {
+            return Err(Error::State);
+        }
+        self.invitation_on_bound_transport()
+    }
+
+    /// Explicit local-only counterpart. The child inherits the parent's
+    /// subnet and the same port, without requesting any additional sockets.
+    pub fn local_invitation(self: &Arc<Self>) -> Result<Arc<Self>> {
+        if self.admission.local.is_none() || self.policy != super::Policy::DirectOnly {
+            return Err(Error::State);
+        }
+        self.invitation_on_bound_transport()
+    }
+
+    fn invitation_on_bound_transport(self: &Arc<Self>) -> Result<Arc<Self>> {
         let mut slot = self.admission.pairing.lock().map_err(|_| Error::State)?;
         if !matches!(self.role, Role::Host(_))
             || self.closing.load(SeqCst)
-            || self.admission.local.is_some()
             || slot.upgrade().is_some_and(|p| !p.closing.load(SeqCst))
         {
             return Err(Error::State);
         }
         let ep = self.endpoint()?;
-        let mut admission = Admission::new(&Role::Enrollment, None);
+        let mut admission = Admission::new(&Role::Enrollment, self.admission.local);
         admission.parent = Some(Arc::downgrade(self));
         let child = Arc::new(Self {
             id: self.id(),

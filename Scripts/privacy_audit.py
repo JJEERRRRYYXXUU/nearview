@@ -220,11 +220,13 @@ def validate_path(name, label):
             len(path.parts) != 3 or path.name not in {
                 ".dockerignore", "Dockerfile", "README.md", "config.toml.example",
                 "docker-compose.yml", "iroh-relay.service.example", "relay.sh",
+                ".env.example", "configure.py", "haproxy.cfg", "health.sh",
             }):
         raise ValueError(f"{label}: private relay file")
     if path.is_absolute() or ".." in path.parts or "\\" in name or any(
         part in {".git", ".build", "xcuserdata", ".DS_Store", ".env"} for part in path.parts
     ) or name.lower().endswith((".p12", ".pfx", ".mobileprovision", ".provisionprofile", ".key",
+                                ".jks", ".keystore", "signing.local.properties",
                                 ".cer", ".pem", ".der", ".local.xcconfig", ".xcuserstate", ".dsym")):
         raise ValueError(f"{label}: unsafe file")
 

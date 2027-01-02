@@ -1,0 +1,15 @@
+# Support Nearview
+
+Nearview is free and open source under the [Apache License](../LICENSE). The project has no paid features. The first **US$99 each year** in community support goes toward the [Apple Developer Program](https://developer.apple.com/programs/whats-included/). Membership would let us submit signed macOS builds for notarization and offer iPhone and iPad betas through [TestFlight](https://developer.apple.com/testflight/). TestFlight still requires Apple’s review process for external testing, and beta builds expire.
+
+**No payment page is active yet.** You can help by testing with a harmless desktop and reporting the device class, OS version and route type. Keep invitations, screenshots, account details and addresses private. Follow the [security policy](../SECURITY.md) for sensitive findings.
+
+## Maintainer setup
+
+1. Sign in as the project owner and follow [GitHub Sponsors enrollment](https://docs.github.com/en/sponsors/receiving-sponsorships-through-github-sponsors/setting-up-github-sponsors-for-your-personal-account). Complete eligibility, payment, tax and profile review on GitHub. Never place this information in the repository. Open the approved profile in a signed-out browser before linking it.
+2. Replace the payment status paragraph above with the single verified funding link. The [shared URL](../Core/Support.txt) points here from both macOS apps, the Windows host and Android. To change providers later, update that paragraph once. Keep this page and its heading stable, or update the shared URL before retiring the development branch.
+3. For Ko-fi, select **Settings → Payment → Ko-fi Standard → Details → Prefer 0% on tips**. Confirm the choice on the account. The [Standard plan](https://help.ko-fi.com/hc/en-us/articles/25143210488477-What-is-Ko-fi-Standard) covers one-time tips. [Platform and payment processor fees](https://help.ko-fi.com/hc/en-us/articles/360002506494-Does-Ko-fi-take-a-fee) can still apply to other transactions.
+4. When the owner authorizes publishing, put the reviewed [funding configuration](../.github/FUNDING.yml) on the default branch. Uncomment a provider only after replacing its placeholder with a verified account name. In repository **Settings → General → Features**, enable **Sponsorships** and check the Sponsor button. GitHub documents the [availability and setup requirements](https://docs.github.com/en/repositories/managing-your-repositorys-settings-and-features/customizing-your-repository/displaying-a-sponsor-button-in-your-repository). A configuration on this private development branch alone does not activate payments or change repository settings.
+5. Recheck the macOS, Windows and Android Settings links after a release build. Leave external fundraising links out of the iPhone and iPad targets in every region. Review [Apple’s current guidelines](https://developer.apple.com/app-store/review/guidelines/#in-app-purchase) before submitting.
+
+See [local installation](../README.md#install-the-development-build) for free-account options.

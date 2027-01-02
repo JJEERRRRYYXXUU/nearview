@@ -69,6 +69,9 @@ def build(folder, product, tag):
 def check_mac(app, product, tag):
     command("codesign", "--verify", "--strict", "--deep", app)
     signature = subprocess.check_output(["codesign", "-dv", "--verbose=4", app], stderr=subprocess.STDOUT)
+    if tuple(map(int, TAG.fullmatch(tag).groups())) >= (0, 5, 0):
+        require((app / "Contents/Resources/Support.txt").read_bytes() == (ROOT / "Core/Support.txt").read_bytes(),
+                "Desktop support page missing or stale")
     require(b"Signature=adhoc" in signature and b"TeamIdentifier=not set" in signature, "Not ad-hoc signed")
     info = plistlib.loads((app / "Contents/Info.plist").read_bytes())
     executable = app / "Contents/MacOS" / product
@@ -116,7 +119,7 @@ def verify_apk(apk, verified_digest):
         artifact(apk)
     with zipfile.ZipFile(apk) as archive:
         libraries = {f"lib/{abi}/lib{name}.so" for abi in ("arm64-v8a", "x86_64")
-                     for name in ("nearview_bridge", "jnidispatch")}
+                     for name in ("nearview_bridge", "jnidispatch", "androidx.graphics.path")}
         require({n for n in archive.namelist() if n.endswith(".so")} == libraries
                 and {"classes.dex", "AndroidManifest.xml"} <= set(archive.namelist()), "Missing Android payload")
         for path in libraries:

@@ -1,6 +1,10 @@
 package local.nearview.viewer
 
+import android.content.ActivityNotFoundException
+import android.content.Intent
+import android.net.Uri
 import android.view.View
+import android.widget.Toast
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -376,6 +380,21 @@ internal class ViewerHome(
                     AndroidView(factory = { ui.fingerprint("This viewer", viewer) }, modifier = Modifier.fillMaxWidth())
                     Text("Use this code for manual LAN pairing. A QR code shows its own fingerprint during review.",
                         color = scheme.onSurfaceVariant, style = MaterialTheme.typography.bodyMedium)
+                }
+                HorizontalDivider()
+                Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
+                    Text("Nearview " + BuildConfig.VERSION_NAME, style = MaterialTheme.typography.bodyMedium,
+                        color = scheme.onSurfaceVariant, modifier = Modifier.weight(1f))
+                    TextButton({
+                        val link = Intent(Intent.ACTION_VIEW, Uri.parse(BuildConfig.SUPPORT_URL))
+                        try {
+                            ui.context.startActivity(link)
+                        } catch (_: ActivityNotFoundException) {
+                            Toast.makeText(ui.context, "No browser available.", Toast.LENGTH_SHORT).show()
+                        } catch (_: SecurityException) {
+                            Toast.makeText(ui.context, "This device blocks external links.", Toast.LENGTH_SHORT).show()
+                        }
+                    }, Modifier.heightIn(min = 48.dp)) { Text("Support Nearview") }
                 }
             }
         }

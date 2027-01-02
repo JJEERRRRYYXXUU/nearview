@@ -13,13 +13,14 @@ import java.net.InetAddress
 internal data class NearbyComputer(val address: String, val platform: HostPlatform) {
     companion object {
         fun read(port: Int, hosts: List<InetAddress>, fields: Map<String, ByteArray>): NearbyComputer? {
-            if (port != 49514 || fields.keys.any { it != "v" && it != "ip" && it != "host_platform" }) return null
+            if (fields.keys.any { it != "v" && it != "ip" && it != "host_platform" }) return null
             if (fields["v"]?.decodeToString() != "1") return null
             val address = fields["ip"]?.decodeToString() ?: return null
             if (hosts.none { it is Inet4Address && it.isSiteLocalAddress && it.hostAddress == address }) return null
             val raw = fields["host_platform"]?.decodeToString()
             val platform = HostPlatform.from(raw)
             if (raw != null && raw != platform.field) return null
+            if (port != 49514 && (port != 49515 || platform != HostPlatform.WINDOWS)) return null
             return NearbyComputer(address, platform)
         }
     }
@@ -118,6 +119,11 @@ internal class NearbyComputers(private val ui: Ui, wide: Boolean = false, privat
                 hints[hint.address] = if (previous == null || previous == hint.platform) hint.platform else HostPlatform.UNKNOWN
                 results.removeAllViews()
                 for ((address, platform) in hints) {
+                    if (platform == HostPlatform.WINDOWS) {
+                        // Never turn a native peer hint into a legacy socket connection.
+                        results.add(ui.label("Windows PC · $address\nChoose Pair Device on the PC, then Scan QR or Paste Code.", 15), top = 6)
+                        continue
+                    }
                     results.add(ui.button(platform.title + " · " + address) {
                         stop()
                         choose(address)

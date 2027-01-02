@@ -6,6 +6,16 @@ Nearview is an attended desktop link. The owner chooses what to share. One paire
 
 Keep the blue display mark and the paired screen outline. Show both fingerprints in the same monospaced groups on both devices. Use native text, symbols, menus, focus rings and sheets. Save the strongest emphasis for the next safe action. Keep video free of decorative elements.
 
+## v0.5 Windows host
+
+The Windows desktop app keeps the blue Nearview mark, a single selected display and the same attended workflow as the Mac. Launch at 962 × 682 logical pixels. Dark mode uses a #0E1117 canvas, #161B24 cards, #232B39 secondary surfaces, #F1F5FC labels and #ABB9CC supporting text. Light mode pairs white cards with #F5F7FA. Blue means an available primary action, amber marks control and red ends a share. Each state has a text label. The roster shows a connection badge only for the current viewer.
+
+Use Segoe UI for labels, Segoe UI Semibold for headings and Consolas for fingerprints, with installed system fallbacks. The title is 22 logical pixels. Section headings use 18, body and buttons 14 and secondary labels 12–13. Use an 8-pixel rhythm, 18-pixel card padding, 16-pixel corners and an 18-pixel column gap. At 792 available content pixels the preview and controls sit side by side. Narrow windows keep status first. Place the device card above the preview until the first viewer is paired. Then put the selected display first, followed by devices and connection. Keep the header and its live Stop action outside the scrolling region. Scale previews proportionally, including rotated monitors.
+
+A single centered dialog handles Settings, pairing, fingerprint review, removal and control approval. Scroll tall content. Keep the live Stop action visible during review. Render QR modules at integral physical sizes with nearest-neighbor sampling, a six-module white border and an opaque white card. Expiry and the brief Paired confirmation share the same location. Ctrl+N opens pairing, Ctrl+Comma opens Settings, Escape dismisses and Ctrl+Shift+S stops. Tab focus must remain visible. Use instant state changes with no transition delay or decorative motion. The native tray and a floating stop control remain separate from the preview.
+
+Support belongs in Settings with the app version on desktop and Android. Use a secondary text link that explicitly opens the project's funding page. Keep it out of first launch, session chrome, pairing and all iOS and iPadOS resources. Do not assign a payment state to any control.
+
 ## v0.4-dev studio interface
 
 ### Shared visual system

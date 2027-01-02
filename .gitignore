@@ -61,6 +61,8 @@ Apps/AndroidViewer/.gradle/
 Apps/AndroidViewer/.kotlin/
 Apps/AndroidViewer/.idea/
 Apps/AndroidViewer/local.properties
+Apps/AndroidViewer/signing.local.properties
+Apps/WindowsHost/target/
 Apps/AndroidViewer/**/.cxx/
 *.apk
 *.aab

@@ -78,6 +78,16 @@ def unsigned_executable(data):
     require(ios and offset == limit, "Missing iOS build command")
 
 
+def verify_mobile_content(data):
+    """Keep the desktop funding resource and compiled links out of iOS."""
+    terms = ("Support Nearview", "FUNDING_SETUP", "github.com/sponsors/", "ko-fi.com/",
+             "buymeacoffee.com/", (ROOT / "Core/Support.txt").read_text().strip())
+    lower = data.lower()
+    for term in terms:
+        for encoding in ("utf-8", "utf-16-le", "utf-16-be"):
+            require(term.lower().encode(encoding) not in lower, "External funding reference in mobile product")
+
+
 def read_ipa(ipa, tag):
     require(TAG.fullmatch(tag), "Use a stable vMAJOR.MINOR.PATCH tag")
     require(ipa.name == f"NearviewPhone-{tag}-unsigned.ipa", "Incorrect IPA filename")
@@ -93,6 +103,8 @@ def read_ipa(ipa, tag):
         require(executable.external_attr >> 16 & stat.S_IXUSR, "Missing executable bit")
         info = plistlib.loads(archive.read(APP + "Info.plist"))
         binary = archive.read(executable)
+        for member in files:
+            verify_mobile_content(binary if member == executable else archive.read(member))
         unsigned_executable(binary)
         require(info["CFBundleIdentifier"] == BUNDLE and info["CFBundleExecutable"] == "NearviewPhone"
                 and info["CFBundlePackageType"] == "APPL" and info["CFBundleSupportedPlatforms"] == ["iPhoneOS"]

@@ -69,7 +69,9 @@ def configurations(name, settings, base=None):
 
 local = add("Local", "XCLocalSwiftPackageReference", relativePath=".")
 libraries = ["SharedProtocol", "InputCore", "MediaCore", "TransportCore", "ClientCore"]
-appgroups = []
+support = add("Support", "PBXFileReference", lastKnownFileType="text", path="Support.txt", sourceTree="<group>")
+appgroups = [add("DesktopResources", "PBXGroup", name="Desktop Resources", path="Core",
+                 sourceTree="<group>", children=[support])]
 products = []
 targets = []
 for name, folder, bid in [
@@ -129,6 +131,7 @@ for name, folder, bid in [
         token = add(name + lib, "XCSwiftPackageProductDependency", package=local, productName=lib)
         deps.append(token)
         frameworks.append(add(name + lib + "link", "PBXBuildFile", productRef=token))
+    resources = [] if ios else [add(name + "Support", "PBXBuildFile", fileRef=support)]
     phases = [
         add(
             name + x,
@@ -137,7 +140,7 @@ for name, folder, bid in [
             files=f,
             runOnlyForDeploymentPostprocessing=0,
         )
-        for x, f in [("Sources", sources), ("Frameworks", frameworks), ("Resources", [])]
+        for x, f in [("Sources", sources), ("Frameworks", frameworks), ("Resources", resources)]
     ]
     settings = dict(
         PRODUCT_NAME=name,
@@ -148,8 +151,8 @@ for name, folder, bid in [
         if ios
         else ("Nearview Host" if bid == "host" else "Nearview Viewer"),
         INFOPLIST_KEY_NSLocalNetworkUsageDescription="Connect to one paired device on your LAN or private VPN.",
-        MARKETING_VERSION="0.4.0",
-        CURRENT_PROJECT_VERSION="1",
+        MARKETING_VERSION="0.5.0",
+        CURRENT_PROJECT_VERSION="2",
         CODE_SIGN_STYLE="Automatic",
         ENABLE_PREVIEWS="YES",
     )

@@ -22,3 +22,22 @@ under Apache-2.0. Android Graphics Path supplies libandroidx.graphics.path.so
 on Android. Source and license information
 https://android.googlesource.com/platform/frameworks/support
 https://www.apache.org/licenses/LICENSE-2.0
+
+Nearview Host for Windows uses the shared Rust core without UniFFI.
+The complete locked license inventory, including platform alternatives
+and build dependencies, is in docs/WINDOWS_LICENSES.md. The portable
+archive includes WINDOWS_LICENSES.md, THIRD_PARTY.txt and iroh-BSD3.
+See Apps/WindowsHost/Cargo.lock for checksums. Upstream source archives
+are available at https://crates.io/crates/ under each name and version.
+
+Direct Windows dependencies and their contributors
+  eframe / egui, windows, qrcode, getrandom      MIT OR Apache-2.0
+  raw-window-handle                            MIT OR Apache-2.0 OR Zlib
+  if-addrs                                     MIT OR BSD-3-Clause
+  mdns-sd, zeroize                             Apache-2.0 OR MIT
+  opus-pure                                    BSD-3-Clause
+  yuv                                          BSD-3-Clause OR Apache-2.0
+  tokio                                        MIT
+
+Windows system fonts, drivers and OS codecs are supplied by the system.
+No Windows SDK binaries, fonts or third-party relay images are bundled.

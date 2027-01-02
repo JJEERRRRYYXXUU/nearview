@@ -74,6 +74,54 @@ class RelayKit(unittest.TestCase):
                       "healthcheck:", '"/usr/local/bin/relay", "health"']:
             self.assertIn(value, compose)
 
+    def test_proxy_passes_through_certificates_and_leaves_udp_direct(self):
+        compose = (KIT / "docker-compose.yml").read_text()
+        relay, proxy = compose.split("  proxy:", 1)
+        self.assertIn('"3478:3478/udp"', relay)
+        self.assertNotIn('"443:443/tcp"', relay)
+        self.assertIn('"443:443/tcp"', proxy)
+        self.assertIn("service_started", proxy)  # The proxy must start before ACME validation.
+        self.assertRegex(proxy, r"haproxy:3[.]2[.]\d+-alpine@sha256:[0-9a-f]{64}")
+        self.assertIn("mode tcp", (KIT / "haproxy.cfg").read_text())
+        self.assertIn("server upstream relay:443", (KIT / "haproxy.cfg").read_text())
+        subprocess.run(["sh", "-n", KIT / "health.sh"], check=True)
+        for bad in ("", "-k", "bad/path", "https://relay.example.com", "bad..name"):
+            self.assertEqual(subprocess.run(["sh", KIT / "health.sh", bad], capture_output=True).returncode, 2)
+
+    def test_public_health_script_checks_both_routes_without_contacting_a_server(self):
+        import os
+        import tempfile
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            curl = root / "curl"
+            curl.write_text("#!/bin/sh\nfor arg do echo \"$arg\" >> calls; done\nprintf %s \"$STATUS\"\n")
+            curl.chmod(0o700)
+            check = ["sh", KIT / "health.sh", "relay.example.com"]
+            env = dict(os.environ, PATH=tmp + os.pathsep + os.environ["PATH"], STATUS="200")
+            subprocess.run(check, env=env, check=True, capture_output=True, cwd=tmp)
+            calls = (root / "calls").read_text().splitlines()
+            self.assertEqual([arg for arg in calls if arg.startswith("https://")],
+                             ["https://relay.example.com/healthz", "https://relay.example.com/ping"])
+            self.assertNotIn("--insecure", calls)
+            self.assertNotIn("-k", calls)
+            env["STATUS"] = "503"
+            self.assertEqual(subprocess.run(check, env=env, capture_output=True, cwd=tmp).returncode, 1)
+
+    def test_single_use_private_configuration(self):
+        import runpy
+        render = runpy.run_path(str(KIT / "configure.py"))["render"]
+        template = (KIT / "config.toml.example").read_text()
+        name = "example" + ".org"
+        mail = "operator" + "@" + name
+        env = "RELAY_HOST=" + name + "\nACME_CONTACT=" + mail
+        cfg = example(render(env, template))
+        self.assertEqual(cfg["tls"]["hostname"], name)
+        self.assertEqual(cfg["tls"]["contact"], mail)
+        for invalid in ((KIT / ".env.example").read_text(), env + "\n" + env, env + '"',
+                        env.replace(name, "$(date)"), env + "\naccess.allowlist=[]"):
+            with self.assertRaises(ValueError):
+                render(invalid, template)
+
     def test_systemd_capability_boundary(self):
         unit = ConfigParser()
         unit.read(KIT / "iroh-relay.service.example")

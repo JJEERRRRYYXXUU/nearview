@@ -371,9 +371,15 @@ The LAN checks above cover both directions through v0.3. For direct sessions, `p
 
 With a locally built iroh-relay 1.7.0 executable, `python3 -B Scripts/check-relay.py` checks the example schema and an isolated manual TLS configuration on ephemeral ports. The [owner checklist](HUMAN_CHECKPOINTS.md#v04-live-displays-relays-and-mobile-input) covers what requires physical devices and public infrastructure.
 
+## Windows and Android packaging
+
+Run the [native Windows checks](Apps/WindowsHost/README.md#build-from-a-checkout) on x64 Windows. The [Windows workflow](.github/workflows/windows-host.yml) uses MSVC and the static C runtime. Check a downloaded artifact with `python3 -B Scripts/check-windows-zip.py nearview-host-windows.zip` from a checkout of the same revision. The check reads the archive without executing the program. It verifies the GUI binary, required API names, package inventory and notices. Compare the digest against the job log. Use the [hardware checklist](Apps/WindowsHost/README.md#hardware-acceptance) for graphics drivers, desktop switches, audio and physical input.
+
+Follow the [Android release checks](Apps/AndroidViewer/README.md#release-builds) for both build variants. Test the signed minified package on an isolated device. Pair using **Scan QR** and **Paste Code** in separate runs. Compare both fingerprints and confirm **Windows PC**, View Only and fresh video after a resize. Relaunch and check the saved computer. Exercise the [relay kit](Deploy/iroh-relay/README.md#local-checks) on loopback before a separate external connectivity check.
+
 ## Local source handoff
 
-Run `python3 Scripts/handoff.py` in the reviewed Git checkout when the index matches the working tree and there are no untracked project files. It checks the source inventory, extracts a fresh copy, verifies the benchmark report, reruns Python tests, rebuilds the lab and both Mac apps and checks their signatures before replacing `.build/handoff/Nearview-v0.4-dev-source.zip`. Verify with `(cd .build/handoff && shasum -a 256 -c Nearview-v0.4-dev-source.zip.sha256)`. The local source ZIP includes the checked wrapper and Cargo lockfile. Its isolated rebuild covers the Apple tools. Run the shared checks separately. The ZIP omits toolchains, private traces, reports, signing records, build products and Git history.
+Run `python3 Scripts/handoff.py` in the reviewed Git checkout when the index matches the working tree and there are no untracked project files. It checks the source inventory, extracts a fresh copy, verifies the benchmark report, reruns Python tests, rebuilds the lab and both Mac apps and checks their signatures before replacing `.build/handoff/Nearview-v0.5-dev-source.zip`. Verify with `(cd .build/handoff && shasum -a 256 -c Nearview-v0.5-dev-source.zip.sha256)`. The local source ZIP includes the checked wrapper and Cargo lockfile. Its isolated rebuild covers the Apple tools. Run the shared checks separately. The ZIP omits toolchains, private traces, reports, signing records, build products and Git history.
 
 ## Private release rehearsal
 

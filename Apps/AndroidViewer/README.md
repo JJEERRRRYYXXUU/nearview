@@ -1,6 +1,6 @@
 # Nearview for Android
 
-This experimental viewer connects to an attended Nearview Mac host on a private LAN, an overlay or an authenticated iroh path without a VPN. The app uses Kotlin, Jetpack Compose Material 3 and Android views with minimum API 28 and target API 35. The [Rust core](../../Core/nearview-core/README.md) owns transport, enrollment, grants and input. Android owns the display, sound, camera and local key protection. A debug-signed preview is available with the [private v0.3.0 release](../../README.md#android-preview). Build it locally with the steps below. Signing keys and APKs stay out of source control.
+This experimental viewer connects to an attended Mac or [Windows PC](../WindowsHost/README.md) over authenticated iroh. The Mac also supports the older private LAN and overlay protocols. The app uses Kotlin, Jetpack Compose Material 3 and Android views with minimum API 28 and target API 35. The [Rust core](../../Core/nearview-core/README.md) owns transport, enrollment, grants and input. Android owns the display, sound, camera and local key protection. A debug-signed preview is available with the [private v0.3.0 release](../../README.md#android-preview). Build it locally with the steps below. Signing keys and APKs stay out of source control.
 
 ## Check the sources without a device SDK
 
@@ -47,12 +47,28 @@ Android requires ACCESS_NETWORK_STATE to register a default-network callback. To
 python3 -B Scripts/check-android-apk.py --network-callback
 ```
 
+## Release builds
+
+From the repository root run `bash Scripts/check-shared.sh --apk`. This builds the signed debug APK and the non-debuggable, R8-minified release with resource shrinking. [Keep rules](app/proguard-rules.pro) preserve UniFFI classes, native bindings, JNA callbacks and structure field names. The verifier inspects the final DEX types, native library symbols, ABI sets, manifest, permissions, alignment and signing state. Test a minified build on each supported architecture before distribution.
+
+| Build | Output under `app/build/outputs/apk/` | Intended use |
+| --- | --- | --- |
+| Debug | `debug/app-debug.apk` | Testing with `adb install -r`. CI offers a copy named `NearviewAndroid-debug.apk`. |
+| Release without local keys | `release/app-release-unsigned.apk` | Inspect or sign separately. Android requires a signature to install. |
+| Locally signed Release | `release/app-release.apk` | Verify the certificate and test the update path before distribution. |
+
+For a locally signed build, create `signing.local.properties` in this directory with `storeFile`, `storePassword`, `keyAlias` and `keyPassword` set locally. Point `storeFile` at a protected `.jks` or `.keystore`. Keep both files private and out of Git. Securely back up the key separately. CI ignores local signing settings. An incomplete local configuration stops the build.
+
+Use `adb devices`, confirm the expected device is authorized and select it explicitly if more than one is present. Install a signed APK with `adb install -r app/build/outputs/apk/debug/app-debug.apk` from this directory. Open Nearview. Check the app process for fatal exceptions. Test pairing, connection, rotation and release of held input on disconnect. A signature mismatch blocks an update. Do not uninstall without deciding whether to discard pairings and local data. The test key from a hosted runner may differ after a rebuild.
+
+Both standard APKs request only Camera and Internet. Camera hardware is optional. Paste a code on devices without a suitable camera. The signed application ID stays the same across phone and tablet layouts. Settings shows the app version and an optional support link. Opening Settings alone never starts a browser.
+
 ## First connection
 
-1. Choose **Anywhere** for cellular or **Local Wi-Fi** for a private network. Open **Pair Device** on the host, even if another viewer is connected. Nearview currently ships a Mac host. The viewer also recognizes Windows PC, Linux PC and generic Computer platform labels.
+1. Choose **Anywhere** for cellular or **Local Wi-Fi** for a private network. Open **Pair Device** on the host, even if another viewer is connected. For a Windows PC use its QR or copied code. A discovery result is only a hint. The viewer recognizes Mac, Windows PC, Linux PC and generic Computer labels.
 2. Choose **Scan QR** or **Paste Code**. With camera access denied, use **Open Settings** or paste the one-time code. Compare each group of the host ID before requesting pairing. Compare the viewer ID on the host before approving. Manual setup requires entering the viewer fingerprint on the host.
 3. For a direct connection, review the [relay settings](../../SECURITY.md#network-boundary) on both devices. Scanned custom lists are prefilled. Review one origin per line and use **Test Relays** to check reachability. Two or more origins require v0.4 on both ends. If a legacy host offers several addresses, select a reachable private address.
-4. Choose **Start Sharing** on the Mac. Tap **Connect** in **Saved Computers**. The card shows the preferred connection type until a route has been measured, then the last route. Use **Verify ID** to recheck both fingerprints. For an Anywhere pairing, tap the route badge to open **Relay Settings**. **Settings** lets you rename the computer locally or change playback preferences. Audio starts off.
+4. Choose **Start Sharing** on the host. Tap **Connect** in **Saved Computers**. The card shows the preferred connection type until a route has been measured, then the last route. Use **Verify ID** to recheck both fingerprints. For an Anywhere pairing, tap the route badge to open **Relay Settings**. **Settings** lets you rename the computer locally or change playback preferences. Audio starts off.
 5. Android remembers one verified computer. You can review a new code while keeping that pairing. A different computer requires explicit replacement. A failed or cancelled scan preserves the old record. **Nearby Computers** searches for private addresses on request. A suggestion cannot pair or connect by itself.
 
 ## Viewing and control

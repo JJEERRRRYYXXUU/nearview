@@ -109,18 +109,27 @@ public struct NearbyComputers: View {
             }
             ForEach(search.suggestions.keys.sorted(), id: \.self) { address in
                 let platform = search.suggestions[address] ?? .unknown
-                Button {
-                    search.endSearch()
-                    select(address)
-                } label: {
-                    Label {
-                        VStack(alignment: .leading) {
-                            Text(platform.title)
-                            Text(address).font(.callout.monospaced()).fixedSize(horizontal: false, vertical: true)
-                        }
-                    } icon: { Image(systemName: platform.symbol) }
-                    .frame(minHeight: 44)
-                }.accessibilityHint("Fills in an address. Check it against the host before connecting.")
+                let label = Label {
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text(platform.title)
+                        Text(address).font(.callout.monospaced()).fixedSize(horizontal: false, vertical: true)
+                    }
+                } icon: { Image(systemName: platform.symbol) }
+                if platform == .windows {
+                    // This host speaks the authenticated peer protocol, not
+                    // the older manual LAN port. A TXT record cannot pin it.
+                    VStack(alignment: .leading, spacing: 6) {
+                        label
+                        Text("Choose Pair Device on the PC, then scan its QR code or paste the code here.")
+                            .font(.callout).foregroundStyle(.secondary)
+                    }.fixedSize(horizontal: false, vertical: true)
+                } else {
+                    Button {
+                        search.endSearch()
+                        select(address)
+                    } label: { label.frame(minHeight: 44) }
+                        .accessibilityHint("Fills in an address. Check it against the host before connecting.")
+                }
             }
             if !search.searchNote.isEmpty {
                 Text(search.searchNote).font(.footnote).foregroundStyle(.secondary)

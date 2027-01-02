@@ -11,7 +11,7 @@ import zipfile
 
 ROOT = Path(__file__).resolve().parents[1]
 OUT = ROOT / ".build/handoff"
-NAME = "Nearview-v0.4-dev-source.zip"
+NAME = "Nearview-v0.5-dev-source.zip"
 WRAPPER = "Apps/AndroidViewer/gradle/wrapper/gradle-wrapper.jar"
 WRAPPER_SHA256 = "498495120a03b9a6ab5d155f5de3c8f0d986a449153702fb80fc80e134484f17"
 ANDROID_FILES = {
@@ -21,6 +21,7 @@ ANDROID_FILES = {
 RELAY_FILES = {"Deploy/iroh-relay/" + name for name in (
     ".dockerignore", "Dockerfile", "config.toml.example", "docker-compose.yml",
     "iroh-relay.service.example", "relay.sh", "README.md",
+    ".env.example", "configure.py", "haproxy.cfg", "health.sh",
 )}
 FOLDERS = {"Apps", "Core", "Sources", "Tests", "Scripts", "Nearview.xcodeproj", "Benchmarks"}
 ROOT_FILES = {".gitattributes", ".gitignore", ".swift-format", "altstore-source.json", "LICENSE", "NOTICE", "Package.swift"}
@@ -60,7 +61,10 @@ def source_index():
             check(path in ROOT_FILES or p.suffix == ".md", "Unexpected root file")
         else:
             check(
-                path in {".github/workflows/ci.yml", ".github/workflows/release.yml"}
+                path in {".github/workflows/ci.yml", ".github/workflows/release.yml", ".github/workflows/windows-host.yml",
+                         ".github/FUNDING.yml", "Core/Support.txt", "Apps/AndroidViewer/app/proguard-rules.pro"}
+                or (p.parts[0] == "docs" and p.suffix == ".md")
+                or (p.parts[:2] == ("Apps", "WindowsHost") and p.suffix in {".rs", ".toml", ".lock"})
                 or path in ANDROID_FILES or path in RELAY_FILES or path == "THIRD_PARTY/iroh-BSD3"
                 or (p.parts[:2] == ("Core", "nearview-core") and p.suffix in {".rs", ".toml", ".lock"})
                 or (p.parts[:2] == ("Apps", "AndroidViewer") and p.suffix in {".kt", ".kts", ".xml"})

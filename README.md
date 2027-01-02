@@ -1,36 +1,51 @@
 # Nearview
 
-**Nearview v0.4-dev** shares one Mac window or display at a time with one viewer. The latest private release remains v0.3.0. Connect an iPhone, iPad or [Android phone or tablet](Apps/AndroidViewer/README.md) over Wi-Fi or cellular with **Direct P2P (No VPN)**. The Apple Silicon Mac host uses the shared Rust [nearview-core](Core/nearview-core/README.md) and iroh 1.7.0 for authenticated QUIC. **Auto** tries a direct route and can use an end-to-end encrypted relay when networks block it.
+**Nearview v0.5-dev** lets you view and control a Mac or Windows PC from an iPhone, iPad, Android phone or tablet, or another Mac. A Mac can share one window or display. A Windows PC shares one display. Both hosts use the Rust [nearview-core](Core/nearview-core/README.md) and iroh 1.7.0 for authenticated QUIC with end-to-end encryption.
+
+This repository is private while we validate the development builds. The latest private release is [v0.3.0](#install-v030). The [Windows host](Apps/WindowsHost/README.md) is new. Test it with a harmless desktop first.
 
 Every share is attended. The host starts sharing, keeps a floating **Stop** button visible and decides locally whether to allow control. Every new share starts **View Only**.
 
-[Install v0.3.0](#install-v030) · [First cellular session](#first-cellular-session) · [Build from source](#run-locally) · [Private release](https://github.com/JJEERRRRYYXXUU/nearview/releases/tag/v0.3.0)
+[Install the development build](#install-the-development-build) · [First cellular session](#first-cellular-session) · [Build from source](#run-locally) · [Private release](https://github.com/JJEERRRRYYXXUU/nearview/releases/tag/v0.3.0)
 
 <!-- Demo slot: docs/media/nearview-cellular-audio.mp4. Replace this comment with a reviewed 10–15 second recording, at most 1920 px on the long edge. -->
 
 [Roadmap](ROADMAP.md) · [Architecture](ARCHITECTURE.md) · [Wire protocol](PROTOCOL.md) · [Security](SECURITY.md) · [Benchmarks](BENCHMARKS.md) · [Contributing](CONTRIBUTING.md)
 
+## Install the development build
+
+A paid Apple Developer Program membership is optional for local development. Sign in with repository access. For downloads, choose a successful `v0.5-dev` push and check the revision and SHA-256 in the workflow before running a build. Artifacts expire. Build from source if the download is unavailable.
+
+| Device | How to start |
+| --- | --- |
+| Windows 10 or 11 x64 host | Download `nearview-host-windows.zip` from [Windows host runs](https://github.com/JJEERRRRYYXXUU/nearview/actions/workflows/windows-host.yml?query=branch%3Av0.5-dev). Extract it and launch `nearview-host-windows.exe` as a standard user. See [hardware requirements and Cargo build](Apps/WindowsHost/README.md). |
+| Android phone or tablet | Download `NearviewAndroid-debug.apk` from [Nearview CI](https://github.com/JJEERRRRYYXXUU/nearview/actions/workflows/ci.yml?query=branch%3Av0.5-dev). This single test APK includes arm64-v8a and x86_64. Use `adb install -r NearviewAndroid-debug.apk`. Different debug keys can prevent updates. Read the [signing and installation guide](Apps/AndroidViewer/README.md#release-builds) before replacing an existing install. |
+| Apple Silicon Mac host or viewer | Use Xcode on macOS 14 or later. [Build the shared framework](TESTING.md#shared-core-and-android), then run **NearviewHost** or **NearviewMac** on My Mac from [the Xcode project](Nearview.xcodeproj). See [Mac setup](#mac-host-and-viewer). |
+| iPhone or iPad | Use the same framework and a free Apple Account in Xcode. Choose your Personal Team, a unique local bundle ID and **NearviewPhone**. [Run on a paired device](#physical-iphone-setup). Free provisioning requires rebuilding about every seven days. |
+
+Windows development builds are unsigned. Mac downloads are not notarized. Keep operating system protections enabled. If Gatekeeper blocks a Mac archive, verify the source and build locally in Xcode. For a trusted, verified app, review the per-app exception in **System Settings → Privacy & Security**. Never disable Gatekeeper globally.
+
 ## First cellular session
 
-1. Turn off the VPN on both devices. On the Mac choose **Anywhere** and **Relay · Auto** in v0.4-dev, or **Direct P2P (No VPN)** and **Auto** in v0.3. On the viewer, check that you want the same relay policy before approving.
-2. On the Mac select **Pair Device** (**Create pairing code** in v0.3). Scan the QR code or enter the invitation within two minutes. Compare the Mac fingerprint before requesting pairing, then compare the viewer fingerprint on the Mac before choosing **Approve**.
-3. Pick a safe window or display, check whether system audio is appropriate and select **Start sharing**. Leave **Stop** visible. With the phone on cellular, tap **Connect** under **Saved Computers**. Older viewers may say **Connect to Mac** or **Connect in View Only**.
-4. Check **LAN**, **Direct P2P**, **Custom Relay** or **Public Relay** in development builds. The v0.3 release uses **Encrypted Relay** for both relay types. The route can change during a share. End with **Stop** on the Mac.
+1. On the host choose **Anywhere** and **Relay · Auto**. For a private relay, follow [Self-hosting a relay](docs/SELF_HOSTING_RELAY.md). Check the same policy on the viewer. No VPN is required.
+2. Choose **Pair Device**. Scan the QR code with Nearview or paste the invitation within two minutes. Compare the host fingerprint on the viewer and the viewer fingerprint on the host. Approve the matching device locally. Treat copied codes as secrets.
+3. Pick a safe source, review the preview and audio setting and select **Start Sharing**. Leave **Stop** visible. On cellular, tap **Connect** under **Saved Computers**. Pairing alone cannot start a share.
+4. Check the route while you watch. A direct path can change to an encrypted relay during a session. End with **Stop** on the host. The older v0.3 Apple interface calls the network mode **Direct P2P (No VPN)**.
 
 Auto can publish a stable endpoint identifier and relay information to external discovery services. Operators can observe timing and network metadata. For a reachable private route without directory or relay use, select **Direct only** on both devices. Review the [network boundary](SECURITY.md#network-boundary) and [cellular test record](HUMAN_CHECKPOINTS.md#v03-cellular-with-vpn-off).
 
 ## How a frame gets to the viewer
 
-ScreenCaptureKit captures the selected source. VideoToolbox encodes H.264 or HEVC in hardware. Private-address sessions use Network.framework and mutually authenticated QUIC. Direct P2P uses iroh with separate streams for video, control, audio and clipboard. Apple viewers decode with VideoToolbox and present through Metal. Android sends coded frames to MediaCodec for direct presentation on a SurfaceView. Bounded queues let the viewer show the freshest available decoded frame when it falls behind.
+On a Mac, ScreenCaptureKit captures the selected source and VideoToolbox encodes H.264 or HEVC in hardware. The Windows host captures through DXGI Desktop Duplication, prefers a hardware Media Foundation encoder and falls back to H.264 in software when available. Apple private-address sessions use Network.framework and mutually authenticated QUIC. Direct P2P uses iroh with separate streams for video, control, audio and clipboard. Apple viewers decode with VideoToolbox and present through Metal. Android sends coded frames to MediaCodec for direct presentation on a SurfaceView. Bounded queues let the viewer show the freshest available decoded frame when it falls behind.
 
-## In v0.4-dev
+## Viewer and host controls
 
-- **Get ready.** Once Screen Recording is granted, the host shows a thumbnail of the selected display or window. Refresh updates it. Choose a harmless source before you share. Report exports measurements and Settings contains permission and relay controls.
-- **Pair a device.** Choose **Pair Device** on the dashboard or menu bar, in Ready or Live. On your phone or tablet tap **Scan QR** and point at the code. You can also use **Copy Code** and **Paste Code**. Compare the host ID before requesting pairing, then verify the viewer ID and approve on the host. A code lasts two minutes and works once. The host keeps the other devices. Use **Verify ID** or **Remove** on the matching row.
-- **Switch viewers.** Disconnect the current viewer before connecting the next. The next device starts in View Only. Removing the connected viewer stops the share. Removing an idle device keeps the other pairings.
-- **Share and stop.** Check the source, then choose Start Sharing. Use the red Stop button at any time. The menu bar also offers Open Host, View Only, Pair Device and Stop Sharing. When the Mac approves Control, a viewer can switch between Control and View until the Mac revokes it.
-- **Change displays.** Enable **Allow display switching** on a display share to let the viewer choose any of your screens, including ones attached later. Open Display on the Mac viewer or More → Display on the phone. A change resets zoom and releases held input. Window shares stay view-only.
-- **Connect again.** Select **Connect** under **Saved Computers**. The platform label identifies a Mac, Windows PC, Linux PC or generic computer. The route badge describes the last connection when available. **Nearby Computers** suggests addresses on request. **Pair Computer** and Settings are in the desktop titlebar. Only macOS hosting ships in this build.
+- **Get ready.** Choose a harmless source and check the thumbnail before sharing. The Mac needs Screen Recording access for its display or window preview. On Windows, select a display on the unlocked desktop. Use **Refresh** for a new preview.
+- **Pair a device.** Choose **Pair Device** on the dashboard, in the Mac menu bar or in the Windows tray. Pairing on Windows revokes Control and requires a private pairing window during a live share. On your phone or tablet tap **Scan QR** and point at the code. You can also use **Copy Code** and **Paste Code**. Compare the host ID before requesting pairing, then verify the viewer ID and approve on the host. A code lasts two minutes and works once. The host keeps the other devices. Use **Verify ID** or **Remove** on the matching row.
+- **Switch viewers.** Disconnect the current viewer before connecting the next. The next device starts in View Only. Removing a device drops its trust and disconnects it immediately. The Mac ends the share when the active viewer is removed. Windows can keep the share open for the remaining trusted viewers. Use **Stop** to end it for everyone.
+- **Share and stop.** Check the source, then choose Start Sharing. Use the red Stop button at any time. The menu bar or tray also offers Open Host, View Only, Pair Device and Stop Sharing. Once the host approves Control, the viewer can pause and resume input. Choose **View Only** on the host to revoke the grant.
+- **Change displays.** Enable **Allow display switching** to let the viewer choose another display. Windows stops sharing when the display configuration changes. Review the new preview before starting again. Open Display on the Mac viewer or More → Display on the phone. A change resets zoom and releases held input. Window shares stay view-only.
+- **Connect again.** Select **Connect** under **Saved Computers**. The platform label identifies a Mac, Windows PC, Linux PC or generic computer. The route badge describes the last connection when available. **Nearby Computers** suggests addresses on request. **Pair Computer** and Settings are in the desktop titlebar. Linux is a metadata label for future compatibility.
 - **Choose a view.** A compact portrait phone opens in Readable at twice Fit. Tablets, landscape windows and wider layouts open in Fit. Tap the view to cycle Readable → Fit → 1:1. Rotate requests the opposite orientation. Fold or reveal the controls with the edge handle. Tap the live indicator for Stats.
 - **Point and pan.** Touch maps a tap to the desktop. In Touch or View, double tap to zoom. Trackpad follows the cursor near an edge. Tap to click, tap with two fingers to right-click or double-tap and drag to hold. With an updated host, two fingers scroll at any zoom. Pinch to zoom the remote app, or select local zoom in **Settings → Trackpad Gestures**. See **More → Gestures** for the connected computer’s three- and four-finger actions. As the cursor moves behind the dock, the buttons dim and pass clicks through. Move away or tap the edge to restore them.
 - **Work on a tablet.** Open Saved Computers and Nearby Computers side by side. Narrow windows stack the cards. The session controls stay centered as the window changes size. With Control active, use a hardware keyboard, mouse or trackpad directly. A pen points at the desktop. System shortcuts stay local. See [tablet checks](HUMAN_CHECKPOINTS.md#tablets-and-foldables).
@@ -40,11 +55,11 @@ ScreenCaptureKit captures the selected source. VideoToolbox encodes H.264 or HEV
 ## Everyday controls
 
 - **Adapt to cellular.** Delay-based adaptive bitrate (ABR) cuts the target as queues grow and restores quality as they drain. Check route, RTT, queue delay, target and skipped frames in the host HUD. Freshness limits discard old frames instead of extending the queue. See [WAN behavior and local comparisons](BENCHMARKS.md#wan-control-and-lan-parity).
-- **Listen in stereo.** Native Opus carries system audio at 48 kHz. Share system audio defaults on where supported. Switch it off before starting a share if other apps might play private sound. Use **Audio** on the Mac viewer or **More → Audio** on a phone for mute and volume. A same-Mac preview starts muted. On iPhone, playback starts unmuted at full app volume and works in Silent Mode. On iPhone tap the status pill and choose **Report** to check audio delivery and the output route. The microphone stays off.
+- **Listen in stereo.** Native Opus carries system audio at 48 kHz. The Mac starts with **Share system audio** enabled where available. Windows starts with **Share audio** off. Keep it off if other apps might play private sound. Use **Audio** on the Mac viewer or **More → Audio** on a phone for mute and volume. A same-Mac preview starts muted. On iPhone, playback starts unmuted at full app volume and works in Silent Mode. On iPhone tap the status pill and choose **Report** to check audio delivery and the output route. The microphone stays off.
 - **Share text on Apple devices.** On iPhone open **More → Clipboard**. Both Apple devices must enable **Sync clipboard text** for the current session. New plain text up to 256 KiB replaces the other clipboard. Use **Send Clipboard** for existing text and the native Paste button on iPhone. Clipboard sharing can work in View Only. Check [what gets filtered](SECURITY.md#clipboard-and-macros) before opting in.
 - **Use the thumb-zone Dev and Macro bar.** On iPhone, after local control approval, open **More controls** then **Dev bar** for Esc, Tab, Ctrl+C, Enter, arrows and sticky modifiers. A highlighted, underlined modifier stays down until released. Open **Manage macros** to edit, drag to reorder in Edit mode, swipe to delete or add a shortcut or snippet. Snippets never append Return. Release extra modifiers before running a named shortcut.
 - **Keep small text clear.** In a current viewer open **Quality**. Sharp Text uses up to 2560 × 1600 and 20 Mb/s. Balanced uses up to 1920 × 1080 and 10 Mb/s. Both add a bounded still update. Data Saver uses up to 1280 × 720 and 6 Mb/s without refinement. The Mac’s ceiling still applies. Tap the iPhone telemetry control to check actual resolution, codec, rate and detail. On phones, tap the status dot to open the HUD. [Pointer travel](BENCHMARKS.md#interactive-video-parity) keeps the same coded size as View Only. See [physical checks](HUMAN_CHECKPOINTS.md#clarity-on-a-real-display).
-- **Return from another app.** The phone shields the desktop and disconnects on backgrounding. The Mac releases held keys and buttons. After local approval, **Keep Control on Reconnect** defaults on for the same paired viewer and the same running share. **View Only** or **Stop** on the Mac cancels it. Clipboard consent never returns automatically.
+- **Return from another app.** The phone shields the desktop and disconnects on backgrounding. The host releases held keys and buttons. Windows requires new approval after reconnecting or changing display geometry. On a Mac, after local approval, **Keep Control on Reconnect** defaults on for the same paired viewer and the same running share. **View Only** or **Stop** on the Mac cancels it. Clipboard consent never returns automatically.
 
 In [16 matched Release trials](BENCHMARKS.md#v02-audio-text-and-idle-video), the median time from a ready Opus source block to simulated output was about 20 ms. Idle encoded video fell to zero with both codecs. The [physical checks](HUMAN_CHECKPOINTS.md#v02-device-pass) cover VPN handoff, live sound, clipboard permission prompts and thumb reach.
 
@@ -68,13 +83,17 @@ All 2,048 simulated H.264 actions matched a presented frame. The phone measured 
 
 See the [hardware results and methods](BENCHMARKS.md#physical-iphone-18-pro-max-over-real-wi-fi) for stage distributions, HEVC, interruptions and recovery.
 
-## Who can control the Mac?
+## Who can control the computer?
 
-- The host must be present and start each share. Sessions begin **View Only**. Windows and same-Mac sessions stay view only.
+- The host must be present and start each share. Sessions begin **View Only**. Mac window shares and same-Mac sessions stay view only.
 - Each side checks the other device’s pinned certificate for private-address sessions or its Ed25519 endpoint key for Direct P2P. Pairing alone grants no control.
-- A remote display share needs local **Control** approval and macOS Accessibility access. **View Only** revokes control. A display grant can affect the entire signed-in desktop.
-- The host keeps a floating **Stop** button visible throughout sharing. Losing the indicator ends the session. System overlays can obscure the panel. Stop before leaving or locking the Mac.
+- A remote display share needs local **Control** approval. On macOS, grant Accessibility access. Windows input requires the current unlocked desktop. **View Only** revokes control. A display grant can affect the entire signed-in desktop.
+- The host keeps a floating **Stop** button visible throughout sharing. Losing the indicator ends the session. System overlays can obscure the panel. Stop before leaving or locking the computer.
 - On cutoff the host refuses new input, then attempts to release held buttons, keys and modifiers from its safety ledger. A cleared ledger cannot confirm delivery to every app. See [safety limits and recovery](SECURITY.md#attended-control).
+
+## Support Nearview
+
+Nearview is free and open source under the [Apache License 2.0](LICENSE). There are no paid features. The first **$99/year** in community support goes toward Apple Developer Program enrollment so we can offer notarized macOS downloads and one-tap iPhone and iPad TestFlight installs without weekly Xcode rebuilds. These are funding goals. [Check funding status and setup](docs/FUNDING_SETUP.md#support-nearview).
 
 ## Install v0.3.0
 
@@ -121,7 +140,7 @@ open .build/apps/NearviewMac.app
 
 ### Pair and share
 
-Use the [cellular instructions](#first-cellular-session) for the mobile v3 transport. For an older v0.1 or v0.2 peer or a separately configured private VPN, use LAN or overlay mode.
+Use the [cellular instructions](#first-cellular-session) for mobile v3 and the [Windows guide](Apps/WindowsHost/README.md) for PC hosts. These manual address steps apply to the Mac host. For an older v0.1 or v0.2 peer or a separately configured private VPN, use LAN or overlay mode.
 
 1. Choose **Local Wi-Fi** and **Pair Device** on the host. It suggests an available private route. Check the address before proceeding. For a remote connection, keep both devices on the same trusted overlay and permit the selected peer to reach UDP 49514. No Bonjour setup is needed.
 2. On iPhone or iPad use **Scan QR**. On the desktop viewer use **Pair Computer** and open a local QR image. On either viewer you can paste the compact code and choose **Review**. Compare every group of the host fingerprint with the Mac. Choose **Request pairing**, compare the viewer fingerprint on the host and choose **Approve**. The code expires after two minutes.

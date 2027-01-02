@@ -1310,5 +1310,6 @@ private struct HostSettings: View {
                 }
             }
         }
+        DesktopSupport()
     }
 }

@@ -8,7 +8,7 @@ import tempfile
 import unittest
 from zipfile import ZipFile
 
-from altstore import SOURCE_FILE, require_v3
+from altstore import SOURCE_FILE, require_v3, verify_mobile_content
 from release import archive_app, checksums, verify, verify_apk
 
 
@@ -26,6 +26,17 @@ class ReleaseTests(unittest.TestCase):
         self.assertEqual([v["version"] for v in app["versions"]], [number, "0.2.0"])
         self.assertEqual(app["versions"][1]["size"], 3836508)
         self.assertIn("/v0.2.0/NearviewPhone-v0.2.0-unsigned.ipa", app["versions"][1]["downloadURL"])
+
+    def test_phone_has_no_desktop_funding_entry(self):
+        verify_mobile_content(b"Contact support or connect to a computer")
+        page = (SOURCE_FILE.parent / "Core/Support.txt").read_text().strip()
+        self.assertTrue(page.startswith("https://"))
+        self.assertEqual(len(page.split()), 1)
+        for term in ("Support Nearview", "FUNDING_SETUP", "https://github.com/sponsors/test",
+                     "https://ko-fi.com/test", "https://buymeacoffee.com/test", page):
+            for encoding in ("utf-8", "utf-16-le", "utf-16-be"):
+                with self.subTest(term=term, encoding=encoding), self.assertRaisesRegex(ValueError, "funding"):
+                    verify_mobile_content(b"prefix" + term.swapcase().encode(encoding) + b"suffix")
 
     def test_mac_zip_omits_file_owner_dates_and_extended_attributes(self):
         app = self.folder / "NearviewMac.app"

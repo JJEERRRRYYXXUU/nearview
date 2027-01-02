@@ -101,7 +101,8 @@ impl Node {
     }
 
     /// Local Wi-Fi's optional second listener. No wildcard socket, relay,
-    /// default route, directory publication or invitation on this endpoint.
+    /// default route, directory publication or automatic invitations.
+    /// A local invitation requires its own explicit, subnet-bound call.
     pub async fn local_host(
         key: &Key,
         peer: Destination,
@@ -113,6 +114,21 @@ impl Node {
             key,
             Policy::DirectOnly,
             Role::Host(peer),
+            PORT,
+            Some(local),
+            |b| b,
+        )
+        .await
+    }
+
+    /// A user-opened, short-lived invitation bound to a single private
+    /// interface. Never turn a local invitation into an anywhere endpoint.
+    pub async fn local_enrollment(key: &Key, address: &str, prefix: u8) -> Result<Arc<Self>> {
+        let local = admission::LocalSubnet::new(address, prefix)?;
+        Self::bind_endpoint(
+            key,
+            Policy::DirectOnly,
+            Role::Enrollment,
             PORT,
             Some(local),
             |b| b,
@@ -294,7 +310,13 @@ impl Node {
             let lan = addr
                 .ip_addrs()
                 .copied()
-                .filter(|s| is_lan(s.ip()))
+                .filter(|s| {
+                    is_lan(s.ip())
+                        && self
+                            .admission
+                            .local_subnet()
+                            .is_none_or(|n| s.ip() == std::net::IpAddr::V4(n.address))
+                })
                 .min_by_key(|s| {
                     (
                         !matches!(s.ip(),std::net::IpAddr::V4(ip) if ip.is_private()),
@@ -397,7 +419,11 @@ impl Node {
             let Ok(Ok(c)) = timeout(Duration::from_secs(5), next).await else {
                 continue;
             };
-            if self.closing.load(SeqCst) || c.alpn() != protocol || c.remote_id() == self.id() {
+            if self.closing.load(SeqCst)
+                || c.alpn() != protocol
+                || c.remote_id() == self.id()
+                || !self.admission.permits_path(&c)
+            {
                 reject(&c);
                 continue;
             }
@@ -434,6 +460,10 @@ impl Node {
                     reject(&c);
                     continue;
                 };
+                if !self.admission.permits_path(&c) {
+                    reject(&c);
+                    continue;
+                }
                 if self.consumed.swap(true, SeqCst) || self.closing.load(SeqCst) {
                     reject(&c);
                     return Err(Error::Expired);
@@ -452,6 +482,7 @@ impl Node {
                     return Err(Error::Stopped);
                 }
                 return Ok(Request {
+                    local: self.admission.local_subnet(),
                     kind,
                     peer: Destination::pin_only(remote),
                     expires: ticket.expires(),
@@ -548,6 +579,7 @@ fn reject(c: &Connection) {
 }
 
 pub struct Request {
+    local: Option<admission::LocalSubnet>,
     kind: ViewerKind,
     peer: Destination,
     expires: u64,
@@ -563,7 +595,9 @@ impl Request {
         &self.peer
     }
     pub fn current(&self) -> bool {
-        self.c.close_reason().is_none() && unix_time().is_ok_and(|now| now < self.expires)
+        self.c.close_reason().is_none()
+            && self.local.is_none_or(|network| network.permits(&self.c))
+            && unix_time().is_ok_and(|now| now < self.expires)
     }
     /// Called only after the operator compares the authenticated fingerprint
     /// and approves this candidate. Persist trust only on mutual confirmation.

@@ -18,7 +18,7 @@ ELF = f"""
 
 
 class ManifestTests(unittest.TestCase):
-    sample = """package: name='local.nearview.viewer' versionCode='1' versionName='0.4.0'
+    sample = """package: name='local.nearview.viewer' versionCode='2' versionName='0.5.0'
 sdkVersion:'28'
 targetSdkVersion:'35'
 uses-permission: name='android.permission.INTERNET'
@@ -57,6 +57,17 @@ launchable-activity: name='local.nearview.viewer.MainActivity'
             with self.assertRaises(ValueError):
                 verify(malformed)
 
+    def test_release_rejects_debug_and_extra_permissions(self):
+        verify = runpy.run_path(str(Path(__file__).with_name("check-android-apk.py")))["verify_manifest"]
+        release = self.sample.replace("application-debuggable\n", "")
+        self.assertEqual(len(verify(release, release=True)), 2)
+        with self.assertRaises(ValueError):
+            verify(release)
+        with self.assertRaises(ValueError):
+            verify(self.sample, release=True)
+        with self.assertRaises(ValueError):
+            verify(release + "uses-permission: name='android.permission.ACCESS_NETWORK_STATE'\n", True, True)
+
     def test_only_the_callback_variant_may_request_network_state(self):
         verify = runpy.run_path(str(Path(__file__).with_name("check-android-apk.py")))["verify_manifest"]
         callback = self.sample + "uses-permission: name='android.permission.ACCESS_NETWORK_STATE'\n"
@@ -66,7 +77,7 @@ launchable-activity: name='local.nearview.viewer.MainActivity'
             verify(callback)
         with self.assertRaises(ValueError):
             verify(self.sample, True)
-        for bad in [self.sample.replace("0.4.0", "0.2.0"), self.sample.replace("28", "29"), self.sample.replace("35", "34"),
+        for bad in [self.sample.replace("0.5.0", "0.2.0"), self.sample.replace("28", "29"), self.sample.replace("35", "34"),
                     self.sample.replace("CAMERA", "RECORD_AUDIO"), self.sample.replace("MainActivity", "Other"),
                     self.sample + "uses-permission-sdk-23: name='android.permission.ACCESS_FINE_LOCATION'\n",
                     self.sample + "uses-permission: name='android.permission.CAMERA'\n"]:

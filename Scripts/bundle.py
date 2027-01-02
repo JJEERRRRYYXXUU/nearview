@@ -16,14 +16,16 @@ for product, role in (("NearviewHost", "Host"), ("NearviewMac", "Viewer")):
     executable = contents / "MacOS" / product
     executable.parent.mkdir(parents=True, exist_ok=True)
     shutil.copy2(binary_dir / product, executable)
+    (contents / "Resources").mkdir(exist_ok=True)
+    shutil.copy2("Core/Support.txt", contents / "Resources/Support.txt")
     info = dict(
         CFBundleName="Nearview " + role,
         CFBundleDisplayName="Nearview " + role,
         CFBundleExecutable=product,
         CFBundleIdentifier="local.nearview." + role.lower(),
         CFBundlePackageType="APPL",
-        CFBundleVersion="1",
-        CFBundleShortVersionString="0.4.0",
+        CFBundleVersion="2",
+        CFBundleShortVersionString="0.5.0",
         LSMinimumSystemVersion="14.0",
         NSHighResolutionCapable=True,
         NSPrincipalClass="NSApplication",

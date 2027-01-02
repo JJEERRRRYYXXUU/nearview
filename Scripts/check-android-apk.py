@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Audit the installed form of the debug viewer, including both packaged native bridges."""
+"""Audit the debug or minified release viewer, including both packaged native bridges."""
 
 import argparse
 import hashlib
@@ -39,7 +39,8 @@ def verify_libraries(names):
     require({s for s in names if s.endswith(".so")} == expected, "Unexpected native library set")
 
 
-def verify_manifest(report, callback=False):
+def verify_manifest(report, callback=False, release=False):
+    require(not (callback and release), "Network callback is debug-only")
     version = re.search(r'^\s*versionName\s*=\s*"([^"]+)"', (ROOT / "Apps/AndroidViewer/app/build.gradle.kts").read_text(), re.MULTILINE)
     require(version and re.fullmatch(r"\d+\.\d+\.\d+", version[1]), "Expected a stable Android preview version")
     permissions = {"android.permission.CAMERA", "android.permission.INTERNET"}
@@ -50,7 +51,7 @@ def verify_manifest(report, callback=False):
     require("package: name='local.nearview.viewer'" in report and f"versionName='{version[1]}'" in report
             and "launchable-activity: name='local.nearview.viewer.MainActivity'" in report
             and re.search(r"^(?:minSdkVersion|sdkVersion):'28'$", report, re.MULTILINE)
-            and "targetSdkVersion:'35'" in report and "application-debuggable" in report, "Unexpected app or SDK")
+            and "targetSdkVersion:'35'" in report and ("application-debuggable" in report) == (not release), "Unexpected app or SDK")
     return sorted(permissions)
 
 
@@ -80,18 +81,33 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("apk", nargs="?", type=Path, default=APK)
     parser.add_argument("--network-callback", action="store_true", help="Expect the optional callback manifest")
+    parser.add_argument("--release", action="store_true", help="Require the minified non-debuggable build")
+    parser.add_argument("--signed", action="store_true", help="Require one non-debug release signer")
     args = parser.parse_args()
+    require(not args.signed or args.release, "Only use --signed with --release")
     apk = args.apk.resolve()
     sdk = sdk_path()
     tools = sdk / "build-tools/35.0.0"
     readelf = tool_bin(choose(sdk, os.environ.get("ANDROID_NDK_HOME"))) / "llvm-readelf"
-    permissions = verify_manifest(output(tools / "aapt2", "dump", "badging", apk), args.network_callback)
+    permissions = verify_manifest(output(tools / "aapt2", "dump", "badging", apk), args.network_callback, args.release)
     verify_tablet_manifest(output(tools / "aapt2", "dump", "xmltree", apk, "--file", "AndroidManifest.xml"))
     print("Verified resizable tablet activity, live configuration flags and optional camera features")
-    signer = output(tools / "apksigner", "verify", "--verbose", "--print-certs", apk)
-    subjects = re.findall(r"^Signer #\d+ certificate DN: (.*)$", signer, re.MULTILINE)
-    require(len(subjects) == 1 and set(subjects[0].split(", ")) == {"CN=Android Debug", "O=Android", "C=US"},
-            "Expected one generic Android debug identity")
+    signing = subprocess.run([tools / "apksigner", "verify", "--verbose", "--print-certs", apk],
+                             capture_output=True, text=True)
+    subjects = re.findall(r"^Signer #\d+ certificate DN: (.*)$", signing.stdout, re.MULTILINE)
+    if not args.release:
+        require(signing.returncode == 0 and len(subjects) == 1 and set(subjects[0].split(", ")) ==
+                {"CN=Android Debug", "O=Android", "C=US"}, "Expected one generic Android debug identity")
+        identity = "debug signature"
+    elif args.signed:
+        require(signing.returncode == 0 and len(subjects) == 1 and "Android Debug" not in subjects[0],
+                "Expected one non-debug release signer")
+        identity = "local release signature"
+    else:
+        require(signing.returncode == 1 and not subjects and
+                "Missing META-INF/MANIFEST.MF" in signing.stderr and b"APK Sig Block 42" not in apk.read_bytes(),
+                "Expected an unsigned release APK")
+        identity = "unsigned release"
     subprocess.run([tools / "zipalign", "-c", "-P", "16", "4", apk], check=True)
     methods = declarations(KOTLIN.read_text(), HEADER.read_text())
     require(CONNECT in methods, "Missing P2P binding")
@@ -106,6 +122,10 @@ def main():
             require(data.startswith(b"dex\n"), "Invalid DEX")
             strings.update(dex_strings(data))
         require(all(method.encode() in strings for method in methods), "Missing packaged Kotlin declarations")
+        bridge_types = {b"Llocal/nearview/core/UniffiLib;", b"Llocal/nearview/core/PeerNode;",
+                        b"Lcom/sun/jna/Native;", b"Lcom/sun/jna/Structure;", b"Lcom/sun/jna/Callback;"}
+        require(bridge_types <= strings, "Missing or renamed JNA or UniFFI types")
+        require((ROOT / "Core/Support.txt").read_bytes().strip() in strings, "Missing Settings support page")
         for abi in MACHINES:
             for lib in NATIVE:
                 path = Path(tmp) / f"lib{lib}.so"
@@ -121,7 +141,7 @@ def main():
             print(f"Verified packaged {abi} ELF, 16 KB alignment and {len(methods)} bridge exports")
     artifact(apk)
     print(f"Verified {apk.name} · {apk.stat().st_size} bytes · {len(dex)} DEX · API 28–35 · "
-          f"{', '.join(permissions)} · debug signature and privacy passed")
+          f"{', '.join(permissions)} · {identity} and privacy passed")
 
 
 if __name__ == "__main__":

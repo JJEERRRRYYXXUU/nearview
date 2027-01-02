@@ -33,6 +33,13 @@ PY
 cd Apps/AndroidViewer
 ./gradlew --no-daemon --console=plain -PjvmOnly :host-tests:test --rerun-tasks
 if "$apk"; then
-    ./gradlew --no-daemon --console=plain :app:assembleDebug :app:testDebugUnitTest :app:lintDebug
+    ./gradlew --no-daemon --console=plain :app:assembleDebug :app:testDebugUnitTest :app:lintDebug :app:assembleRelease
     python3 -B ../../Scripts/check-android-apk.py
+    release=app/build/outputs/apk/release
+    test -s app/build/outputs/mapping/release/mapping.txt
+    if [[ -z "${CI+x}" && -f signing.local.properties ]]; then
+        python3 -B ../../Scripts/check-android-apk.py --release --signed "$release/app-release.apk"
+    else
+        python3 -B ../../Scripts/check-android-apk.py --release "$release/app-release-unsigned.apk"
+    fi
 fi

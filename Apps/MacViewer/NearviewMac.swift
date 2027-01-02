@@ -634,6 +634,7 @@ struct MacViewer: View {
                         }
                     }
                 }
+                DesktopSupport()
             }
         }
     }

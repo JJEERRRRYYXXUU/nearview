@@ -1,6 +1,6 @@
 # Nearview relay for iroh 1.7.0
 
-Use one Linux VPS and one public DNS name per region. This kit builds the locked upstream server. It uses built-in Let’s Encrypt certificate issuance and renewal. No app credentials or screen contents belong on the server.
+Use one Linux VPS and one public DNS name per region. This kit builds the locked upstream server and puts an unprivileged HAProxy TCP frontend on port 443. The frontend leaves the TLS stream and ALPN intact. See the [short relay guide](../../docs/SELF_HOSTING_RELAY.md). It uses built-in Let’s Encrypt certificate issuance and renewal. No app credentials or screen contents belong on the server.
 
 ## Five-minute setup
 
@@ -15,12 +15,13 @@ Allow extra time for the initial build, DNS propagation and certificate issuance
 Open these ports at the provider and on the host. Allow outbound DNS and HTTPS. The usual STUN port here carries iroh QAD. Both this configuration and Nearview’s custom map override the upstream UDP port 7842. A generic STUN service will not work. Keep metrics private.
 
 1. Copy this **kit directory only** to a private directory on the VPS. Keep the source checkout and any operator files private.
-2. Run the following commands there. Replace `hostname` with the bare DNS name, and `contact` with a monitored email address without a URI prefix. Keep the template’s double quotes and single hostname. Use one hostname per certificate cache.
+2. Copy the environment example, edit both fields and run the setup helper with Python 3. Review the private admission options under [trust and capacity](#trust-and-capacity) before starting. The default upstream admission policy is open.
 
 ```sh
 umask 077
-cp config.toml.example config.toml
-vi config.toml
+cp .env.example .env
+vi .env
+python3 -B configure.py
 sudo chown 10001:10001 config.toml
 sudo chmod 0600 config.toml
 sudo docker compose config --quiet
@@ -31,13 +32,12 @@ sudo docker compose ps
 3. Wait for healthy status. The health check verifies the certificate and the HTTPS `/healthz` response inside the container. Also verify the public path from a separate network. Substitute the deployed name in this example.
 
 ```sh
-curl --fail --show-error https://relay.example.com/healthz
-curl --fail --show-error --output /dev/null https://relay.example.com/ping
+sh health.sh relay.example.com
 ```
 
-4. On the Mac choose **Direct P2P → Custom Relays → Configure relays**, add the HTTPS origin and choose **Test Relays**. Save, generate a fresh code, scan it on the viewer and compare fingerprints before approving. Test both ends. A successful HTTP probe measures a round trip after TLS setup. It does not prove QAD reachability, relay admission or video delivery. Confirm **Custom Relay** in the session when a direct path is unavailable.
+4. On the host choose **Anywhere → Relay Settings → Custom Relays**, add the HTTPS origin and choose **Test Relays**. Save, generate a fresh code, scan it on the viewer and compare fingerprints before approving. Test both ends. A successful HTTP probe measures a round trip after TLS setup. It does not prove QAD reachability, relay admission or video delivery. Confirm **Custom Relay** in the session when a direct path is unavailable.
 
-The image runs as UID/GID 10001. The named volume contains private ACME account and certificate keys. Keep it across restarts and upgrades. Protect backups and never mount it into multiple running replicas. If your runtime remaps user IDs, adjust the private file ownership to the mapped service UID. Edit the private copy as an administrator and recreate the service after changes. Check DNS, clock, volume ownership, port conflicts and firewall rules before retrying issuance. Avoid repeated issuance attempts. Rebuild after upstream security updates and recheck version compatibility.
+Both services run as UID/GID 10001. Only the relay sees the private configuration and state. The named volume contains private ACME account and certificate keys. Keep it across restarts and upgrades. Protect backups and never mount it into multiple running replicas. If your runtime remaps user IDs, adjust the private file ownership to the mapped service UID. Edit the private copy as an administrator and recreate the service after changes. Check DNS, clock, volume ownership, port conflicts and firewall rules before retrying issuance. Avoid repeated issuance attempts. Rebuild after upstream security updates and recheck version compatibility.
 
 ## Native systemd alternative
 
@@ -75,4 +75,4 @@ Relay TLS terminates at the relay. For session data the relay forwards **end-to-
 
 ## Local checks
 
-Run `python3 -B -m unittest discover -s Scripts -p test_relay_kit.py` from the [project root](../../README.md). With the pinned server installed, `python3 -B Scripts/check-relay.py` validates the ACME schema and starts a separate loopback-only test with a temporary certificate. See the [protocol](../../PROTOCOL.md) and [attended checks](../../HUMAN_CHECKPOINTS.md) for session boundaries.
+Run `python3 -B -m unittest discover -s Scripts -p test_relay_kit.py` from the [project root](../../README.md). With the pinned server installed, `python3 -B Scripts/check-relay.py` validates the ACME schema and starts a separate loopback-only test with a temporary certificate. Pass paths to the server and HAProxy as the two positional arguments to include TCP passthrough in the loopback test. See the [protocol](../../PROTOCOL.md) and [attended checks](../../HUMAN_CHECKPOINTS.md) for session boundaries.

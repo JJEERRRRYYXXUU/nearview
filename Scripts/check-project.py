@@ -63,7 +63,13 @@ for tid in project["targets"]:
     sources = [files[objects[r]["fileRef"]] for r in phases["PBXSourcesBuildPhase"]]
     check(sorted(sources) == sorted(root.glob("*.swift")), "Wrong source membership " + name)
     check(sum(f.read_text().count("@main ") for f in sources) == 1, "Application entry point " + name)
-    check(not phases["PBXResourcesBuildPhase"], "Info.plist must never be a copied resource")
+    resources = [files[objects[r]["fileRef"]] for r in phases["PBXResourcesBuildPhase"]]
+    check(resources == ([] if ios else [P("Core/Support.txt")]), "Unexpected copied resources for " + name)
+    if ios:
+        for file in [*sources, root / "Info.plist"]:
+            check(not any(term in file.read_text().casefold() for term in
+                          ("support nearview", "funding_setup", "github.com/sponsors", "ko-fi.com", "buymeacoffee.com")),
+                  "External funding reference in the mobile target")
     check(
         {objects[r]["productRef"] for r in phases["PBXFrameworksBuildPhase"]}
         == set(target["packageProductDependencies"]),
@@ -76,7 +82,7 @@ for tid in project["targets"]:
         check(
             s["SDKROOT"] == ("iphoneos" if ios else "macosx") and s["GENERATE_INFOPLIST_FILE"] == "YES", name
         )
-        check(s.get("MARKETING_VERSION") == "0.4.0", "Unexpected version " + name)
+        check(s.get("MARKETING_VERSION") == "0.5.0", "Unexpected version " + name)
         plist = root / "Info.plist"
         check(
             plist in files.values() and P(s["INFOPLIST_FILE"]) == plist,

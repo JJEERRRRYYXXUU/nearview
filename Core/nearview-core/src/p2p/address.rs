@@ -138,7 +138,9 @@ impl Destination {
         }
         self.relays.iter().map(ToString::to_string).collect()
     }
-    pub(super) fn pin_only(id: EndpointId) -> Self {
+    /// Construct a route-free identity record from an authenticated peer ID.
+    /// This does not admit a viewer or establish a network connection.
+    pub fn pin_only(id: EndpointId) -> Self {
         Self {
             id,
             lan: None,

@@ -47,16 +47,16 @@ Complete the [owner checks](HUMAN_CHECKPOINTS.md#v03-cellular-with-vpn-off) befo
 
 The [owner checklist](HUMAN_CHECKPOINTS.md#v04-live-displays-relays-and-mobile-input) separates generated integration checks from device evidence. Continue supporting v0.1–v0.3 with one source and their existing pairing formats.
 
-## Future · Windows host and viewer
+## v0.5 development · Windows host
 
-Use DXGI Desktop Duplication or Windows Graphics Capture (WGC) for capture, Media Foundation hardware codecs, D3D11 presentation and locally authorized `SendInput`. Add an optional hook for an external virtual display. Map Cmd and Ctrl intelligently between Mac and PC, with explicit handling of physical keys and shortcuts.
+The [Windows PC host](Apps/WindowsHost/README.md) uses DXGI Desktop Duplication, Media Foundation, WASAPI and locally approved SendInput. Validate mixed-DPI displays, graphics drivers, security prompts and held-input release on physical Windows 10 and 11 systems. A Windows viewer and virtual display integration remain future work.
 
 The target is eight host and viewer combinations. Each cell shows the planned first milestone.
 
 | Host ↓ / Viewer → | iOS | Android | Mac | Windows PC |
 | --- | --- | --- | --- | --- |
 | Mac | v0.1 | v0.3 | v0.1 | Planned |
-| Windows PC | Planned | Planned | Planned | Planned |
+| Windows PC | v0.5-dev | v0.5-dev | v0.5-dev | Planned |
 
 ## v1.0 · Native polish and physical benchmarks
 
