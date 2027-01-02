@@ -49,8 +49,6 @@ internal class ViewerWorker(
     @Volatile var stale = 0u
         private set
 
-    val trackpadHost: HostPlatform? get() = active?.trackpadHost()?.let { HostPlatform.from(it) }
-
     fun controls(): Controls? = active?.let { Controls(it) }
     fun start() { thread(name = "nearview-media", isDaemon = true) { work() } }
 

@@ -4,6 +4,13 @@ import android.content.Context
 import local.nearview.core.PadSettings
 import local.nearview.core.PadTap
 
+internal val HostPlatform.swipeUp: String get() = when (this) {
+    HostPlatform.MACOS -> "Mission Control"
+    HostPlatform.WINDOWS -> "Task View"
+    else -> "All windows"
+}
+internal val HostPlatform.swipeDown get() = if (this == HostPlatform.MACOS) "App Exposé" else "Show desktop"
+
 internal enum class SwipeChoice(val title: String) {
     AUTO("Automatic"), SPACES("Switch Spaces"), WINDOWS("Switch Windows")
 }
@@ -34,12 +41,6 @@ internal data class TrackpadPreferences(
     }
 
     fun guide(host: HostPlatform): List<String> {
-        val up = when (host) {
-            HostPlatform.MACOS -> "Mission Control"
-            HostPlatform.WINDOWS -> "Task View"
-            else -> "all windows"
-        }
-        val down = if (host == HostPlatform.MACOS) "App Exposé" else "Show Desktop"
         val spaces = if (host == HostPlatform.MACOS) "Spaces" else "virtual desktops"
         val zoom = if (localPinch) "this screen" else "the remote app"
         val step = if (options(host, false).switchWindows)
@@ -53,8 +54,8 @@ internal data class TrackpadPreferences(
         return listOf(
             "Slide to move. Tap once or twice to click or double-click. To drag, tap and quickly press again. Lift to drop.",
             "Tap to right-click. Slide in any direction to scroll. Pinch to zoom $zoom.",
-            "$action $step Swipe up for $up or down for $down.",
-            "Swipe sideways to switch $spaces, up for $up or down for $down. Tap for notifications. Spread or pinch to show the desktop.",
+            "$action $step Swipe up for ${host.swipeUp} or down for ${host.swipeDown}.",
+            "Swipe sideways to switch $spaces, up for ${host.swipeUp} or down for ${host.swipeDown}. Tap for notifications. Spread or pinch to show the desktop.",
         )
     }
 

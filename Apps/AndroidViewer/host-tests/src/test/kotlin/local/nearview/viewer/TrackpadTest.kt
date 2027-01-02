@@ -17,12 +17,13 @@ import org.robolectric.annotation.Config
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [35], manifest = Config.NONE)
 class TrackpadTest {
-    private class Pad(host: HostPlatform) : AutoCloseable {
+    private class Pad(host: HostPlatform, density: Double = 2.0) : AutoCloseable {
         private val mapper = PadMapper(host.field)
         val ops = mutableListOf<PadOperation>()
         val sent = mutableListOf<String>()
         private val wire = Proxy.newProxyInstance(javaClass.classLoader, arrayOf(SessionInterface::class.java)) { _, m, args ->
             val name = m.name.substringBefore('-')
+            if (name == "trackpadHost") return@newProxyInstance host.field
             sent += name
             when (name) {
                 "trackpadInput" -> ops += mapper.translate(args.last() as ByteArray)
@@ -30,16 +31,18 @@ class TrackpadTest {
             }
             null
         } as SessionInterface
-        val input = Controls(wire).apply { trackpadHost = host; reflect(7u, emptyList()) }
+        val input = Controls(wire).apply { negotiatedTrackpad(); reflect(7u, emptyList()) }
         var scale = 0.0
-        var haptics = 0
+        val cues = mutableListOf<TrackpadCue>()
+        val haptics get() = cues.count { it.tactile }
         var keyboards = 0
-        val pointer = MobilePointer(2.0) { z, _, _, _, _ -> scale = z }.apply {
+        val pointer = MobilePointer(density) { z, _, _, _, _ -> scale = z }.apply {
             layout(800, 800, Dimensions(1600, 900), true, input)
             mode(MobilePointer.Mode.TRACKPAD, input)
-            feedback = { haptics++ }
+            feedback = { cues += it }
             toggleKeyboard = { keyboards++ }
         }
+        val touch = Fingers { pointer.event(it, input) }
         private var clock = 1000L
         private var count = 0
         private var start = 0L
@@ -81,6 +84,166 @@ class TrackpadTest {
             pointer.clear()
             assertTrue("Unreleased gesture", mapper.reset().isEmpty())
             mapper.close()
+        }
+    }
+
+    @Test fun staggeredContactsUpgradeThroughEarlyMotionAndStopAtFirstLift() {
+        for (density in listOf(1.0, 2.75, 4.0)) Pad(HostPlatform.MACOS, density).use { p ->
+            val f = p.touch
+            f.land(2)
+            f.move(y = 58)
+            f.lift(1)
+            f.move(x = 35, after = 10)
+            f.lift(after = 15)
+            p.pointer.cancelPad()
+            assertTrue(p.ops.any { it is PadOperation.Pixels && it.y != 0.0 })
+            assertTrue(p.ops.all { it is PadOperation.Pixels })
+            p.ops.clear()
+            f.land(2)
+            f.move(spread = 76)
+            f.finish()
+            assertTrue("remote pinch on density $density", 46 in p.downKeys())
+            assertEquals(1.0, p.scale, 0.0)
+            p.ops.clear()
+            f.land(2)
+            f.finish()
+            assertEquals(listOf(PadOperation.Button(2u, true), PadOperation.Button(2u, false)), p.ops)
+            p.ops.clear()
+            f.land(3)
+            f.reorder()
+            f.move(x = 135)
+            f.finish()
+            f.land(4, firstGap = 80, nextGap = 80)
+            f.move(y = -135)
+            f.finish()
+            assertEquals(listOf(224, 79, 224, 82), p.downKeys())
+            assertFalse(p.sent.any { it == "pointerClick" || it == "pointerDelta" })
+        }
+    }
+
+    @Test fun lateSecondFingerCanUpgradeMotionButNeverStealsALockedDrag() {
+        Pad(HostPlatform.MACOS).use { p ->
+            val f = p.touch
+            f.down(100, 200)
+            f.move(x = 26)
+            f.down(212, 200, after = 300)
+            f.move(y = 44)
+            f.finish()
+            p.pointer.cancelPad()
+            assertTrue(p.ops.any { it is PadOperation.Pixels })
+            assertEquals(1, p.sent.count { it == "pointerDelta" })
+            p.ops.clear()
+            f.down(100, 200)
+            f.finish()
+            f.down(100, 200, after = 80)
+            f.move(x = 24)
+            f.down(210, 200, after = 35)
+            f.move(y = 100)
+            f.finish()
+            assertEquals(listOf(PadOperation.Button(1u, true), PadOperation.Button(1u, false)), p.ops)
+            assertEquals(1, p.sent.count { it == "pointerClick" })
+        }
+    }
+
+    @Test fun landingWobbleNeverDispatchesSmallerGesturesAndCancelledLiftsNeverClick() {
+        Pad(HostPlatform.WINDOWS, 1.0).use { p ->
+            val f = p.touch
+            f.down(85, 210)
+            f.down(145, 210, after = 35)
+            f.move(y = 6)
+            f.down(206, 210, after = 14)
+            f.move(y = 5)
+            f.down(260, 210, after = 25)
+            f.move(x = 48)
+            f.finish()
+            assertEquals(listOf(227, 224, 79), p.downKeys())
+            assertTrue(p.ops.all { it is PadOperation.Key })
+            val checkpoint = p.sent.size
+            f.land(2)
+            f.lift(1, flags = MotionEvent.FLAG_CANCELED)
+            f.finish()
+            f.land(3)
+            f.cancel()
+            f.land(5)
+            f.finish()
+            assertEquals(checkpoint, p.sent.size)
+            f.land(2)
+            f.finish()
+            assertEquals(PadOperation.Button(2u, false), p.ops.last())
+        }
+    }
+
+    @Test fun motionReportedOnlyOnLiftCountsOnceInsteadOfTap() {
+        Pad(HostPlatform.MACOS).use { p ->
+            val f = p.touch
+            f.land(2, drift = 0)
+            f.move(spread = 72, send = false)
+            f.finish()
+            assertTrue(46 in p.downKeys())
+            f.land(3, drift = 0)
+            f.move(y = -94, send = false)
+            f.finish()
+            assertEquals(listOf(224, 82), p.downKeys().takeLast(2))
+            assertFalse(p.ops.any { it is PadOperation.Button })
+        }
+    }
+
+    @Test fun dispatchConfirmsOnceAndAppliesCurrentSettingsAtTheNextDown() {
+        Pad(HostPlatform.MACOS).use { p ->
+            val f = p.touch
+            f.land(2)
+            f.move(y = 32)
+            f.move(y = 32)
+            f.finish()
+            p.pointer.cancelPad()
+            assertTrue((p.ops.first() as PadOperation.Pixels).y > 0)
+            assertEquals(listOf("Scroll"), p.cues.map { it.title })
+            assertEquals(0, p.haptics)
+            p.ops.clear()
+            p.pointer.preferences = TrackpadPreferences(natural = false, swipe = SwipeChoice.WINDOWS)
+            f.land(2)
+            f.move(y = 32)
+            f.finish()
+            p.pointer.cancelPad()
+            assertTrue((p.ops.first() as PadOperation.Pixels).y < 0)
+            f.land(2)
+            f.finish()
+            f.land(3)
+            f.move(x = 72)
+            f.move(x = -155)
+            f.finish()
+            f.land(4)
+            f.move(y = 75)
+            f.finish()
+            assertEquals(listOf("Right-click", "Switch window", "App Exposé"), p.cues.takeLast(3).map { it.title })
+            assertEquals(3, p.haptics)
+            f.land(3)
+            f.cancel()
+            assertEquals("Gesture interrupted", p.cues.last().title)
+            assertEquals(3, p.haptics)
+            val before = p.sent.size
+            f.land(3)
+            p.input.revoke()
+            f.move(x = 75)
+            f.finish()
+            assertEquals(before, p.sent.size)
+            assertEquals(3, p.haptics)
+        }
+    }
+
+    @Test fun oppositeJitterIsStillARightClickAndAQuickPinchStillZooms() {
+        Pad(HostPlatform.MACOS, 1.0).use { p ->
+            val f = p.touch
+            f.land(2, firstGap = 15)
+            f.move(spread = 8) // Each contact moved only four pixels.
+            f.finish()
+            assertEquals(listOf(PadOperation.Button(2u, true), PadOperation.Button(2u, false)), p.ops)
+            p.ops.clear()
+            f.land(2, firstGap = 80)
+            f.move(spread = 14)
+            f.finish()
+            assertTrue(46 in p.downKeys())
+            assertTrue(p.ops.none { it is PadOperation.Button || it is PadOperation.Pixels })
         }
     }
 

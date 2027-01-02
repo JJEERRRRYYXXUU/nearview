@@ -215,7 +215,10 @@ class MainActivity : ComponentActivity() {
 
     override fun onWindowFocusChanged(hasFocus: Boolean) {
         super.onWindowFocusChanged(hasFocus)
-        if (!hasFocus) stage?.release() else wake()
+        if (!hasFocus) stage?.release() else {
+            wake()
+            restoreImmersive()
+        }
     }
 
     override fun onDestroy() {
@@ -259,6 +262,7 @@ class MainActivity : ComponentActivity() {
         // Preserve the worker, direct endpoint, decoder target, draft and
         // current authentication epoch. The stage owns the new projection.
         stage?.configurationChanged()
+        restoreImmersive()
         camera?.transform()
         frame.requestApplyInsets()
     }
@@ -269,8 +273,17 @@ class MainActivity : ComponentActivity() {
         val page = stage
         if (page != null) {
             frame.setPadding(0, 0, 0, 0)
-            page.insets(insets.sessionControls(), ime)
+            page.insets(insets.sessionControls(), ime, insets.getInsets(WindowInsetsCompat.Type.mandatorySystemGestures()))
         } else frame.setPadding(bars.left, bars.top, bars.right, maxOf(bars.bottom, ime))
+    }
+
+    private fun restoreImmersive() {
+        val page = stage ?: return
+        if (page.keyboardOpen || page.editing || covered) return
+        WindowCompat.getInsetsController(window, frame).apply {
+            systemBarsBehavior = WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+            hide(WindowInsetsCompat.Type.systemBars())
+        }
     }
 
     @Suppress("DEPRECATION")
@@ -283,10 +296,7 @@ class MainActivity : ComponentActivity() {
         WindowCompat.getInsetsController(window, frame).apply {
             isAppearanceLightStatusBars = !viewing && !ui.colors.dark
             isAppearanceLightNavigationBars = !viewing && !ui.colors.dark
-            if (viewing) {
-                systemBarsBehavior = WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
-                hide(WindowInsetsCompat.Type.systemBars())
-            } else show(WindowInsetsCompat.Type.systemBars())
+            if (viewing) restoreImmersive() else show(WindowInsetsCompat.Type.systemBars())
         }
         if (viewing) frame.setPadding(0, 0, 0, 0)
         frame.removeAllViews()
@@ -731,7 +741,7 @@ class MainActivity : ComponentActivity() {
             is SessionEvent.Cursor -> page.reconcile(value)
             is SessionEvent.Configure -> page.dimensions(value)
             is SessionEvent.Pipeline -> {
-                page.trackpadSupport(job.trackpadHost)
+                page.refreshTrackpad()
                 page.pipeline(value, job.decodeUs, job.stale)
             }
             is SessionEvent.Path -> {

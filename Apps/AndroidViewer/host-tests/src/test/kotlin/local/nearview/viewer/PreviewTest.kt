@@ -70,6 +70,19 @@ class PreviewTest {
         }
     }
 
+    // Capability reads are local queries. Keep command assertions exact,
+    // including for a session which never negotiates Trackpad v1.
+    private fun sessionBridge(
+        platform: () -> String? = { null },
+        command: (String, List<Any?>) -> Unit,
+    ) = Proxy.newProxyInstance(javaClass.classLoader, arrayOf(SessionInterface::class.java)) { _, method, args ->
+        if (method.name == "trackpadHost") platform()
+        else {
+            command(method.name.substringBefore('-'), args.orEmpty().toList())
+            null
+        }
+    } as SessionInterface
+
     private fun click(label: String) = compose.onNodeWithText(label).performClick()
     private fun control(name: String) = compose.onNodeWithContentDescription(name, substring = true)
 
@@ -455,16 +468,14 @@ class PreviewTest {
             local.nearview.core.MobileLedger().use { ledger ->
                 val sent = mutableListOf<String>()
                 val released = mutableListOf<Int>()
-                val wire = Proxy.newProxyInstance(javaClass.classLoader, arrayOf(SessionInterface::class.java)) { _, method, args ->
-                    val values = args.orEmpty()
-                    when (val action = method.name.substringBefore('-')) {
+                val wire = sessionBridge { action, values ->
+                    when (action) {
                         "compose" -> sent += values[1] as String
                         "modifier" -> assertTrue(ledger.transition((values[1] as Short).toInt(), values[2] as Boolean))
                         "releaseHeld" -> released += ledger.releaseAll()
                         else -> fail("Unexpected command during local keyboard toggle: $action")
                     }
-                    null
-                } as SessionInterface
+                }
                 val page = SessionScreen(Ui(activity), {}, {}, {}, { fail(it) })
                 page.attached(Controls(wire), SessionEvent.Connected(2476u, 1600u, 1u, false, true))
                 page.reflect(SessionEvent.Access(99u, emptyList(), false, true))
@@ -542,10 +553,7 @@ class PreviewTest {
     @Test fun proximityFadesOnlyTheDockRoutesTouchesThroughAndSupportsEdgeOverride() {
         withViewer { activity ->
             val calls = mutableListOf<String>()
-            val session = Proxy.newProxyInstance(javaClass.classLoader, arrayOf(SessionInterface::class.java)) { _, method, _ ->
-                calls += method.name.substringBefore('-')
-                null
-            } as SessionInterface
+            val session = sessionBridge { name, _ -> calls += name }
             val page = SessionScreen(Ui(activity), {}, {}, {}, { fail(it) })
             page.attached(Controls(session), SessionEvent.Connected(390u, 820u, 1u, false, true))
             page.reflect(SessionEvent.Access(1u, emptyList(), false, true))
@@ -715,6 +723,163 @@ class PreviewTest {
     }
 
     @Config(shadows = [PlatformSurface::class])
+    @Test fun liveGrantAndDelayedTrackpadReplyUseTheSameAttachedCanvas() {
+        withViewer { activity ->
+            var reply: String? = null
+            val submitted = mutableListOf<Pair<ULong, String>>()
+            val gestures = mutableListOf<Int>()
+            val bridge = sessionBridge({ reply }) { name, args ->
+                if (name == "pointerClick" || name == "pointerDelta" || name == "trackpadInput") {
+                    submitted += (args.first() as Long).toULong() to name
+                    if (name == "trackpadInput") gestures += (args.last() as ByteArray)[2].toInt()
+                }
+            }
+            val page = SessionScreen(Ui(activity), {}, {}, {}, { fail(it) })
+            page.attached(Controls(bridge), SessionEvent.Connected(2476u, 1600u, 1u, true, true))
+            attach(page.root, 390, 820)
+            val surface = page.screen.holder.surface
+            val f = Fingers { assertTrue(page.root.dispatchTouchEvent(it)) }
+            for (n in 1..4) { f.land(n); f.finish() }
+            assertTrue(submitted.isEmpty())
+            assertFalse(page.approved)
+            page.reflect(SessionEvent.Access(7u, emptyList(), false, true))
+            // The authenticated reply can arrive after Access, before UI telemetry.
+            reply = "macos"
+            for (n in 1..4) { f.land(n); f.finish() }
+            assertEquals(HostPlatform.MACOS, page.trackpadHost)
+            assertEquals(listOf("pointerClick", "trackpadInput", "trackpadInput", "trackpadInput"),
+                submitted.map { it.second })
+            assertEquals(listOf(3, 4, 12), gestures)
+            assertTrue(submitted.all { it.first == 7uL })
+            f.land(3)
+            page.reflect(SessionEvent.Access(0u, emptyList(), false, false))
+            f.move(x = 50)
+            f.finish()
+            assertEquals(4, submitted.size)
+            assertFalse(page.approved)
+            page.reflect(SessionEvent.Access(9u, emptyList(), false, true))
+            f.land(4)
+            f.move(y = -48)
+            f.finish()
+            assertEquals(9uL to "trackpadInput", submitted.last())
+            assertEquals(8, gestures.last())
+            assertSame(surface, page.screen.holder.surface)
+            page.end()
+        }
+    }
+
+    @Config(shadows = [PlatformSurface::class])
+    @Test fun canvasOwnsAdditionalFingersOverChromeAndModeChangesRouteImmediately() {
+        withViewer { activity ->
+            val packets = mutableListOf<ByteArray>()
+            val session = sessionBridge({ "macos" }) { name, args ->
+                if (name == "trackpadInput") packets += args.last() as ByteArray
+            }
+            val page = SessionScreen(Ui(activity), {}, {}, {}, { fail(it) })
+            page.attached(Controls(session), SessionEvent.Connected(2476u, 1600u, 1u, true, true))
+            page.reflect(SessionEvent.Access(8u, emptyList(), false, true))
+            attach(page.root, 390, 820)
+            val surface = page.screen.holder.surface
+            val before = page.zoom
+            val f = Fingers { assertTrue(page.root.dispatchTouchEvent(it)) }
+            val menu = control("More controls").fetchSemanticsNode().boundsInRoot.center
+            f.down(108, 240)
+            f.down(menu.x.toInt(), menu.y.toInt(), after = 35)
+            f.finish()
+            compose.waitForIdle()
+            assertNull(page.menu)
+            assertArrayEquals(byteArrayOf(7, 1, 3), packets.single())
+            packets.clear()
+            f.land(2)
+            f.move(spread = 60)
+            f.finish()
+            f.land(2)
+            f.move(y = 38)
+            f.finish()
+            assertEquals(setOf(1, 2), packets.map { it[2].toInt() }.toSet())
+            assertEquals(before, page.zoom)
+            control("Trackpad. Switch to Touch").performClick()
+            packets.clear()
+            f.land(2, drift = 0)
+            f.move(spread = 60)
+            f.finish()
+            assertTrue(packets.isEmpty())
+            assertNotEquals(before, page.zoom)
+            val local = page.zoom
+            control("Touch. Switch to Trackpad").performClick()
+            f.land(2)
+            f.move(spread = 60)
+            f.finish()
+            assertTrue(packets.isNotEmpty() && packets.all { it[2].toInt() == 2 })
+            assertEquals(local, page.zoom)
+            assertSame(surface, page.screen.holder.surface)
+            page.end()
+        }
+    }
+
+    @Config(shadows = [PlatformSurface::class])
+    @Test fun precisionEdgesFeedbackAndOemFallbackFollowApprovalAndFocus() {
+        withViewer { activity ->
+            val packets = mutableListOf<ByteArray>()
+            val session = sessionBridge({ "macos" }) { name, args ->
+                if (name == "trackpadInput") packets += args.last() as ByteArray
+            }
+            val page = SessionScreen(Ui(activity), {}, {}, {}, { fail(it) })
+            page.attached(Controls(session), SessionEvent.Connected(2476u, 1600u, 1u, false, false))
+            attach(page.root, 390, 820)
+            val canvas = page.screen.parent as View
+            val surface = page.screen.holder.surface
+            fun edges(enabled: Boolean) {
+                val rects = canvas.systemGestureExclusionRects
+                if (!enabled) return assertTrue(rects.isEmpty())
+                assertEquals(2, rects.size)
+                assertEquals(0, rects.first().left)
+                assertEquals(canvas.width, rects.last().right)
+                assertTrue(rects.all { it.top >= 0 && it.bottom <= canvas.height && it.height() in 1..200 })
+            }
+            edges(false)
+            page.reflect(SessionEvent.Access(2u, emptyList(), false, true))
+            edges(true)
+            val f = Fingers { assertTrue(page.root.dispatchTouchEvent(it)) }
+            f.land(2)
+            f.finish()
+            compose.onNodeWithText("Right-click").assertIsDisplayed()
+            capture(page.root, 390, 820, "trackpad-confirmation")
+            compose.mainClock.advanceTimeBy(1000)
+            compose.onNodeWithText("Right-click").assertDoesNotExist()
+            f.land(3)
+            f.cancel()
+            assertEquals(1, packets.size)
+            compose.onNodeWithText("Gesture interrupted").assertIsDisplayed()
+            control("More controls").performClick()
+            edges(false)
+            compose.onNodeWithText("Gestures").performScrollTo().performClick()
+            compose.onNodeWithText("screenshots", substring = true).performScrollTo().assertIsDisplayed()
+            compose.onNodeWithText("App Exposé").performScrollTo().assertHeightIsAtLeast(48.dp)
+            capture(page.root, 390, 820, "trackpad-gesture-fallback")
+            click("App Exposé")
+            assertNull(page.menu)
+            assertArrayEquals(byteArrayOf(7, 1, 9), packets.last())
+            edges(true)
+            page.toggleMode()
+            edges(false)
+            page.toggleMode()
+            edges(true)
+            page.openKeyboard()
+            edges(false)
+            page.release()
+            attach(page.root, 820, 390)
+            edges(true)
+            page.reflect(SessionEvent.Access(0u, emptyList(), false, false))
+            edges(false)
+            page.overview(local.nearview.core.PadShortcut.ALL_WINDOWS)
+            assertEquals(2, packets.size)
+            assertSame(surface, page.screen.holder.surface)
+            page.end()
+        }
+    }
+
+    @Config(shadows = [PlatformSurface::class])
     @Test fun trackpadGuidesStripAndFingerRoutingKeepTheSameSurface() {
         withViewer { activity ->
             for (host in listOf(HostPlatform.MACOS, HostPlatform.WINDOWS)) {
@@ -723,15 +888,12 @@ class PreviewTest {
                 val height = if (windows) 700 else 820
                 val calls = mutableListOf<String>()
                 val packets = mutableListOf<ByteArray>()
-                val session = Proxy.newProxyInstance(javaClass.classLoader, arrayOf(SessionInterface::class.java)) { _, method, args ->
-                    val name = method.name.substringBefore('-')
+                val session = sessionBridge({ host.field }) { name, args ->
                     calls += name
                     if (name == "trackpadInput") packets += args.last() as ByteArray
-                    null
-                } as SessionInterface
+                }
                 val page = SessionScreen(Ui(activity), {}, {}, {}, { fail(it) })
                 page.attached(Controls(session), SessionEvent.Connected(2476u, 1600u, 1u, true, true))
-                page.trackpadSupport(host)
                 page.reflect(SessionEvent.Access(7u, emptyList(), false, true))
                 val surface = page.screen.holder.surface
                 attach(page.root, width, height)
@@ -783,7 +945,8 @@ class PreviewTest {
                 compose.onNodeWithText("Trackpad Gestures").assertIsDisplayed()
                 compose.onNodeWithText(host.title).assertIsDisplayed()
                 compose.onAllNodesWithText(if (windows) "Task View" else "Mission Control", substring = true)
-                    .assertCountEquals(2)
+                    .assertCountEquals(3)
+                compose.onNodeWithText(host.swipeUp).assertHasClickAction()
                 capture(page.root, width, height, "gestures-" + host.field)
                 pinned()
                 val was = page.preferences.natural
@@ -821,14 +984,13 @@ class PreviewTest {
     @Test fun moreShowsAvailableToolsAndClipboardRequiresAnExplicitDraftAndSend() {
         withViewer { activity ->
             val sent = mutableListOf<String>()
-            val session = Proxy.newProxyInstance(javaClass.classLoader, arrayOf(SessionInterface::class.java)) { _, method, args ->
-                when (val action = method.name.substringBefore('-')) {
+            val session = sessionBridge { action, args ->
+                when (action) {
                     "releaseHeld" -> Unit
-                    "compose" -> sent += args!![1] as String
+                    "compose" -> sent += args[1] as String
                     else -> fail("Unexpected action $action")
                 }
-                null
-            } as SessionInterface
+            }
             val page = SessionScreen(Ui(activity), {}, {}, {}, { fail(it) })
             page.attached(Controls(session), SessionEvent.Connected(2476u, 1600u, 1u, true, true))
             attach(page.root, 390, 820)
@@ -978,10 +1140,7 @@ class PreviewTest {
     fun tabletMousePenAndPhysicalChordsUseTheCurrentLease() {
         withViewer { activity ->
             val calls = mutableListOf<Pair<String, List<Any?>>>()
-            val wire = Proxy.newProxyInstance(javaClass.classLoader, arrayOf(SessionInterface::class.java)) { _, method, args ->
-                calls += method.name.substringBefore('-') to args.orEmpty().toList()
-                null
-            } as SessionInterface
+            val wire = sessionBridge { name, args -> calls += name to args }
             val page = SessionScreen(Ui(activity), {}, {}, {}, { fail(it) })
             page.attached(Controls(wire), SessionEvent.Connected(2000u, 1000u, 1u, true, true))
             attach(page.root, 1000, 800)
@@ -1101,10 +1260,7 @@ class PreviewTest {
     @Test fun externalKeysStayInsideAnApprovedSession() {
         withViewer { activity ->
             val calls = mutableListOf<Pair<String, List<Any?>>>()
-            val wire = Proxy.newProxyInstance(javaClass.classLoader, arrayOf(SessionInterface::class.java)) { _, method, args ->
-                calls += method.name.substringBefore('-') to args.orEmpty().toList()
-                null
-            } as SessionInterface
+            val wire = sessionBridge { name, args -> calls += name to args }
             val page = SessionScreen(Ui(activity), {}, {}, {}, {})
             page.attached(Controls(wire), SessionEvent.Connected(960u, 540u, 1u, true, true))
             fun key(code: Int, down: Boolean, repeat: Int = 0, device: Int = 7) = page.hardware(

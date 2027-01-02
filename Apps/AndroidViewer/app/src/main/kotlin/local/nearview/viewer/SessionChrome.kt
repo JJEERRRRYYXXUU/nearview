@@ -2,6 +2,7 @@ package local.nearview.viewer
 
 import android.animation.ValueAnimator
 import android.os.SystemClock
+import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
@@ -52,6 +53,7 @@ import androidx.compose.ui.viewinterop.AndroidView
 import kotlin.math.roundToInt
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.collectLatest
+import local.nearview.core.PadShortcut
 
 /** Video under the floating controls is untrusted, so the glass has a dark
  * backing in both appearances. All interactive foregrounds stay opaque. */
@@ -91,13 +93,14 @@ internal fun SessionChrome(page: SessionScreen) {
                 SessionMenuPanel(page, menu, twoColumns = menu == SessionMenu.MORE && maxWidth >= 600.dp)
                 return@BoxWithConstraints
             }
-            if (!page.collapsed && (!page.keyboardOpen || remaining >= 64.dp)) {
-                Column(Modifier.align(Alignment.TopCenter).padding(horizontal = 8.dp, vertical = 4.dp),
-                    horizontalAlignment = Alignment.CenterHorizontally) {
+            Column(Modifier.align(Alignment.TopCenter).padding(horizontal = 8.dp, vertical = 4.dp),
+                horizontalAlignment = Alignment.CenterHorizontally) {
+                if (!page.collapsed && (!page.keyboardOpen || remaining >= 64.dp)) {
                     Status(page)
                     if (page.hud) SessionDetails(page,
                         Modifier.heightIn(max = (remaining - 60.dp).coerceAtLeast(80.dp)))
                 }
+                GestureNotice(page)
             }
             if (page.connected) {
                 Column(Modifier.align(Alignment.BottomCenter).fillMaxWidth().onSizeChanged { toolsHeight = it.height },
@@ -130,6 +133,24 @@ private fun ChromeButton(
 ) {
     IconButton(action, modifier.size(48.dp), colors = IconButtonDefaults.iconButtonColors(
         contentColor = SessionColors.action), content = content)
+}
+
+// Text draws above the video without another touch target. Repeated
+// gestures restart one timer, never a queue of toasts or an IME inset.
+@Composable
+private fun GestureNotice(page: SessionScreen) {
+    val cue = page.gestureCue ?: return
+    val alpha = remember(cue) { Animatable(1f) }
+    LaunchedEffect(cue) {
+        delay(720)
+        if (ValueAnimator.areAnimatorsEnabled()) alpha.animateTo(0f, tween(130))
+        page.clearCue(cue)
+    }
+    if (!page.hud && !page.collapsed && !page.keyboardOpen) {
+        Text(cue.title, Modifier.padding(top = 4.dp).graphicsLayer { this.alpha = alpha.value }
+            .background(SessionColors.glass, CircleShape).padding(horizontal = 14.dp, vertical = 6.dp),
+            style = MaterialTheme.typography.labelMedium, color = Color.White)
+    }
 }
 
 @Composable
@@ -380,7 +401,8 @@ private fun BoxScope.SessionMenuPanel(page: SessionScreen, menu: SessionMenu, tw
                         SessionMenu.DISPLAY -> Displays(page)
                         SessionMenu.QUALITY -> Quality(page)
                         SessionMenu.GESTURES -> Box(Modifier.padding(horizontal = 8.dp)) {
-                            TrackpadPanel(page.trackpadHost, page.preferences, true, page::changePreferences)
+                            TrackpadPanel(page.trackpadHost, page.preferences, true,
+                                if (page.approved) page::overview else null, page::changePreferences)
                         }
                         SessionMenu.CLIPBOARD -> {
                             Text(if (page.approved) {
@@ -473,8 +495,10 @@ private fun Quality(page: SessionScreen) {
 
 /** Same settings from the home form and the in-session sheet. The latter
  * lives above the stage, so opening it can't resize the decoder surface. */
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 internal fun TrackpadPanel(host: HostPlatform?, value: TrackpadPreferences, guide: Boolean,
+                           overview: ((PadShortcut) -> Unit)? = null,
                            onChange: (TrackpadPreferences) -> Unit) {
     val platform = host ?: HostPlatform.UNKNOWN
     val palette = MaterialTheme.colorScheme
@@ -495,7 +519,19 @@ internal fun TrackpadPanel(host: HostPlatform?, value: TrackpadPreferences, guid
                         Text(instruction, style = style.bodyLarge, color = palette.onSurfaceVariant)
                     }
                 }
-                Text("If the system uses four fingers, try three. Hold for half a second, then swipe sideways for desktops or lift for notifications. Spread three fingers to show the desktop.",
+                Text("Some phones use three-finger swipes for screenshots or split screen. Try swiping down with four fingers instead.",
+                    style = style.bodyMedium, color = palette.onSurfaceVariant)
+                if (overview != null) {
+                    FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        OutlinedButton({ overview(PadShortcut.ALL_WINDOWS) }, Modifier.heightIn(min = 48.dp)) {
+                            Text(host.swipeUp)
+                        }
+                        OutlinedButton({ overview(PadShortcut.EXPOSE) }, Modifier.heightIn(min = 48.dp)) {
+                            Text(host.swipeDown)
+                        }
+                    }
+                }
+                Text("If four fingers are reserved, hold three for half a second. Swipe sideways for desktops or lift for notifications. Spread three fingers to show the desktop.",
                     style = style.bodyMedium, color = palette.onSurfaceVariant)
             }
             HorizontalDivider()

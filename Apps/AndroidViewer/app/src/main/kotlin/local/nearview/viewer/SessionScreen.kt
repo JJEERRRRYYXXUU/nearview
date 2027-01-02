@@ -3,6 +3,7 @@ package local.nearview.viewer
 import android.app.Activity
 import android.content.pm.ActivityInfo
 import android.graphics.Color
+import android.graphics.Rect
 import android.graphics.RectF
 import android.view.Gravity
 import android.view.KeyEvent
@@ -22,6 +23,8 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.platform.ComposeView
 import androidx.core.graphics.Insets
 import local.nearview.core.Monitor
+import local.nearview.core.PadShortcut
+import local.nearview.core.padShortcut
 import local.nearview.core.PeerPath
 import local.nearview.core.PeerRoute
 import local.nearview.core.SessionEvent
@@ -49,11 +52,15 @@ internal class SessionScreen(
     val root = FrameLayout(context).apply {
         setBackgroundColor(colors.canvas)
         isSaveFromParentEnabled = false
+        isMotionEventSplittingEnabled = false
     }
     private val dockFrame = RectF()
     private var cursor: Pair<Double, Double>? = null
     private var restoredAtEdge = false
     private val content = object : FrameLayout(context) {
+        // The first pointer selects either the canvas or the Compose controls.
+        // A second finger over the dock must not click a button or split a swipe.
+        init { isMotionEventSplittingEnabled = false }
         private var throughDock = false
         override fun dispatchTouchEvent(event: MotionEvent): Boolean {
             // Decide on down, before Compose can claim a disabled button.
@@ -82,6 +89,10 @@ internal class SessionScreen(
             if (!connected || editing || menu != null) return false
             try {
                 if (event.actionMasked != MotionEvent.ACTION_MOVE) removeCallbacks(secondary)
+                if (event.actionMasked == MotionEvent.ACTION_DOWN && approved && trackpad) {
+                    parent.requestDisallowInterceptTouchEvent(true)
+                    refreshTrackpad()
+                }
                 if (pointer.device(event, input)) return true
                 pointer.event(event, input)
                 if (event.actionMasked == MotionEvent.ACTION_DOWN && pointer.mode == MobilePointer.Mode.TOUCH) {
@@ -89,6 +100,15 @@ internal class SessionScreen(
                 }
             } catch (_: Exception) {
                 release()
+                explain("Touch interrupted. Lift all fingers and try again.")
+            } finally {
+                if (event.actionMasked == MotionEvent.ACTION_UP || event.actionMasked == MotionEvent.ACTION_CANCEL) {
+                    parent?.requestDisallowInterceptTouchEvent(false)
+                }
+                if (approved && input?.interactive != true) {
+                    renderAccess()
+                    explain("Control interrupted. Check host approval.")
+                }
             }
             return true
         }
@@ -133,6 +153,7 @@ internal class SessionScreen(
     var keyboardToken by mutableLongStateOf(0L)
         private set
     private var safe = Insets.NONE
+    private var mandatory = Insets.NONE
     private var sheetBottom = 0
     val editing get() = panel != null
     val presets = listOf("Sharp Text", "Balanced", "Data Saver")
@@ -201,8 +222,34 @@ internal class SessionScreen(
 
     private val pointer = MobilePointer(context.resources.displayMetrics.density.toDouble(), ::drawFrame).apply {
         preferences = TrackpadPreferences.read(context)
-        feedback = { stage.performHapticFeedback(android.view.HapticFeedbackConstants.VIRTUAL_KEY) }
+        feedback = ::confirmGesture
     }
+    var gestureCue by mutableStateOf<TrackpadCue?>(null)
+        private set
+
+    private fun confirmGesture(cue: TrackpadCue) {
+        if (cue.tactile) stage.performHapticFeedback(android.view.HapticFeedbackConstants.CLOCK_TICK)
+        gestureCue = cue
+    }
+
+    fun clearCue(cue: TrackpadCue) {
+        if (gestureCue === cue) gestureCue = null
+    }
+
+    fun overview(action: PadShortcut) {
+        val controller = input ?: return
+        val host = trackpadHost ?: return
+        if (menu != SessionMenu.GESTURES || !approved) return
+        val title = when (action) {
+            PadShortcut.ALL_WINDOWS -> host.swipeUp
+            PadShortcut.EXPOSE -> host.swipeDown
+            else -> return
+        }
+        openMenu(null)
+        if (!perform { trackpad(padShortcut(action), controller.grant) }) return
+        confirmGesture(TrackpadCue(title, true))
+    }
+
     var trackpadHost by mutableStateOf<HostPlatform?>(null)
         private set
     val windows get() = trackpadHost == HostPlatform.WINDOWS
@@ -215,10 +262,9 @@ internal class SessionScreen(
         value.save(context)
     }
 
-    fun trackpadSupport(host: HostPlatform?) {
-        if (host == null || trackpadHost != null || !connected) return
-        trackpadHost = host
-        input?.trackpadHost = host
+    fun refreshTrackpad() {
+        if (!connected || trackpadHost != null) return
+        trackpadHost = input?.negotiatedTrackpad() ?: return
         updateKeys()
     }
 
@@ -286,6 +332,7 @@ internal class SessionScreen(
             }
             if (landscape != (stage.width > stage.height)) openMenu(null)
             landscape = stage.width > stage.height
+            updateGestureEdges()
             project(false)
         }
         content.addView(chrome, FrameLayout.LayoutParams(MATCH, MATCH))
@@ -324,10 +371,29 @@ internal class SessionScreen(
         } else collapse()
     }
 
-    fun insets(bars: Insets, imeBottom: Int) {
+    // Reserve only the precision swipe area on the two side edges. Leave
+    // mandatory navigation, the keyboard and all menus under system control.
+    private fun updateGestureEdges() {
+        if (android.os.Build.VERSION.SDK_INT < 29) return
+        val enabled = approved && trackpad && !editing && menu == null && !keyboardOpen && numericIme == 0
+        val top = maxOf(safe.top, mandatory.top)
+        val available = stage.height - top - maxOf(safe.bottom, mandatory.bottom)
+        val extent = minOf(ui.dp(200), available)
+        val edge = minOf(stage.width / 4, ui.dp(32))
+        val y = top + (available - extent) / 2
+        val rects = if (!enabled || extent <= 0 || edge <= 0) emptyList() else listOf(
+            Rect(0, y, edge, y + extent),
+            Rect(stage.width - edge, y, stage.width, y + extent),
+        )
+        if (stage.systemGestureExclusionRects != rects) stage.systemGestureExclusionRects = rects
+    }
+
+    fun insets(bars: Insets, imeBottom: Int, gestures: Insets = Insets.NONE) {
+        mandatory = gestures
         safe = bars
         bottomBar = bars.bottom
         numericIme = imeBottom
+        updateGestureEdges()
         sheetBottom = maxOf(bars.bottom, imeBottom)
         chrome.setPadding(bars.left, bars.top, bars.right, 0)
         panel?.setPadding(bars.left, bars.top, bars.right, sheetBottom)
@@ -398,6 +464,7 @@ internal class SessionScreen(
         if (input?.interactive != true || editing) return
         release()
         trackpad = !trackpad
+        updateGestureEdges()
         pointer.mode(if (trackpad) MobilePointer.Mode.TRACKPAD else MobilePointer.Mode.TOUCH, input)
     }
 
@@ -484,6 +551,7 @@ internal class SessionScreen(
     fun openMenu(value: SessionMenu?) {
         if (value != null) release()
         menu = value
+        updateGestureEdges()
         screen.importantForAccessibility = if (value == null) View.IMPORTANT_FOR_ACCESSIBILITY_AUTO
             else View.IMPORTANT_FOR_ACCESSIBILITY_NO
         if (value != null) hud = false
@@ -615,15 +683,18 @@ internal class SessionScreen(
         }
         input = changed
         input?.reflect(epoch, held, paused, canToggle)
+        if (input?.interactive == true) refreshTrackpad()
         renderAccess()
     }
 
     private fun renderAccess() {
         val previous = approved
         approved = input?.interactive == true
+        updateGestureEdges()
         authorized = input?.hostInteractiveAuthorized == true
         canToggle = input?.canToggle == true
         if (!approved) {
+            gestureCue = null
             closeKeyboard()
             pointer.clear()
         }
@@ -672,6 +743,7 @@ internal class SessionScreen(
             root.postOnAnimation { if (token == keyboardToken) priorHide = false }
         }
         keyboard = mode
+        updateGestureEdges()
         expanded = false
         collapsed = false
         hud = false
@@ -730,6 +802,7 @@ internal class SessionScreen(
         if (!keyboardOpen) return
         keyboardToken++
         keyboard = KeyboardMode.OFF
+        updateGestureEdges()
         liveInput?.retire()
         liveInput = null
         priorHide = false
@@ -743,6 +816,7 @@ internal class SessionScreen(
     }
 
     fun release() {
+        gestureCue = null
         closeKeyboard()
         pointer.cancel(input)
         input?.release()
@@ -799,6 +873,7 @@ internal class SessionScreen(
             add(body, MATCH, 0, 1f)
         }
         panel = page
+        updateGestureEdges()
         updateDock()
         content.importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS
         content.descendantFocusability = FrameLayout.FOCUS_BLOCK_DESCENDANTS
@@ -811,6 +886,7 @@ internal class SessionScreen(
         context.getSystemService(InputMethodManager::class.java)?.hideSoftInputFromWindow(old.windowToken, 0)
         root.removeView(old)
         panel = null
+        updateGestureEdges()
         updateDock()
         report = null
         content.importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_AUTO

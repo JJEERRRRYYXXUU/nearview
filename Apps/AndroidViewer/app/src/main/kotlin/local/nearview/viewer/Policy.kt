@@ -144,6 +144,19 @@ internal class Controls(private val session: SessionInterface) {
     private var lastTap: Pair<Int, Long>? = null
     val sticky get() = latches.toMap()
     var trackpadHost: HostPlatform? = null
+        private set
+
+    // Only this session's authenticated pipeline reply can enable v1.
+    // A missing reply is transient, and legacy peers stay on basic input.
+    fun negotiatedTrackpad(): HostPlatform? {
+        trackpadHost?.let { return it }
+        val field = try { session.trackpadHost() } catch (_: IllegalStateException) { null }
+        val platform = field?.let { HostPlatform.from(it) } ?: return null
+        if (platform == HostPlatform.UNKNOWN) return null
+        trackpadHost = platform
+        return platform
+    }
+
     val shortcuts: List<Shortcut> get() = when {
         trackpadHost == HostPlatform.WINDOWS -> windowsActions.filter { it.mods.containsAll(latches.keys) }
         227 in latches -> commandActions.filter { it.mods.containsAll(latches.keys) }

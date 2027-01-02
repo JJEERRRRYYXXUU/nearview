@@ -83,6 +83,10 @@ Keep the existing six-button dock. Put **Gestures** in **More** and **Trackpad G
 
 If the system takes four-finger gestures, hold three for half a second before swiping sideways for desktops or lifting for notifications. Three-finger spread or pinch reveals the desktop too. Changes to speed, scrolling direction, pinch target and shortcuts are local and apply at the next gesture. On a Windows connection, expose **Win**, **Alt**, **Ctrl**, both Snap directions, **Task View**, **Copy**, **Paste** and **Undo**. Keep alternate shortcuts reachable by scrolling, including at large text sizes.
 
+On Android, the first finger chooses the canvas or the dock for the full gesture. Adding a finger rebases uncommitted contacts, even after ordinary cursor movement. Finish at the first lift and discard cancelled taps. Reserve a centered strip up to 200 dp tall on each side of the active Trackpad. Menus, typing and View Only return those edges to Android. If the system intercepts a three-finger swipe, try four fingers or use the two host actions in **More → Gestures**.
+
+Confirm accepted gestures below the status capsule with a noninteractive label on the same dark glass. Use the Material **labelMedium** type style, 14 dp horizontal and 6 dp vertical padding. Show one cue per gesture for 720 ms and fade over 130 ms. Skip the fade with animations disabled. Only discrete actions use a light system tick. A cancellation reports an interruption without a success tick. Keep the secure video surface, control grant and dock geometry independent of this feedback.
+
 ### Keyboard ownership and recovery
 
 The earlier phone viewer removed its live text view on each dismissal and immediately returned first responder to the control pad. A fast reversal made UIKit focus another text view during that transition. In a ten-cycle profile of the `e311056a` responder path, the slowest repeat took 124.05 ms to receive its first character. UIKit spent 107.03 ms of that request inside `becomeFirstResponder()`. A queued delay also deferred the user's first key.

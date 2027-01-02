@@ -7,7 +7,6 @@ import android.view.Choreographer
 import android.view.InputDevice
 import android.view.ViewConfiguration
 import local.nearview.core.MobileFrame
-import local.nearview.core.MobilePoint
 import local.nearview.core.PadContacts
 import local.nearview.core.PadEffect
 import local.nearview.core.PadFrame
@@ -92,11 +91,11 @@ internal class MobilePointer(
     var collapse: () -> Unit = {}
     var toggleKeyboard: () -> Unit = {}
     var preferences = TrackpadPreferences()
-    var feedback: () -> Unit = {}
+    var feedback: (TrackpadCue) -> Unit = {}
     private val pad by lazy { PadContacts() }
     private var owner: Controls? = null
     private var ownerEpoch = 0uL
-    private var padActive = false
+    private val touch = TrackpadTouch()
     private var coasting = false
     private val tapIds = IntArray(3)
     private val tapX = FloatArray(3)
@@ -515,7 +514,7 @@ internal class MobilePointer(
         val input = owner ?: return
         if (input.grant == ownerEpoch && input.interactive) flush(input) else frames.clear()
         val end = pad.cancel()
-        padActive = false
+        touch.clear()
         coasting = false
         owner = null
         if (input.grant == ownerEpoch && input.interactive) {
@@ -535,10 +534,20 @@ internal class MobilePointer(
                 PadEffect.Keyboard -> toggleKeyboard()
                 is PadEffect.Send -> {
                     flush(input)
-                    if (input.trackpad(effect.payload, ownerEpoch) && effect.haptic) feedback()
+                    val sent = input.trackpad(effect.payload, ownerEpoch)
+                    if (touch.active && !touch.confirmed) {
+                        touch.confirmed = true
+                        val host = input.trackpadHost
+                        if (sent && host != null) TrackpadCue.sent(effect, host)?.let(feedback)
+                        else feedback(TrackpadCue("Gesture unavailable"))
+                    }
                 }
                 is PadEffect.Move -> moveCursor(input, effect.x, effect.y, effect.elapsedMs)
                 is PadEffect.LocalZoom -> {
+                    if (!touch.confirmed) {
+                        touch.confirmed = true
+                        feedback(TrackpadCue("Zoom viewer"))
+                    }
                     x = effect.x
                     y = effect.y
                     adjust(effect.factor, effect.dx, effect.dy)
@@ -561,30 +570,34 @@ internal class MobilePointer(
     }
 
     private fun trackpadEvent(e: MotionEvent, input: Controls, host: HostPlatform) {
-        val down = e.actionMasked == MotionEvent.ACTION_DOWN
-        if (down) {
-            if (owner !== input || input.grant != ownerEpoch || padActive) cancelPad()
+        if (e.actionMasked == MotionEvent.ACTION_DOWN) {
+            if (owner !== input || input.grant != ownerEpoch || touch.active) cancelPad()
             owner = input
             ownerEpoch = input.grant
-            padActive = true
             cancelTap()
         }
-        if (!padActive || input !== owner || input.grant != ownerEpoch) return
-        if (e.pointerCount !in 1..4) return cancelPad()
+        if (input !== owner || input.grant != ownerEpoch) return cancelPad()
+        if (!touch.active && e.actionMasked != MotionEvent.ACTION_DOWN) return
+        if (!touch.accepts(e)) return cancelPad()
         val time = e.eventTime / 1000.0
         when (e.actionMasked) {
-            MotionEvent.ACTION_DOWN, MotionEvent.ACTION_POINTER_DOWN, MotionEvent.ACTION_MOVE -> {
-                val points = List(e.pointerCount) { MobilePoint(e.getX(it) / density, e.getY(it) / density) }
-                val frame = if (e.actionMasked == MotionEvent.ACTION_MOVE) pad.update(points, time)
-                    else pad.begin(points, time, preferences.options(host, !ValueAnimator.areAnimatorsEnabled()))
-                applyPad(frame)
+            MotionEvent.ACTION_DOWN, MotionEvent.ACTION_POINTER_DOWN -> {
+                // Rebase on the full set of fingers. A repeated begin on a
+                // moving or >220 ms old recognizer would cancel it to Idle.
+                // Terminate old momentum before associating any feedback
+                // with the new contacts. Preserve tap history on a fresh down.
+                if (touch.active) flush(input)
+                if (touch.active || coasting) applyPad(pad.cancel())
+                val points = touch.begin(e, density)
+                applyPad(pad.begin(points, time, preferences.options(host, !ValueAnimator.areAnimatorsEnabled())))
             }
+            MotionEvent.ACTION_MOVE -> touch.sample(e, density, pad)?.let(::applyPad)
             MotionEvent.ACTION_POINTER_UP, MotionEvent.ACTION_UP -> {
+                touch.sample(e, density, pad)?.let(::applyPad)
                 flush(input)
-                padActive = false
                 applyPad(pad.end(time))
+                touch.clear()
             }
-            else -> cancelPad()
         }
     }
 
@@ -624,7 +637,10 @@ internal class MobilePointer(
             nativePointer = false
             paintCursor()
         }
-        if (e.actionMasked == MotionEvent.ACTION_CANCEL) return cancel(input)
+        if (e.actionMasked == MotionEvent.ACTION_CANCEL) {
+            if (touch.count >= 2 && !touch.confirmed) feedback(TrackpadCue("Gesture interrupted"))
+            return cancel(input)
+        }
         val host = input?.trackpadHost
         if (mode == Mode.TRACKPAD && input?.interactive == true && host != null && fingers == 0) {
             return trackpadEvent(e, input, host)
