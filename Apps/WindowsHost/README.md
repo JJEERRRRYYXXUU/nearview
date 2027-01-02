@@ -15,7 +15,7 @@ Share one display with one trusted viewer from an attended Windows 10 or 11 x64 
 
 **Anywhere** tries authenticated direct QUIC and permits encrypted relaying. **Relay Settings → Custom Relays** accepts one HTTPS origin per line. Test the list before pairing. Use the same policy at both ends and pair again after a relay change. See the [relay guide](../../docs/SELF_HOSTING_RELAY.md).
 
-**Local Wi-Fi** binds the host to one private IPv4 address on the selected subnet. Both ends must have a working local route, including UDP port 49515. Check the adapter when more than one is present. Guest client isolation can prevent a connection. Optional **Show in Nearby Computers** advertises a private address and platform on that interface during sharing. Discovery never grants access. Windows uses the QR or paste invitation for enrollment. A legacy manual address alone cannot pair it.
+**Local Wi-Fi** binds the host to one private IPv4 address on the selected subnet. Both ends must have a working local route, including UDP port 48515. Windows uses a fixed port below its default dynamic range for both sharing and enrollment. If it is unavailable, check the local application and firewall policy before retrying. Never open a router port. Check the adapter when more than one is present. Guest client isolation can prevent a connection. Optional **Show in Nearby Computers** advertises a private address and platform on that interface during sharing. Discovery never grants access. Windows uses the QR or paste invitation for enrollment. A legacy manual address alone cannot pair it.
 
 ## Safety and limits
 

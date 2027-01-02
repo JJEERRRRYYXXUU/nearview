@@ -20,7 +20,10 @@ internal data class NearbyComputer(val address: String, val platform: HostPlatfo
             val raw = fields["host_platform"]?.decodeToString()
             val platform = HostPlatform.from(raw)
             if (raw != null && raw != platform.field) return null
-            if (port != 49514 && (port != 49515 || platform != HostPlatform.WINDOWS)) return null
+            // Windows uses a stable port outside its dynamic range. Keep
+            // accepting the original v3 hint only for tagged Windows hosts.
+            val pc = platform == HostPlatform.WINDOWS && (port == 48515 || port == 49515)
+            if (port != 49514 && !pc) return null
             return NearbyComputer(address, platform)
         }
     }

@@ -359,7 +359,7 @@ For the private transport the Rust viewer advertises `nearview/2` and `nearview/
 
 ## Endpoint pairing and transport v3
 
-**Direct P2P (No VPN)** selects an iroh 1.7.0 endpoint. The host binds UDP 49515 for direct traffic. Viewers use an ephemeral port. Each platform keeps its own Ed25519 signing seed in device-protected storage. The 32-byte public key is the EndpointId. Display the first 16 bytes of SHA-256 of that key as eight groups of four uppercase hex digits. Compare the full key for admission. The short display value helps two people confirm the devices.
+**Direct P2P (No VPN)** selects an iroh 1.7.0 endpoint. The host binds UDP 49515 on Mac or UDP 48515 on Windows for direct traffic. The Windows listener stays below the [default dynamic port range](https://learn.microsoft.com/en-us/troubleshoot/windows-client/networking/tcp-ip-port-exhaustion-troubleshooting). Both hosts keep the same port from invitation through reconnect. Read the socket address from the saved destination. Viewers use an ephemeral port. Each platform keeps its own Ed25519 signing seed in device-protected storage. The 32-byte public key is the EndpointId. Display the first 16 bytes of SHA-256 of that key as eight groups of four uppercase hex digits. Compare the full key for admission. The short display value helps two people confirm the devices.
 
 ### Pairing code
 

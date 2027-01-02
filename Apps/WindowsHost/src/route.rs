@@ -21,6 +21,7 @@ impl Network {
         let mut result: Vec<_> = get_if_addrs()
             .unwrap_or_default()
             .into_iter()
+            .filter(|i| i.is_oper_up())
             .filter_map(|i| {
                 let IfAddr::V4(ip) = i.addr else { return None };
                 let first = Ipv4Addr::from(u32::from(ip.ip) & u32::from(ip.netmask));
@@ -145,6 +146,7 @@ mod tests {
         let b = announcement(network).unwrap();
         assert_ne!(a.get_fullname(), b.get_fullname());
         assert_eq!(a.get_port(), PORT);
+        assert_eq!(PORT, if cfg!(windows) { 48515 } else { 49515 });
         assert_eq!(a.get_property_val_str("host_platform"), Some("windows"));
         assert_eq!(a.get_properties().len(), 3);
         assert!(announcement(Network {

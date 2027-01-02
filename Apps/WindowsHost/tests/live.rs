@@ -11,7 +11,7 @@ use nearview_core::{
 use nearview_host_windows::{
     control::{Authority, Mode, Sink, Stroke},
     packets::{Format, Frame, Packetizer},
-    route::windows_ticket,
+    route::{windows_ticket, Network},
     screen::{Bounds, Monitor, Rotation},
     stream::{run, Link, Listen, Platform, Preview, Progress, Source, Video},
 };
@@ -297,17 +297,55 @@ async fn live_viewer_acks_fence_display_changes_pointer_gestures_and_disconnect(
     tokio::join!(client.shutdown(), listener.shutdown());
 }
 
+// Exercise the actual fixed production port. A hosted run without a
+// usable adapter must not turn either end-to-end check into a pass.
+fn local_network() -> Option<Network> {
+    let selected = Network::choices().into_iter().next();
+    if selected.is_none() {
+        assert!(
+            std::env::var_os("GITHUB_ACTIONS").is_none(),
+            "Missing private IPv4 test interface"
+        );
+    }
+    selected
+}
+
+#[cfg(windows)]
+#[test]
+fn production_listener_port_is_available_on_the_selected_interface() {
+    use nearview_core::p2p::PORT;
+    use std::net::UdpSocket;
+    let _serial = HOST_PORT.blocking_lock();
+    let Some(n) = local_network() else {
+        return;
+    };
+    // Log only error classes, never interface details or local addresses.
+    for port in [49515, PORT] {
+        let result = UdpSocket::bind((n.address, port));
+        match &result {
+            Ok(_) => println!("UDP {port} bind succeeded"),
+            Err(e) => println!(
+                "UDP {port} bind failed {:?} OS code {:?}",
+                e.kind(),
+                e.raw_os_error()
+            ),
+        }
+        if port == PORT {
+            assert!(result.is_ok(), "Production UDP bind failed");
+        }
+    }
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 3)]
 async fn local_share_owns_a_single_subnet_only_invitation_and_survives_closing_it() {
     let _serial = HOST_PORT.lock().await;
-    use nearview_host_windows::route::Network;
     let host = Key::generate();
     let viewer = Key::generate();
     // No socket may be created when the requested subnet isn't private.
     assert!(Node::local_enrollment(&host, "192.0.2.9", 24)
         .await
         .is_err());
-    let Some(n) = Network::choices().into_iter().next() else {
+    let Some(n) = local_network() else {
         eprintln!("No private IPv4 interface. Subnet rejection verified.");
         return;
     };
@@ -360,7 +398,6 @@ fn dashboard_pairs_while_live_and_removal_cuts_only_the_selected_viewer() {
     use nearview_host_windows::{
         host::{Host, Pair},
         roster::{Roster, Vault},
-        route::Network,
     };
     use zeroize::Zeroizing;
     type Bytes = Option<Zeroizing<Vec<u8>>>;
@@ -482,7 +519,7 @@ fn dashboard_pairs_while_live_and_removal_cuts_only_the_selected_viewer() {
         });
     }
     let _serial = HOST_PORT.blocking_lock();
-    let Some(n) = Network::choices().into_iter().next() else {
+    let Some(n) = local_network() else {
         eprintln!("No private IPv4 interface available for the local pairing test.");
         return;
     };

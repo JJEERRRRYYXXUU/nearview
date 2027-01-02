@@ -11,7 +11,10 @@ use zeroize::Zeroizing;
 
 pub const PREFIX: &str = "nearview://pair/3/";
 pub const SAVED: &str = "nv3.";
-pub const PORT: u16 = 49515;
+// A host must be able to reopen the exact port in a saved invitation.
+// Keep the Windows listener below the default Windows dynamic range.
+// This is fixed at build time. No ephemeral, wildcard or relay fallback.
+pub const PORT: u16 = if cfg!(windows) { 48515 } else { 49515 };
 const RELAY_MAX: usize = 240;
 pub const MULTI_PREFIX: &str = "nearview://pair/4/";
 const MULTI_SAVED: &str = "nv4.";

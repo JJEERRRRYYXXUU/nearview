@@ -561,6 +561,9 @@ impl Host {
                             Pair::Paired(name, Instant::now())
                         }
                     }
+                    Err(Error::Transport) if matches!(self.pair, Some(Pair::Generating)) => {
+                        Pair::Failure("Couldn’t open the pairing listener. Check the selected network and local UDP port.")
+                    }
                     Err(Error::Expired) => {
                         Pair::Failure("Code expired. Generate a new one and scan again.")
                     }

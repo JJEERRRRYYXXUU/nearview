@@ -122,10 +122,17 @@ struct Gpu {
     _manager: IMFDXGIDeviceManager,
 }
 impl Gpu {
-    fn attach(mft: &IMFTransform, device: &ID3D11Device) -> WinResult<Self> {
+    fn protect_context(device: &ID3D11Device) -> WinResult<()> {
+        // Capture and the vendor transform share the same immediate context.
         unsafe {
-            let lock: ID3D11Multithread = device.cast()?;
+            let lock: ID3D11Multithread = device.GetImmediateContext()?.cast()?;
             let _ = lock.SetMultithreadProtected(true);
+            lock.GetMultithreadProtected().ok()
+        }
+    }
+    fn attach(mft: &IMFTransform, device: &ID3D11Device) -> WinResult<Self> {
+        Self::protect_context(device)?;
+        unsafe {
             let (mut token, mut manager) = (0, None);
             MFCreateDXGIDeviceManager(&mut token, &mut manager)?;
             let manager = manager.ok_or_else(|| windows::core::Error::from(E_FAIL))?;
@@ -528,6 +535,30 @@ impl Encoder {
 mod tests {
     use super::*;
     use nearview_core::wire::{Geometry, Kind};
+    #[test]
+    fn shared_context_enables_thread_protection_on_a_headless_d3d_device() {
+        use windows::Win32::{Foundation::HMODULE, Graphics::Direct3D::D3D_DRIVER_TYPE_WARP};
+        let _apartment = super::super::Com::enter().unwrap();
+        let (mut device, mut context) = (None, None);
+        unsafe {
+            D3D11CreateDevice(
+                None,
+                D3D_DRIVER_TYPE_WARP,
+                HMODULE::default(),
+                D3D11_CREATE_DEVICE_BGRA_SUPPORT,
+                None,
+                D3D11_SDK_VERSION,
+                Some(&mut device),
+                None,
+                Some(&mut context),
+            )
+            .unwrap();
+        }
+        let lock: ID3D11Multithread = context.unwrap().cast().unwrap();
+        Gpu::protect_context(&device.unwrap()).unwrap();
+        assert!(unsafe { lock.GetMultithreadProtected() }.as_bool());
+    }
+
     #[test]
     fn installed_software_encoder_produces_a_real_v3_configuration_and_pictures() {
         let _apartment = super::super::Com::enter().unwrap();
